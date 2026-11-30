@@ -1,3 +1,1 @@
-from django.test import TestCase
-
-# Create your tests here.
+# Moved to tests/transport/test_transport_app.py (pytest.ini collects only tests/).

@@ -2,7 +2,7 @@
 
 ## Summary
 
-Phase B Student Core models have been successfully implemented in `/Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api/academics/models.py`.
+Phase B Student Core models have been successfully implemented in `/Users/ashitrai/Development/study/personal/school-website/kaksha-api/academics/models.py`.
 
 ## Changes Made
 
@@ -120,7 +120,7 @@ StudentPhoto ←→ (1) AcademicYear
 ### 1. Create Migrations
 
 ```bash
-cd /Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api
+cd /Users/ashitrai/Development/study/personal/school-website/kaksha-api
 pipenv run python manage.py makemigrations academics
 ```
 
@@ -310,17 +310,17 @@ class StudentPhotoSerializer(serializers.ModelSerializer):
 
 ## Files Modified
 
-- `/Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api/academics/models.py` - Main changes
+- `/Users/ashitrai/Development/study/personal/school-website/kaksha-api/academics/models.py` - Main changes
 
 ## Files Created
 
-- `/Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api/academics/models_phase_b.py` - Reference implementation
-- `/Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api/academics/PHASE_B_IMPLEMENTATION_NOTES.md` - Implementation notes
-- `/Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api/academics/PHASE_B_COMPLETE.md` - This file
+- `/Users/ashitrai/Development/study/personal/school-website/kaksha-api/academics/models_phase_b.py` - Reference implementation
+- `/Users/ashitrai/Development/study/personal/school-website/kaksha-api/academics/PHASE_B_IMPLEMENTATION_NOTES.md` - Implementation notes
+- `/Users/ashitrai/Development/study/personal/school-website/kaksha-api/academics/PHASE_B_COMPLETE.md` - This file
 
 ## Backup Created
 
-- `/Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api/academics/models.py.backup` - Backup before changes
+- `/Users/ashitrai/Development/study/personal/school-website/kaksha-api/academics/models.py.backup` - Backup before changes
 
 ## Reference
 

@@ -2,7 +2,7 @@
 
 ## Status: PARTIALLY COMPLETE
 
-The models.py file at `/Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api/academics/models.py` has Phase B models implemented, but requires the following corrections:
+The models.py file at `/Users/ashitrai/Development/study/personal/school-website/kaksha-api/academics/models.py` has Phase B models implemented, but requires the following corrections:
 
 ## Changes Required
 
@@ -217,7 +217,7 @@ After making these changes:
 
 ## Files Created
 
-- `/Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api/academics/models_phase_b.py` - Reference implementation of correct Phase B models
+- `/Users/ashitrai/Development/study/personal/school-website/kaksha-api/academics/models_phase_b.py` - Reference implementation of correct Phase B models
 - This file - Implementation notes and required changes
 
 ## Next Steps

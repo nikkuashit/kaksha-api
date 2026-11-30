@@ -7,3 +7,4 @@ class AccountsConfig(AppConfig):
 
     def ready(self):
         import accounts.signals  # noqa: F401
+        import kaksha.checks  # noqa: F401  (registers deployment checks)

@@ -1,7 +1,8 @@
 """
 Transport Management Models
 
-Simplified without multi-tenancy.
+Standalone top-level models carry an `organization` (school) FK; child models
+reach their school through a parent (see the viewsets' `tenant_lookup`).
 This module implements models for school transport management including:
 - Vehicles (buses)
 - Drivers and helpers
@@ -16,6 +17,8 @@ import uuid
 from django.db import models
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.utils.translation import gettext_lazy as _
+
+from tenants.models import TenantScopedModel
 
 
 # ==============================================================================
@@ -35,7 +38,7 @@ class TimeStampedModel(models.Model):
 # GEOFENCE CONFIGURATION
 # ==============================================================================
 
-class AttendanceLocation(TimeStampedModel):
+class AttendanceLocation(TenantScopedModel, TimeStampedModel):
     """
     Geofence location for staff attendance check-in.
     Admin can configure multiple attendance check-in zones.
@@ -82,7 +85,10 @@ class AttendanceLocation(TimeStampedModel):
     def save(self, *args, **kwargs):
         # Ensure only one primary location
         if self.is_primary:
-            AttendanceLocation.objects.filter(is_primary=True).exclude(pk=self.pk).update(is_primary=False)
+            # Only the primary of the SAME school is unset (never another school's).
+            AttendanceLocation.all_objects.filter(
+                is_primary=True, organization_id=self.organization_id
+            ).exclude(pk=self.pk).update(is_primary=False)
         super().save(*args, **kwargs)
 
 
@@ -90,7 +96,7 @@ class AttendanceLocation(TimeStampedModel):
 # VEHICLE MANAGEMENT
 # ==============================================================================
 
-class Vehicle(TimeStampedModel):
+class Vehicle(TenantScopedModel, TimeStampedModel):
     """School vehicle (bus) management"""
 
     VEHICLE_TYPE_CHOICES = [
@@ -112,7 +118,6 @@ class Vehicle(TimeStampedModel):
 
     vehicle_number = models.CharField(
         max_length=20,
-        unique=True,
         help_text="Vehicle registration number"
     )
     vehicle_type = models.CharField(
@@ -148,6 +153,7 @@ class Vehicle(TimeStampedModel):
         verbose_name = _("Vehicle")
         verbose_name_plural = _("Vehicles")
         ordering = ['vehicle_number']
+        unique_together = [['organization', 'vehicle_number']]
 
     def __str__(self):
         return f"{self.vehicle_number} ({self.get_vehicle_type_display()})"
@@ -157,7 +163,7 @@ class Vehicle(TimeStampedModel):
 # DRIVER MANAGEMENT
 # ==============================================================================
 
-class Driver(TimeStampedModel):
+class Driver(TenantScopedModel, TimeStampedModel):
     """Driver and helper management"""
 
     ROLE_CHOICES = [
@@ -206,7 +212,7 @@ class Driver(TimeStampedModel):
 # BUS STOPS / NODAL POINTS
 # ==============================================================================
 
-class BusStop(TimeStampedModel):
+class BusStop(TenantScopedModel, TimeStampedModel):
     """Bus stop / pickup-drop nodal points"""
 
     STOP_TYPE_CHOICES = [
@@ -218,7 +224,7 @@ class BusStop(TimeStampedModel):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     name = models.CharField(max_length=100, help_text="Stop name")
-    code = models.CharField(max_length=20, unique=True, help_text="Unique stop code (e.g., ST01)")
+    code = models.CharField(max_length=20, help_text="Unique stop code (e.g., ST01)")
     address = models.TextField(blank=True)
     landmark = models.CharField(max_length=200, blank=True)
 
@@ -247,6 +253,7 @@ class BusStop(TimeStampedModel):
         verbose_name = _("Bus Stop")
         verbose_name_plural = _("Bus Stops")
         ordering = ['name']
+        unique_together = [['organization', 'code']]
 
     def __str__(self):
         return f"{self.code}: {self.name}"
@@ -256,7 +263,7 @@ class BusStop(TimeStampedModel):
 # ROUTES
 # ==============================================================================
 
-class Route(TimeStampedModel):
+class Route(TenantScopedModel, TimeStampedModel):
     """Bus route definition"""
 
     ROUTE_TYPE_CHOICES = [
@@ -268,7 +275,7 @@ class Route(TimeStampedModel):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     name = models.CharField(max_length=100, help_text="Route name (e.g., 'Route 1 - North')")
-    code = models.CharField(max_length=20, unique=True, help_text="Unique route code")
+    code = models.CharField(max_length=20, help_text="Unique route code")
     description = models.TextField(blank=True)
 
     route_type = models.CharField(max_length=10, choices=ROUTE_TYPE_CHOICES, default='both')
@@ -308,6 +315,7 @@ class Route(TimeStampedModel):
         verbose_name = _("Route")
         verbose_name_plural = _("Routes")
         ordering = ['name']
+        unique_together = [['organization', 'code']]
 
     def __str__(self):
         return f"{self.code}: {self.name}"
@@ -565,3 +573,166 @@ class StudentBoardingLog(TimeStampedModel):
 
     def __str__(self):
         return f"{self.trip} - {self.student} ({self.get_boarding_status_display()})"
+
+
+# ==============================================================================
+# BUS LOCATION TRACKING
+# ==============================================================================
+
+class BusLocationUpdate(TimeStampedModel):
+    """
+    Historical GPS location updates for a trip.
+    Stores breadcrumb trail of bus movement during active trip.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    trip = models.ForeignKey(Trip, on_delete=models.CASCADE, related_name='location_updates')
+
+    # GPS coordinates
+    latitude = models.DecimalField(
+        max_digits=10,
+        decimal_places=7,
+        validators=[MinValueValidator(-90), MaxValueValidator(90)],
+        help_text="Latitude coordinate"
+    )
+    longitude = models.DecimalField(
+        max_digits=10,
+        decimal_places=7,
+        validators=[MinValueValidator(-180), MaxValueValidator(180)],
+        help_text="Longitude coordinate"
+    )
+
+    # Additional tracking data
+    speed = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Speed in km/h"
+    )
+    heading = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0), MaxValueValidator(360)],
+        help_text="Direction in degrees (0-360)"
+    )
+    accuracy = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="GPS accuracy in meters"
+    )
+
+    class Meta:
+        verbose_name = _("Bus Location Update")
+        verbose_name_plural = _("Bus Location Updates")
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['trip', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.trip} - {self.latitude}, {self.longitude} @ {self.created_at}"
+
+
+# ==============================================================================
+# EMERGENCY EVENT LOGGING
+# ==============================================================================
+
+class EmergencyEvent(TenantScopedModel, TimeStampedModel):
+    """
+    Emergency event logging for driver-initiated incidents.
+    Captures emergency button presses and incident details.
+    """
+
+    EVENT_TYPE_CHOICES = [
+        ('emergency_button', 'Emergency Button Press'),
+        ('accident', 'Accident'),
+        ('breakdown', 'Vehicle Breakdown'),
+        ('medical', 'Medical Emergency'),
+        ('security', 'Security Incident'),
+        ('other', 'Other Emergency'),
+    ]
+
+    STATUS_CHOICES = [
+        ('reported', 'Reported'),
+        ('acknowledged', 'Acknowledged'),
+        ('in_progress', 'In Progress'),
+        ('resolved', 'Resolved'),
+        ('cancelled', 'Cancelled'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    # Event details
+    event_type = models.CharField(max_length=20, choices=EVENT_TYPE_CHOICES, default='emergency_button')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='reported')
+
+    # Associated records
+    trip = models.ForeignKey(
+        Trip,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='emergency_events'
+    )
+    reported_by = models.ForeignKey(
+        Driver,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reported_emergencies'
+    )
+
+    # Location data at time of emergency
+    latitude = models.DecimalField(
+        max_digits=10,
+        decimal_places=7,
+        validators=[MinValueValidator(-90), MaxValueValidator(90)],
+        null=True,
+        blank=True,
+        help_text="Latitude at emergency"
+    )
+    longitude = models.DecimalField(
+        max_digits=10,
+        decimal_places=7,
+        validators=[MinValueValidator(-180), MaxValueValidator(180)],
+        null=True,
+        blank=True,
+        help_text="Longitude at emergency"
+    )
+
+    # Emergency details
+    description = models.TextField(blank=True, help_text="Description of the emergency")
+    severity = models.CharField(
+        max_length=10,
+        choices=[('low', 'Low'), ('medium', 'Medium'), ('high', 'High'), ('critical', 'Critical')],
+        default='medium'
+    )
+
+    # Response tracking
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+    acknowledged_by = models.ForeignKey(
+        'accounts.UserProfile',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='acknowledged_emergencies'
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolution_notes = models.TextField(blank=True)
+
+    class Meta:
+        verbose_name = _("Emergency Event")
+        verbose_name_plural = _("Emergency Events")
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['-created_at', 'status']),
+            models.Index(fields=['trip', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.get_event_type_display()} - {self.status} @ {self.created_at}"

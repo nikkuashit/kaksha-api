@@ -26,6 +26,10 @@ def create_student_for_student_role(sender, instance, created, **kwargs):
     if instance.role != 'student':
         return
 
+    # Skip if the admission serializer is handling student creation
+    if getattr(instance, '_skip_student_signal', False):
+        return
+
     from academics.models import Student, AcademicYear
 
     # Check if Student already exists for this profile
@@ -33,12 +37,13 @@ def create_student_for_student_role(sender, instance, created, **kwargs):
         return
 
     # Check if a Student with this user_profile already exists
-    if Student.objects.filter(user_profile=instance).exists():
+    if Student.all_objects.filter(user_profile=instance).exists():
         return
 
     # If UserProfile has admission_no, try to find existing Student
     if instance.admission_no:
-        existing_student = Student.objects.filter(
+        existing_student = Student.all_objects.filter(
+            organization=instance.organization,
             admission_number=instance.admission_no,
             user_profile__isnull=True  # Not linked to any user yet
         ).first()
@@ -50,14 +55,18 @@ def create_student_for_student_role(sender, instance, created, **kwargs):
             return
 
     # Get current academic year
-    current_year = AcademicYear.objects.filter(is_current=True).first()
+    # (the profile's own school, not whatever school the current request resolved)
+    organization = instance.organization
+    current_year = AcademicYear.all_objects.filter(
+        organization=organization, is_current=True
+    ).first()
 
     # Generate admission number if not provided
     admission_number = instance.admission_no
     if not admission_number:
         # Generate a unique admission number
         year_prefix = date.today().strftime('%Y')
-        last_student = Student.objects.filter(
+        last_student = Student.all_objects.filter(
             admission_number__startswith=year_prefix
         ).order_by('-admission_number').first()
 
@@ -73,8 +82,9 @@ def create_student_for_student_role(sender, instance, created, **kwargs):
         admission_number = f"{year_prefix}{new_seq:04d}"
 
     # Create new Student record with data from UserProfile
-    Student.objects.create(
+    Student.all_objects.create(
         user_profile=instance,
+        organization=organization,
         admission_number=admission_number,
         first_name=instance.user.first_name or 'Unknown',
         last_name=instance.user.last_name or 'Student',
@@ -101,6 +111,10 @@ def create_parent_for_parent_role(sender, instance, created, **kwargs):
     if instance.role != 'parent':
         return
 
+    # Skip if the admission serializer is handling parent creation
+    if getattr(instance, '_skip_parent_signal', False):
+        return
+
     from academics.models import Parent
 
     # Check if Parent already exists for this profile
@@ -108,12 +122,13 @@ def create_parent_for_parent_role(sender, instance, created, **kwargs):
         return
 
     # Check if a Parent with this user_profile already exists
-    if Parent.objects.filter(user_profile=instance).exists():
+    if Parent.all_objects.filter(user_profile=instance).exists():
         return
 
     # Create Parent record with data from UserProfile
-    Parent.objects.create(
+    Parent.all_objects.create(
         user_profile=instance,
+        organization=instance.organization,
         first_name=instance.user.first_name or 'Unknown',
         last_name=instance.user.last_name or 'Parent',
         relation='guardian',  # Default, can be updated later

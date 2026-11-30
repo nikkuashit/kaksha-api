@@ -23,6 +23,7 @@ from tests.factories.tenant_factories import (
 from tests.factories.academic_factories import (
     AcademicYearFactory,
     GradeFactory,
+    GradeTypeFactory,
     SectionFactory,
     StudentFactory,
     SubjectFactory,
@@ -30,16 +31,11 @@ from tests.factories.academic_factories import (
     DeskFactory,
     SeatingAssignmentFactory,
     StudentPhotoFactory,
+    StudentEnrollmentFactory,
+    ExamTypeFactory,
+    ExamFactory,
+    SectionSubjectOverrideFactory,
 )
-from tests.factories.cms_factories import (
-    NavigationMenuFactory,
-    PageFactory,
-    SectionModelFactory,
-    GalleryFactory,
-    SliderFactory,
-    MarqueeFactory
-)
-
 __all__ = [
     # User factories
     'UserFactory',
@@ -59,11 +55,4 @@ __all__ = [
     'DeskFactory',
     'SeatingAssignmentFactory',
     'StudentPhotoFactory',
-    # CMS factories
-    'NavigationMenuFactory',
-    'PageFactory',
-    'SectionModelFactory',
-    'GalleryFactory',
-    'SliderFactory',
-    'MarqueeFactory',
 ]

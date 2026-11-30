@@ -27,12 +27,48 @@ from .models import (
 )
 
 
+class OrgUniqueMixin:
+    """
+    Names/codes used to be globally unique; they are now unique per school.
+    The school is not a serializer field, so enforce it here (a duplicate
+    would otherwise hit the database constraint and return a 500).
+    `org_unique` lists tuples of field names that must be unique together.
+    """
+    org_unique = ()
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        request = self.context.get('request')
+        organization = getattr(request, 'organization', None)
+        if organization is None:
+            return attrs
+        model = self.Meta.model
+        for fields in self.org_unique:
+            values = {}
+            for f in fields:
+                if f in attrs:
+                    values[f] = attrs[f]
+                elif self.instance is not None:
+                    values[f] = getattr(self.instance, f)
+            if len(values) != len(fields):
+                continue
+            qs = model.all_objects.filter(organization=organization, **values)
+            if self.instance is not None:
+                qs = qs.exclude(pk=self.instance.pk)
+            if qs.exists():
+                raise serializers.ValidationError(
+                    {fields[0]: f"A record with this {' / '.join(fields)} already exists in your school."}
+                )
+        return attrs
+
+
 # =============================================================================
 # DEPARTMENT SERIALIZERS
 # =============================================================================
 
-class DepartmentSerializer(serializers.ModelSerializer):
+class DepartmentSerializer(OrgUniqueMixin, serializers.ModelSerializer):
     """Basic department serializer."""
+    org_unique = (('name',), ('code',))
     employee_count = serializers.SerializerMethodField()
     head = serializers.SerializerMethodField()
 
@@ -62,8 +98,9 @@ class DepartmentSerializer(serializers.ModelSerializer):
 # DESIGNATION SERIALIZERS
 # =============================================================================
 
-class DesignationSerializer(serializers.ModelSerializer):
+class DesignationSerializer(OrgUniqueMixin, serializers.ModelSerializer):
     """Basic designation serializer."""
+    org_unique = (('name',), ('code',))
     employee_count = serializers.SerializerMethodField()
 
     class Meta:
@@ -97,8 +134,9 @@ class EmployeeMinimalSerializer(serializers.ModelSerializer):
         return obj.full_name
 
 
-class EmployeeProfileSerializer(serializers.ModelSerializer):
+class EmployeeProfileSerializer(OrgUniqueMixin, serializers.ModelSerializer):
     """Full employee profile serializer."""
+    org_unique = (('employee_code',),)
     name = serializers.SerializerMethodField()
     email = serializers.EmailField(source='user.email', read_only=True)
     department_name = serializers.CharField(source='department.name', read_only=True)
@@ -182,8 +220,9 @@ class EmployeeHierarchySerializer(serializers.ModelSerializer):
         ]
 
 
-class EmployeeCreateSerializer(serializers.ModelSerializer):
+class EmployeeCreateSerializer(OrgUniqueMixin, serializers.ModelSerializer):
     """Serializer for creating employee profiles."""
+    org_unique = (('employee_code',),)
     user_id = serializers.IntegerField(write_only=True)
 
     class Meta:
@@ -198,6 +237,12 @@ class EmployeeCreateSerializer(serializers.ModelSerializer):
     def validate_user_id(self, value):
         try:
             user = User.objects.get(id=value)
+            # The user must belong to the caller's school.
+            request = self.context.get('request')
+            organization = getattr(request, 'organization', None)
+            profile = getattr(user, 'profile', None)
+            if organization is not None and (profile is None or profile.organization_id != organization.id):
+                raise serializers.ValidationError("User does not exist.")
             if hasattr(user, 'employee_profile'):
                 raise serializers.ValidationError("This user already has an employee profile.")
             return value
@@ -214,8 +259,9 @@ class EmployeeCreateSerializer(serializers.ModelSerializer):
 # LEAVE TYPE SERIALIZERS
 # =============================================================================
 
-class LeaveTypeSerializer(serializers.ModelSerializer):
+class LeaveTypeSerializer(OrgUniqueMixin, serializers.ModelSerializer):
     """Leave type serializer."""
+    org_unique = (('name',), ('code',))
     class Meta:
         model = LeaveType
         fields = [
@@ -350,7 +396,10 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
             'current_approver', 'current_approver_name',
             'submitted_at', 'created_at', 'updated_at'
         ]
-        read_only_fields = ['id', 'total_days', 'submitted_at', 'created_at', 'updated_at']
+        read_only_fields = [
+            'id', 'employee', 'status', 'current_approver',
+            'total_days', 'submitted_at', 'created_at', 'updated_at',
+        ]
 
     def get_employee_name(self, obj):
         return obj.employee.full_name
@@ -373,6 +422,7 @@ class LeaveRequestDetailSerializer(LeaveRequestSerializer):
             'approvals', 'final_approver', 'final_approver_name',
             'department_name', 'designation_name'
         ]
+        read_only_fields = LeaveRequestSerializer.Meta.read_only_fields + ['final_approver']
 
     def get_final_approver_name(self, obj):
         if obj.final_approver:
@@ -420,9 +470,58 @@ class LeaveRequestCreateSerializer(serializers.ModelSerializer):
         return data
 
     def create(self, validated_data):
+        from decimal import Decimal
+
         # Get employee from request context
         request = self.context.get('request')
         employee = request.user.employee_profile
+
+        # Validate leave balance
+        start_date = validated_data['start_date']
+        end_date = validated_data['end_date']
+        leave_type = validated_data['leave_type']
+
+        # Calculate total days (will be recalculated in model save but needed for validation)
+        total_days = Decimal('1')
+        if start_date == end_date:
+            if validated_data.get('start_duration_type') in ['first_half', 'second_half']:
+                total_days = Decimal('0.5')
+        else:
+            total_days = Decimal(str((end_date - start_date).days + 1))
+            if validated_data.get('start_duration_type') == 'second_half':
+                total_days -= Decimal('0.5')
+            if validated_data.get('end_duration_type') == 'first_half':
+                total_days -= Decimal('0.5')
+
+        # Check if employee has sufficient balance
+        from .models import LeaveBalance
+        try:
+            balance = LeaveBalance.objects.get(
+                employee=employee,
+                leave_type=leave_type,
+                year=start_date.year
+            )
+            if balance.available_balance < total_days:
+                raise serializers.ValidationError({
+                    'leave_type': f'Insufficient leave balance. Available: {balance.available_balance}, Requested: {total_days}'
+                })
+        except LeaveBalance.DoesNotExist:
+            raise serializers.ValidationError({
+                'leave_type': 'No leave balance found for this leave type. Please contact HR.'
+            })
+
+        # Check for overlapping leave requests
+        from .models import LeaveRequest
+        overlapping = LeaveRequest.objects.filter(
+            employee=employee,
+            status__in=['pending', 'approved'],
+            start_date__lte=end_date,
+            end_date__gte=start_date
+        )
+        if overlapping.exists():
+            raise serializers.ValidationError({
+                'start_date': 'You already have a leave request for this date range.'
+            })
 
         # Create the leave request
         leave_request = LeaveRequest.objects.create(
@@ -471,8 +570,9 @@ class LeaveBalanceAuditLogSerializer(serializers.ModelSerializer):
 # HOLIDAY SERIALIZERS
 # =============================================================================
 
-class HolidaySerializer(serializers.ModelSerializer):
+class HolidaySerializer(OrgUniqueMixin, serializers.ModelSerializer):
     """Holiday serializer."""
+    org_unique = (('name', 'date'),)
     applicable_department_names = serializers.SerializerMethodField()
 
     class Meta:
@@ -588,3 +688,35 @@ class StaffAttendanceSummarySerializer(serializers.Serializer):
     total_hours_worked = serializers.DecimalField(max_digits=6, decimal_places=2)
     avg_hours_per_day = serializers.DecimalField(max_digits=4, decimal_places=2)
     attendance_percentage = serializers.DecimalField(max_digits=5, decimal_places=2)
+
+
+class AttendanceOverrideRequestSerializer(serializers.ModelSerializer):
+    """Attendance override request serializer."""
+    employee_name = serializers.SerializerMethodField()
+    attendance_date = serializers.DateField(source='attendance.date', read_only=True)
+    reviewed_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        from .models import AttendanceOverrideRequest
+        model = AttendanceOverrideRequest
+        fields = [
+            'id', 'attendance', 'employee_name', 'attendance_date',
+            'reason', 'status',
+            'reviewed_by', 'reviewed_by_name', 'reviewed_at', 'admin_comments',
+            'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'status', 'reviewed_by', 'reviewed_at', 'admin_comments', 'created_at', 'updated_at']
+
+    def get_employee_name(self, obj):
+        return obj.attendance.employee.full_name
+
+    def get_reviewed_by_name(self, obj):
+        if obj.reviewed_by:
+            return obj.reviewed_by.get_full_name() or obj.reviewed_by.username
+        return None
+
+
+class AttendanceOverrideReviewSerializer(serializers.Serializer):
+    """Serializer for admin reviewing override request."""
+    action = serializers.ChoiceField(choices=['approve', 'reject'])
+    admin_comments = serializers.CharField(max_length=1000, required=False, allow_blank=True)

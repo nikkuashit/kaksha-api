@@ -5,7 +5,9 @@ Simplified without multi-tenancy
 
 from rest_framework import serializers
 from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
 from .models import UserProfile
+from .permissions import SUPER_ADMIN, is_super_admin
 from .utils import generate_username, generate_password, get_identifier_for_role
 
 
@@ -15,22 +17,42 @@ class JWTUserDetailsSerializer(serializers.ModelSerializer):
     """
     role = serializers.SerializerMethodField()
     must_change_password = serializers.SerializerMethodField()
+    organization = serializers.SerializerMethodField()
+    student_id = serializers.SerializerMethodField()
 
     class Meta:
         model = User
-        fields = ['pk', 'username', 'email', 'first_name', 'last_name', 'is_staff', 'is_superuser', 'role', 'must_change_password']
-        read_only_fields = ['pk', 'is_staff', 'is_superuser', 'role', 'must_change_password']
+        fields = ['pk', 'username', 'email', 'first_name', 'last_name', 'is_staff', 'is_superuser', 'role', 'must_change_password', 'organization', 'student_id']
+        read_only_fields = ['pk', 'is_staff', 'is_superuser', 'role', 'must_change_password', 'organization', 'student_id']
+
+    def get_student_id(self, obj):
+        """id (string) of the Student row linked to a student-role profile, else null."""
+        profile = getattr(obj, 'profile', None)
+        if profile is None or profile.role != 'student':
+            return None
+        from academics.models import Student
+        student_id = (
+            Student.all_objects.filter(user_profile=profile).values_list('pk', flat=True).first()
+        )
+        return None if student_id is None else str(student_id)
+
+    def get_organization(self, obj):
+        """{slug, name} of the user's school (the mobile app reads this), or null."""
+        try:
+            org = obj.profile.organization
+        except UserProfile.DoesNotExist:
+            return None
+        if org is None:
+            return None
+        return {'slug': org.slug, 'name': org.name}
 
     def get_role(self, obj):
         """Get role from user profile"""
         try:
             return obj.profile.role
         except UserProfile.DoesNotExist:
-            if obj.is_superuser:
-                return 'super_admin'
-            elif obj.is_staff:
-                return 'school_admin'
-            return 'student'
+            # is_staff is NOT a role; only a Django superuser maps to one.
+            return 'super_admin' if obj.is_superuser else None
 
     def get_must_change_password(self, obj):
         """Check if user must change password on login"""
@@ -60,11 +82,8 @@ class UserSerializer(serializers.ModelSerializer):
         try:
             return obj.profile.role
         except UserProfile.DoesNotExist:
-            if obj.is_superuser:
-                return 'super_admin'
-            elif obj.is_staff:
-                return 'school_admin'
-            return 'student'
+            # is_staff is NOT a role; only a Django superuser maps to one.
+            return 'super_admin' if obj.is_superuser else None
 
 
 class UserProfileSerializer(serializers.ModelSerializer):
@@ -115,6 +134,17 @@ class UserListSerializer(serializers.ModelSerializer):
             'is_active', 'is_staff', 'is_superuser', 'date_joined',
             'role', 'phone', 'avatar'
         ]
+
+
+def _check_role_assignable(context, role):
+    """Only a platform super_admin may create or assign `super_admin`."""
+    if role == SUPER_ADMIN:
+        request = context.get('request')
+        if request is not None and not is_super_admin(request.user):
+            raise serializers.ValidationError(
+                'Only a platform administrator can assign the super_admin role.'
+            )
+    return role
 
 
 class UserCreateSerializer(serializers.Serializer):
@@ -171,9 +201,12 @@ class UserCreateSerializer(serializers.Serializer):
 
     def validate_email(self, value):
         """Check if email already exists (only if provided)"""
-        if value and User.objects.filter(email=value).exists():
+        if value and User.objects.filter(email__iexact=value).exists():
             raise serializers.ValidationError("Email already exists")
         return value
+
+    def validate_role(self, value):
+        return _check_role_assignable(self.context, value)
 
     def validate(self, data):
         """
@@ -204,6 +237,7 @@ class UserCreateSerializer(serializers.Serializer):
     def create(self, validated_data):
         """Create user and profile with optional auto-credential generation"""
         auto_generate = validated_data.pop('auto_generate_credentials', False)
+        organization = validated_data.pop('organization', None)
         role = validated_data.get('role', 'student')
 
         # Store generated credentials for response
@@ -225,9 +259,9 @@ class UserCreateSerializer(serializers.Serializer):
                 'password': validated_data['password'],
             }
 
-        # Determine is_staff based on role
-        is_staff = role in ['super_admin', 'school_admin', 'school_staff']
-        is_superuser = role == 'super_admin'
+        # Django's is_staff/is_superuser are for platform owners ONLY.
+        # Authority for everyone else comes from UserProfile.role.
+        is_staff = is_superuser = role == SUPER_ADMIN
 
         # Create user
         user = User.objects.create_user(
@@ -244,6 +278,7 @@ class UserCreateSerializer(serializers.Serializer):
         # Create profile with must_change_password=True for auto-generated credentials
         profile = UserProfile.objects.create(
             user=user,
+            organization=organization,
             role=role,
             phone=validated_data.get('phone', ''),
             date_of_birth=validated_data.get('date_of_birth'),
@@ -258,7 +293,7 @@ class UserCreateSerializer(serializers.Serializer):
 
         # Set supervisor for staff users (EmployeeProfile is auto-created by signal)
         reports_to_id = validated_data.get('reports_to')
-        if is_staff and reports_to_id:
+        if role in ('school_admin', 'school_staff') and reports_to_id:
             from hr.models import EmployeeProfile
             try:
                 # Wait for signal to create EmployeeProfile, then update supervisor
@@ -313,6 +348,18 @@ class UserUpdateSerializer(serializers.Serializer):
     admission_no = serializers.CharField(max_length=50, required=False, allow_blank=True)
     roll_no = serializers.CharField(max_length=20, required=False, allow_blank=True)
 
+    def validate_email(self, value):
+        instance = self.instance
+        qs = User.objects.filter(email__iexact=value)
+        if instance is not None:
+            qs = qs.exclude(pk=instance.user_id)
+        if value and qs.exists():
+            raise serializers.ValidationError("Email already exists")
+        return value
+
+    def validate_role(self, value):
+        return _check_role_assignable(self.context, value)
+
     def update(self, instance, validated_data):
         """Update user and profile"""
         user = instance.user
@@ -330,8 +377,12 @@ class UserUpdateSerializer(serializers.Serializer):
         # Update is_staff/is_superuser based on role
         if 'role' in validated_data:
             role = validated_data['role']
-            user.is_staff = role in ['super_admin', 'school_admin', 'school_staff']
-            user.is_superuser = role == 'super_admin'
+            # Flags follow the role in BOTH directions: only super_admin has them.
+            user.is_staff = user.is_superuser = role == SUPER_ADMIN
+            if role != SUPER_ADMIN and instance.organization_id is None:
+                # A demoted platform admin must belong to a school.
+                request = self.context.get('request')
+                instance.organization = getattr(request, 'organization', None)
             instance.role = role
 
         user.save()
@@ -355,6 +406,10 @@ class PasswordChangeSerializer(serializers.Serializer):
     """Serializer for changing user password (by admin)"""
     password = serializers.CharField(write_only=True, min_length=8)
 
+    def validate_password(self, value):
+        validate_password(value)
+        return value
+
     def save(self, user):
         """Set new password for user"""
         user.set_password(self.validated_data['password'])
@@ -367,6 +422,10 @@ class SelfPasswordChangeSerializer(serializers.Serializer):
     current_password = serializers.CharField(write_only=True, required=False)
     new_password = serializers.CharField(write_only=True, min_length=8)
     new_username = serializers.CharField(max_length=150, required=False)
+
+    def validate_new_password(self, value):
+        validate_password(value, self.context.get('user'))
+        return value
 
     def validate_new_username(self, value):
         """Check if new username is available"""
@@ -450,7 +509,7 @@ class BulkUserImportSerializer(serializers.Serializer):
 
     def validate_file(self, value):
         """Validate that the file is an Excel file"""
-        if not value.name.endswith('.xlsx'):
+        if not value.name.lower().endswith('.xlsx'):
             raise serializers.ValidationError(
                 "Only .xlsx files are supported. Please use the template."
             )

@@ -118,8 +118,8 @@ POST /api/auth/token/refresh/
 ## 🏗️ Project Structure
 
 ```
-stvincentpallottischoolkorba-api/
-├── school_api/           # Main project settings
+kaksha-api/
+├── kaksha/           # Main project settings
 │   ├── settings.py      # Django settings with DRF, JWT, CORS
 │   ├── urls.py          # URL configuration with Swagger
 │   └── wsgi.py

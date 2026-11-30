@@ -36,6 +36,21 @@ from .views import (
     # Room Layout & Seating
     RoomLayoutViewSet,
     SeatingAssignmentViewSet,
+    # Parent Dashboard
+    ParentDashboardViewSet,
+)
+
+# Import exam result ViewSets
+from .views_exam_results import (
+    GradingSystemViewSet,
+    ExamResultViewSet,
+)
+
+# Import report card and analytics ViewSets
+from .views_report_cards import (
+    ReportCardViewSet,
+    AnalyticsViewSet,
+    ParentMarksViewSet,
 )
 
 router = DefaultRouter()
@@ -79,6 +94,23 @@ router.register(r'subject-teachers', SubjectTeacherViewSet, basename='subject-te
 router.register(r'room-layouts', RoomLayoutViewSet, basename='room-layout')
 router.register(r'seating-assignments', SeatingAssignmentViewSet, basename='seating-assignment')
 
+# Parent Dashboard
+router.register(r'parent-dashboard', ParentDashboardViewSet, basename='parent-dashboard')
+
+# Exam Results & Grading System (FR82, FR83, FR84)
+router.register(r'grading-systems', GradingSystemViewSet, basename='grading-system')
+router.register(r'exam-results', ExamResultViewSet, basename='exam-result')
+
+# Report Cards, Analytics, and Parent Views
+router.register(r'report-cards', ReportCardViewSet, basename='report-card')
+router.register(r'analytics', AnalyticsViewSet, basename='analytics')
+router.register(r'marks', ParentMarksViewSet, basename='parent-marks')
+
 urlpatterns = [
     path('', include(router.urls)),
+    # Custom URL patterns for ViewSet actions
+    path('report-cards/<uuid:student_id>/', ReportCardViewSet.as_view({'get': 'get_report_card'}), name='report-card-detail'),
+    path('analytics/class/<uuid:section_id>/', AnalyticsViewSet.as_view({'get': 'class_analytics'}), name='analytics-class'),
+    path('analytics/student/<uuid:student_id>/', AnalyticsViewSet.as_view({'get': 'student_performance_trends'}), name='analytics-student'),
+    path('marks/my_child/<uuid:student_id>/', ParentMarksViewSet.as_view({'get': 'view_child_marks'}), name='marks-my-child'),
 ]

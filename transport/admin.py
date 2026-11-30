@@ -12,6 +12,8 @@ from .models import (
     Trip,
     TripStopLog,
     StudentBoardingLog,
+    BusLocationUpdate,
+    EmergencyEvent,
 )
 
 
@@ -268,3 +270,61 @@ class StudentBoardingLogAdmin(admin.ModelAdmin):
     readonly_fields = ['created_at', 'updated_at']
     date_hierarchy = 'trip__date'
     ordering = ['-trip__date', 'boarding_time']
+
+
+@admin.register(BusLocationUpdate)
+class BusLocationUpdateAdmin(admin.ModelAdmin):
+    list_display = ['trip', 'latitude', 'longitude', 'speed', 'heading', 'created_at']
+    list_filter = ['trip__date', 'trip__route']
+    search_fields = ['trip__route__name']
+    readonly_fields = ['created_at', 'updated_at']
+    date_hierarchy = 'created_at'
+    ordering = ['-created_at']
+
+    fieldsets = (
+        (None, {
+            'fields': ('trip',)
+        }),
+        ('Location', {
+            'fields': ('latitude', 'longitude', 'accuracy')
+        }),
+        ('Movement', {
+            'fields': ('speed', 'heading')
+        }),
+        ('Timestamps', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+
+@admin.register(EmergencyEvent)
+class EmergencyEventAdmin(admin.ModelAdmin):
+    list_display = ['event_type', 'status', 'severity', 'reported_by', 'trip', 'created_at']
+    list_filter = ['event_type', 'status', 'severity', 'created_at']
+    search_fields = ['description', 'reported_by__first_name', 'reported_by__last_name', 'trip__route__name']
+    readonly_fields = ['created_at', 'updated_at']
+    date_hierarchy = 'created_at'
+    ordering = ['-created_at']
+    autocomplete_fields = ['trip', 'reported_by', 'acknowledged_by']
+
+    fieldsets = (
+        (None, {
+            'fields': ('event_type', 'status', 'severity')
+        }),
+        ('Details', {
+            'fields': ('description', 'trip', 'reported_by')
+        }),
+        ('Location', {
+            'fields': ('latitude', 'longitude'),
+            'classes': ('collapse',)
+        }),
+        ('Response', {
+            'fields': ('acknowledged_at', 'acknowledged_by', 'resolved_at', 'resolution_notes'),
+            'classes': ('collapse',)
+        }),
+        ('Timestamps', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )

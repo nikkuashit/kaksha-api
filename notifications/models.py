@@ -12,12 +12,14 @@ import uuid
 from django.db import models
 from django.contrib.auth.models import User
 
+from tenants.models import TenantScopedModel
+
 
 # ==============================================================================
 # NOTIFICATION TEMPLATES
 # ==============================================================================
 
-class NotificationTemplate(models.Model):
+class NotificationTemplate(TenantScopedModel):
     """
     Templates for different notification events
     """
@@ -58,7 +60,7 @@ class NotificationTemplate(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     name = models.CharField(max_length=100)
-    slug = models.SlugField(unique=True)
+    slug = models.SlugField()
     event_type = models.CharField(max_length=50, choices=EVENT_CHOICES)
     channel = models.CharField(max_length=20, choices=CHANNEL_CHOICES)
 
@@ -88,7 +90,7 @@ class NotificationTemplate(models.Model):
 
     class Meta:
         ordering = ['event_type', 'channel']
-        unique_together = [['event_type', 'channel']]
+        unique_together = [['organization', 'event_type', 'channel'], ['organization', 'slug']]
         indexes = [
             models.Index(fields=['event_type', 'channel', 'is_active']),
             models.Index(fields=['slug']),
@@ -309,7 +311,7 @@ class Notification(models.Model):
 # NOTIFICATION BATCH (FOR BULK NOTIFICATIONS)
 # ==============================================================================
 
-class NotificationBatch(models.Model):
+class NotificationBatch(TenantScopedModel):
     """
     Batch of notifications for bulk sends (e.g., announcements)
     """
@@ -386,6 +388,205 @@ class NotificationBatch(models.Model):
 
 
 # ==============================================================================
+# DEVICE TOKEN (FCM Push Notifications)
+# ==============================================================================
+
+class DeviceToken(models.Model):
+    """
+    FCM Device tokens for push notifications (FR53-FR58)
+
+    Stores device tokens for sending push notifications via Firebase Cloud Messaging.
+    Supports multiple devices per user and automatic token cleanup.
+    """
+    PLATFORM_CHOICES = [
+        ('android', 'Android'),
+        ('ios', 'iOS'),
+        ('web', 'Web'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name='device_tokens'
+    )
+
+    # FCM token (can be up to 4KB)
+    token = models.TextField(
+        unique=True,
+        help_text="Firebase Cloud Messaging device token"
+    )
+
+    # Device information
+    platform = models.CharField(
+        max_length=10,
+        choices=PLATFORM_CHOICES,
+        default='android'
+    )
+    device_id = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Unique device identifier"
+    )
+    device_name = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Device name or model"
+    )
+    app_version = models.CharField(
+        max_length=50,
+        blank=True,
+        help_text="App version that registered the token"
+    )
+
+    # Token status
+    is_active = models.BooleanField(
+        default=True,
+        help_text="Set to False when token is invalid/unregistered"
+    )
+    last_used_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Last time a notification was successfully sent to this token"
+    )
+    failure_count = models.IntegerField(
+        default=0,
+        help_text="Number of consecutive send failures"
+    )
+    last_error = models.TextField(
+        blank=True,
+        help_text="Last error message from FCM"
+    )
+
+    # Topic subscriptions (JSON list of subscribed topics)
+    subscribed_topics = models.JSONField(
+        default=list,
+        help_text="List of FCM topics this device is subscribed to"
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['user', 'is_active']),
+            models.Index(fields=['platform', 'is_active']),
+            models.Index(fields=['token']),
+        ]
+
+    def __str__(self):
+        return f"{self.user.username} - {self.platform} ({self.device_name or 'Unknown'})"
+
+    def mark_as_invalid(self, error_message=""):
+        """Mark token as invalid (unregistered from FCM)"""
+        self.is_active = False
+        self.last_error = error_message
+        self.save(update_fields=['is_active', 'last_error', 'updated_at'])
+
+    def record_success(self):
+        """Record successful notification send"""
+        from django.utils import timezone
+        self.last_used_at = timezone.now()
+        self.failure_count = 0
+        self.last_error = ""
+        self.save(update_fields=['last_used_at', 'failure_count', 'last_error', 'updated_at'])
+
+    def record_failure(self, error_message=""):
+        """Record failed notification send"""
+        self.failure_count += 1
+        self.last_error = error_message
+
+        # Deactivate after 3 consecutive failures
+        if self.failure_count >= 3:
+            self.is_active = False
+
+        self.save(update_fields=['failure_count', 'last_error', 'is_active', 'updated_at'])
+
+
+# ==============================================================================
+# BUS NOTIFICATION PREFERENCES (FR104)
+# ==============================================================================
+
+class BusNotificationPreference(models.Model):
+    """
+    User preferences for bus tracking notifications (FR104)
+
+    Parents can configure when they want to be notified about bus movements:
+    - Arrival at student's stop
+    - Departure from student's stop
+    - Delays or route changes
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name='bus_notification_preferences'
+    )
+
+    # If user has multiple students, preferences can be per-student
+    student = models.ForeignKey(
+        'academics.Student',
+        on_delete=models.CASCADE,
+        related_name='bus_notification_preferences',
+        null=True,
+        blank=True,
+        help_text="Specific student (if user has multiple children)"
+    )
+
+    # Notification toggles
+    notify_on_arrival = models.BooleanField(
+        default=True,
+        help_text="Notify when bus arrives at student's stop"
+    )
+    notify_on_departure = models.BooleanField(
+        default=False,
+        help_text="Notify when bus departs from student's stop"
+    )
+    notify_on_delay = models.BooleanField(
+        default=True,
+        help_text="Notify if bus is significantly delayed"
+    )
+    notify_on_route_change = models.BooleanField(
+        default=True,
+        help_text="Notify if route or schedule changes"
+    )
+
+    # Advanced settings
+    notify_via_push = models.BooleanField(
+        default=True,
+        help_text="Send push notifications"
+    )
+    notify_via_sms = models.BooleanField(
+        default=False,
+        help_text="Send SMS notifications (if phone configured)"
+    )
+
+    # Timing preferences
+    advance_notice_minutes = models.PositiveIntegerField(
+        default=5,
+        help_text="Notify X minutes before bus arrival (0-30)"
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        unique_together = [['user', 'student']]
+        indexes = [
+            models.Index(fields=['user', 'student']),
+        ]
+
+    def __str__(self):
+        if self.student:
+            return f"Bus notifications for {self.user.username} - {self.student.full_name}"
+        return f"Bus notifications for {self.user.username}"
+
+
+# ==============================================================================
 # HELPER FUNCTIONS
 # ==============================================================================
 
@@ -432,6 +633,298 @@ def create_notification(
     return notification
 
 
+# ==============================================================================
+# WHATSAPP MODELS (FR114-FR117)
+# ==============================================================================
+
+class WhatsAppTemplate(TenantScopedModel):
+    """
+    WhatsApp message templates (must be pre-approved by Meta)
+
+    FR115: Template message support for standard notifications
+    """
+    CATEGORY_CHOICES = [
+        ('marketing', 'Marketing'),
+        ('utility', 'Utility'),
+        ('authentication', 'Authentication'),
+    ]
+
+    STATUS_CHOICES = [
+        ('pending', 'Pending Approval'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    name = models.CharField(
+        max_length=100,
+        help_text="Template name (lowercase, underscores only), unique per school"
+    )
+    template_id = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="WhatsApp template ID from Meta"
+    )
+
+    category = models.CharField(
+        max_length=20,
+        choices=CATEGORY_CHOICES,
+        default='utility'
+    )
+
+    language_code = models.CharField(
+        max_length=10,
+        default='en',
+        help_text="Language code (e.g., 'en', 'hi', 'es')"
+    )
+
+    # Template content
+    header = models.CharField(
+        max_length=60,
+        blank=True,
+        help_text="Template header (max 60 chars)"
+    )
+    body = models.TextField(
+        help_text="Template body with variables like {{1}}, {{2}}"
+    )
+    footer = models.CharField(
+        max_length=60,
+        blank=True,
+        help_text="Template footer (max 60 chars)"
+    )
+
+    # Variables (JSON list)
+    variables = models.JSONField(
+        default=list,
+        help_text="List of variable names in order: ['student_name', 'date', 'amount']"
+    )
+
+    # Button actions (JSON)
+    buttons = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="List of button configurations"
+    )
+
+    # Status
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default='pending'
+    )
+
+    # Metadata
+    description = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name']
+        unique_together = [['organization', 'name']]
+        indexes = [
+            models.Index(fields=['status', 'is_active']),
+            models.Index(fields=['category']),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.get_category_display()})"
+
+
+class WhatsAppMessage(TenantScopedModel):
+    """
+    WhatsApp messages sent via Business API
+
+    FR114: Send WhatsApp notifications
+    FR117: Delivery status tracking
+    """
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('sent', 'Sent'),
+        ('delivered', 'Delivered'),
+        ('read', 'Read'),
+        ('failed', 'Failed'),
+    ]
+
+    MESSAGE_TYPE_CHOICES = [
+        ('template', 'Template Message'),
+        ('text', 'Text Message'),
+        ('image', 'Image'),
+        ('video', 'Video'),
+        ('document', 'Document'),
+        ('audio', 'Audio'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    # Recipient
+    recipient_phone = models.CharField(
+        max_length=20,
+        help_text="Recipient phone number with country code"
+    )
+    recipient_name = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Recipient name for reference"
+    )
+
+    # Link to user (if available)
+    user = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='whatsapp_messages'
+    )
+
+    # Message content
+    message_type = models.CharField(
+        max_length=20,
+        choices=MESSAGE_TYPE_CHOICES,
+        default='template'
+    )
+
+    template = models.ForeignKey(
+        WhatsAppTemplate,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='messages'
+    )
+
+    message_content = models.TextField(
+        blank=True,
+        help_text="Final message content or template parameters"
+    )
+
+    # Media (for image, video, document, audio)
+    media_url = models.URLField(blank=True, max_length=500)
+    media_id = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="WhatsApp media ID"
+    )
+    media_caption = models.TextField(blank=True)
+
+    # Status tracking
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default='pending'
+    )
+
+    # WhatsApp message ID
+    whatsapp_message_id = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Message ID from WhatsApp API"
+    )
+
+    # Delivery tracking
+    sent_at = models.DateTimeField(null=True, blank=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+    failed_at = models.DateTimeField(null=True, blank=True)
+
+    # Error tracking
+    error_message = models.TextField(blank=True)
+    error_code = models.CharField(max_length=50, blank=True)
+    retry_count = models.IntegerField(default=0)
+
+    # API response
+    api_response = models.JSONField(
+        default=dict,
+        help_text="Full API response from WhatsApp"
+    )
+
+    # Metadata
+    event_type = models.CharField(
+        max_length=50,
+        blank=True,
+        help_text="Event that triggered this message (e.g., 'fee_reminder', 'attendance_alert')"
+    )
+    metadata = models.JSONField(
+        default=dict,
+        help_text="Additional context data"
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['recipient_phone', '-created_at']),
+            models.Index(fields=['status', '-created_at']),
+            models.Index(fields=['whatsapp_message_id']),
+            models.Index(fields=['event_type', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f"WhatsApp to {self.recipient_phone} - {self.status}"
+
+    def mark_as_sent(self, whatsapp_message_id: str, api_response: dict = None):
+        """Mark message as sent"""
+        from django.utils import timezone
+        if not self._can_advance_to('sent'):
+            return
+        self.status = 'sent'
+        self.whatsapp_message_id = whatsapp_message_id
+        self.sent_at = timezone.now()
+        if api_response:
+            self.api_response = api_response
+        self.save(update_fields=['status', 'whatsapp_message_id', 'sent_at', 'api_response', 'updated_at'])
+
+    # Delivery progresses pending -> sent -> delivered -> read; late or
+    # out-of-order webhook events must never move a message backwards.
+    STATUS_RANK = {'pending': 0, 'sent': 1, 'delivered': 2, 'read': 3}
+
+    def _can_advance_to(self, new_status):
+        if self.status == 'failed':
+            return False
+        return self.STATUS_RANK.get(new_status, -1) > self.STATUS_RANK.get(self.status, -1)
+
+    def mark_as_delivered(self):
+        """Mark message as delivered"""
+        from django.utils import timezone
+        if not self._can_advance_to('delivered'):
+            return
+        self.status = 'delivered'
+        self.delivered_at = timezone.now()
+        self.save(update_fields=['status', 'delivered_at', 'updated_at'])
+
+    def mark_as_read(self):
+        """Mark message as read"""
+        from django.utils import timezone
+        if not self._can_advance_to('read'):
+            return
+        self.status = 'read'
+        self.read_at = timezone.now()
+        self.save(update_fields=['status', 'read_at', 'updated_at'])
+
+    def mark_as_failed(self, error_message: str, error_code: str = ''):
+        """Mark message as failed"""
+        from django.utils import timezone
+        if self.status in ('delivered', 'read'):
+            return  # already reached the recipient; a late failure event is noise
+        self.status = 'failed'
+        self.failed_at = timezone.now()
+        self.error_message = error_message
+        self.error_code = error_code
+        self.save(update_fields=['status', 'failed_at', 'error_message', 'error_code', 'updated_at'])
+
+
+def _request_organization(request_obj):
+    """The school a workflow request belongs to (via whoever submitted it)."""
+    organization = getattr(request_obj, 'organization', None)
+    if organization is not None:
+        return organization
+    profile = getattr(getattr(request_obj, 'submitted_by', None), 'profile', None)
+    return getattr(profile, 'organization', None)
+
+
 def send_request_notification(request_obj, event_type, recipient_users=None):
     """
     Send notifications for request events to relevant users
@@ -447,9 +940,9 @@ def send_request_notification(request_obj, event_type, recipient_users=None):
         if event_type in ['request_submitted', 'request_pending_approval', 'request_pending_clearance']:
             # Always notify super_admin and school_admin for new requests
             from accounts.models import UserProfile
-            admin_profiles = UserProfile.objects.filter(
-                role__in=['super_admin', 'school_admin']
-            )
+            organization = _request_organization(request_obj)
+            school_profiles = UserProfile.objects.filter(organization=organization) if organization else UserProfile.objects.none()
+            admin_profiles = school_profiles.filter(role='school_admin')
             recipient_users = list(set([p.user for p in admin_profiles]))
 
             # Also notify next approver(s) if there's an approval workflow
@@ -457,7 +950,7 @@ def send_request_notification(request_obj, event_type, recipient_users=None):
                 step = request_obj.current_step
                 if step.approver_type == 'role':
                     # Get all users with this role
-                    profiles = UserProfile.objects.filter(role=step.approver_role)
+                    profiles = school_profiles.filter(role=step.approver_role)
                     role_users = [p.user for p in profiles]
                     recipient_users = list(set(recipient_users + role_users))
                 elif step.approver_user and step.approver_user not in recipient_users:
@@ -468,7 +961,7 @@ def send_request_notification(request_obj, event_type, recipient_users=None):
                 from workflows.models import ClearanceType
                 clearance_types = ClearanceType.objects.filter(is_active=True)
                 for ct in clearance_types:
-                    profiles = UserProfile.objects.filter(role=ct.clearance_role)
+                    profiles = school_profiles.filter(role=ct.clearance_role)
                     clearance_users = [p.user for p in profiles]
                     recipient_users = list(set(recipient_users + clearance_users))
 

@@ -12,7 +12,7 @@ Update the school's navigation configuration in the backend database.
 
 1. **Start the backend server** (if not running):
    ```bash
-   cd /Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api
+   cd /Users/ashitrai/Development/study/personal/school-website/kaksha-api
    pipenv run python manage.py runserver
    ```
 
@@ -51,7 +51,7 @@ If you have the custom navigation manager implemented:
 If you need to update the database directly:
 
 ```bash
-cd /Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api
+cd /Users/ashitrai/Development/study/personal/school-website/kaksha-api
 
 # Activate virtual environment
 pipenv shell

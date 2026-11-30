@@ -1,0 +1,202 @@
+from django.conf import settings
+from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
+from django.db import IntegrityError, transaction
+from rest_framework import serializers
+
+from .models import Organization, School, SubscriptionPlan, Subscription
+from .provisioning import create_trial_subscription
+
+
+class SchoolSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = School
+        fields = [
+            'id', 'organization', 'name', 'slug', 'short_name', 'tagline',
+            'description', 'established_year', 'email', 'phone', 'website',
+            'address_line1', 'address_line2', 'city', 'state', 'country',
+            'postal_code', 'logo', 'banner_image', 'timezone', 'language',
+            'currency', 'is_active', 'created_at', 'updated_at',
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+
+class SubscriptionPlanSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SubscriptionPlan
+        fields = [
+            'id', 'name', 'slug', 'description', 'price', 'billing_period',
+            'max_students', 'max_staff', 'max_storage_gb', 'features',
+            'is_active', 'display_order',
+        ]
+        read_only_fields = ['id']
+
+
+class SubscriptionSerializer(serializers.ModelSerializer):
+    plan = SubscriptionPlanSerializer(read_only=True)
+
+    class Meta:
+        model = Subscription
+        fields = [
+            'id', 'plan', 'status', 'trial_start_date', 'trial_end_date',
+            'start_date', 'end_date', 'auto_renew', 'current_students',
+            'current_staff', 'current_storage_gb',
+        ]
+        read_only_fields = fields
+
+
+class OrganizationSerializer(serializers.ModelSerializer):
+    school = SchoolSerializer(read_only=True)
+    subscription = SubscriptionSerializer(read_only=True)
+
+    class Meta:
+        model = Organization
+        fields = [
+            'id', 'name', 'slug', 'domain', 'email', 'phone', 'address',
+            'city', 'state', 'country', 'postal_code', 'is_active',
+            'is_verified', 'settings', 'school', 'subscription',
+            'created_at', 'updated_at',
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+
+def _validate_new_slug(value):
+    """Shared slug rules for new tenants: lowercase, not a reserved
+    subdomain, unique case-insensitively."""
+    if value != value.lower():
+        raise serializers.ValidationError('Use lowercase letters, numbers and hyphens only.')
+    if value in getattr(settings, 'RESERVED_SUBDOMAINS', ()):
+        raise serializers.ValidationError('This subdomain is reserved - try a different one.')
+    if Organization.objects.filter(slug__iexact=value).exists():
+        raise serializers.ValidationError('This subdomain is already taken - try a different one.')
+    return value
+
+
+class OrganizationCreateSerializer(serializers.Serializer):
+    """
+    Onboarding payload: creates an Organization + its 1:1 School in one
+    call, matching how the two are actually used together everywhere else
+    in the codebase.
+    """
+    name = serializers.CharField(max_length=255)
+    slug = serializers.SlugField()
+    email = serializers.EmailField()
+    phone = serializers.CharField(max_length=20, required=False, allow_blank=True)
+
+    school_name = serializers.CharField(max_length=255)
+    school_email = serializers.EmailField()
+    school_phone = serializers.CharField(max_length=20)
+    address_line1 = serializers.CharField(max_length=255)
+    city = serializers.CharField(max_length=100)
+    state = serializers.CharField(max_length=100)
+    postal_code = serializers.CharField(max_length=20)
+
+    def validate_slug(self, value):
+        return _validate_new_slug(value)
+
+    def create(self, validated_data):
+        # Atomic: a failure after the Organization row is written must not
+        # leave an orphan Organization behind.
+        try:
+            with transaction.atomic():
+                organization = Organization.objects.create(
+                    name=validated_data['name'],
+                    slug=validated_data['slug'],
+                    email=validated_data['email'],
+                    phone=validated_data.get('phone', ''),
+                )
+                School.objects.create(
+                    organization=organization,
+                    name=validated_data['school_name'],
+                    email=validated_data['school_email'],
+                    phone=validated_data['school_phone'],
+                    address_line1=validated_data['address_line1'],
+                    city=validated_data['city'],
+                    state=validated_data['state'],
+                    postal_code=validated_data['postal_code'],
+                )
+                create_trial_subscription(organization)
+        except IntegrityError:
+            # Lost a race against another create with the same slug.
+            raise serializers.ValidationError({'slug': ['This subdomain is already taken - try a different one.']})
+        return organization
+
+
+class SignupSerializer(serializers.Serializer):
+    """
+    Public self-serve signup: creates Organization + School + a trial
+    Subscription + the school's first admin User/UserProfile, all in one
+    call (see tenants/views.py SignupView, wrapped in a transaction so a
+    failure partway through doesn't leave an orphaned org with no admin).
+    Returns JWT tokens directly so the frontend can log the new admin in
+    immediately - "ready to go" means actually logged in, not "check your
+    email".
+    """
+    # Admin account
+    first_name = serializers.CharField(max_length=100)
+    last_name = serializers.CharField(max_length=100)
+    email = serializers.EmailField()
+    username = serializers.CharField(max_length=150)
+    password = serializers.CharField(write_only=True)
+
+    # Organization + school details
+    organization_name = serializers.CharField(max_length=255)
+    slug = serializers.SlugField()
+    school_name = serializers.CharField(max_length=255)
+    address_line1 = serializers.CharField(max_length=255)
+    city = serializers.CharField(max_length=100)
+    state = serializers.CharField(max_length=100)
+    postal_code = serializers.CharField(max_length=20)
+
+    # Plan selection (optional - defaults to the standard trial plan)
+    plan_slug = serializers.SlugField(required=False, allow_blank=True)
+
+    def validate_username(self, value):
+        if User.objects.filter(username=value).exists():
+            raise serializers.ValidationError('This username is already taken.')
+        return value
+
+    def validate_email(self, value):
+        if User.objects.filter(email__iexact=value).exists():
+            raise serializers.ValidationError('A user with this email already exists.')
+        return value
+
+    def validate_slug(self, value):
+        return _validate_new_slug(value)
+
+    def validate_password(self, value):
+        validate_password(value)
+        return value
+
+    def create(self, validated_data):
+        from django.db import transaction
+
+        with transaction.atomic():
+            organization = Organization.objects.create(
+                name=validated_data['organization_name'],
+                slug=validated_data['slug'],
+                email=validated_data['email'],
+            )
+            School.objects.create(
+                organization=organization,
+                name=validated_data['school_name'],
+                email=validated_data['email'],
+                phone='',
+                address_line1=validated_data['address_line1'],
+                city=validated_data['city'],
+                state=validated_data['state'],
+                postal_code=validated_data['postal_code'],
+            )
+            create_trial_subscription(organization, plan_slug=validated_data.get('plan_slug'))
+
+            user = User.objects.create_user(
+                username=validated_data['username'],
+                email=validated_data['email'],
+                password=validated_data['password'],
+                first_name=validated_data['first_name'],
+                last_name=validated_data['last_name'],
+            )  # authority comes from UserProfile.role only, never is_staff
+            from accounts.models import UserProfile
+            UserProfile.objects.create(user=user, role='school_admin', organization=organization)
+
+        return {'organization': organization, 'user': user}

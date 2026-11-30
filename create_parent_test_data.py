@@ -10,7 +10,7 @@ import django
 from datetime import date
 
 # Setup Django
-os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'school_api.settings')
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'kaksha.settings')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 django.setup()
 

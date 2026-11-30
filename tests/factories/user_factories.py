@@ -71,7 +71,7 @@ class UserProfileFactory(factory.django.DjangoModelFactory):
         )
         school_admin = factory.Trait(
             role='school_admin',
-            user=factory.SubFactory(UserFactory, is_staff=True)
+            user=factory.SubFactory(UserFactory)
         )
         teacher = factory.Trait(
             role='school_staff',

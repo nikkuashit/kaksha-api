@@ -13,6 +13,10 @@ from .views import (
     TripViewSet,
     TripStopLogViewSet,
     StudentBoardingLogViewSet,
+    BusLocationUpdateViewSet,
+    BusTrackingViewSet,
+    EmergencyEventViewSet,
+    DriverPortalViewSet,
 )
 
 router = DefaultRouter()
@@ -26,6 +30,10 @@ router.register(r'student-assignments', StudentStopAssignmentViewSet, basename='
 router.register(r'trips', TripViewSet, basename='trip')
 router.register(r'trip-stop-logs', TripStopLogViewSet, basename='trip-stop-log')
 router.register(r'boarding-logs', StudentBoardingLogViewSet, basename='boarding-log')
+router.register(r'location-updates', BusLocationUpdateViewSet, basename='location-update')
+router.register(r'tracking', BusTrackingViewSet, basename='tracking')
+router.register(r'emergencies', EmergencyEventViewSet, basename='emergency')
+router.register(r'driver', DriverPortalViewSet, basename='driver-portal')
 
 urlpatterns = [
     path('', include(router.urls)),

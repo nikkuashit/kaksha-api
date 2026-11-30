@@ -1,0 +1,199 @@
+"""
+Tenant resolution middleware.
+
+Resolves the current Organization for a request from (in priority order):
+1. Subdomain of the request host (production pattern: <slug>.kaksha.curiositydesk.com,
+   or an Organization's custom `domain`)
+2. `X-Org-Slug` header (local dev / API clients without subdomain routing)
+3. `settings.DEFAULT_DEV_ORG_SLUG`, but ONLY when DEBUG=True - a convenience
+   fallback so existing local dev workflows (seed scripts, manual API
+   testing) keep working without every request needing the header.
+
+Attaches the resolved Organization (or None if unresolved) to
+`request.organization`, and sets the same value in a context var for the
+duration of the request so TenantScopedManager can filter querysets
+without every ViewSet needing to read request.organization explicitly.
+"""
+from django.conf import settings
+from django.http import JsonResponse
+
+from accounts.authentication import get_jwt_user
+from .context import set_current_organization_id, reset_current_organization_id
+from .models import Organization
+
+# Hosts that never carry a tenant subdomain (bare domain, localhost, IPs)
+_NON_TENANT_HOST_PREFIXES = ('localhost', '127.0.0.1', 'testserver')
+
+_SAFE_METHODS = ('GET', 'HEAD', 'OPTIONS')
+
+# Public / pre-login endpoints that never run the membership check, even if
+# the client happens to send a (possibly stale) bearer token.
+_PUBLIC_PATHS = (
+    '/auth/login/',
+    '/auth/logout/',
+    '/auth/token/refresh/',
+    '/tenants/branding/',
+    '/tenants/signup/',
+    '/tenants/demo-login/',
+)
+
+# What a user who still has to change their password may call.
+_PASSWORD_CHANGE_ALLOWED_PATHS = _PUBLIC_PATHS + (
+    '/auth/user/',
+    '/accounts/users/change-password/',
+    '/accounts/users/me/',
+)
+
+
+def _forbidden(detail, code):
+    return JsonResponse({'detail': detail, 'code': code}, status=403)
+
+
+def _resolve_slug_from_host(host: str):
+    """
+    Tenant slug from the Host header.
+
+    - `<slug>.<TENANT_BASE_DOMAIN>` -> slug (unless reserved, e.g. `api`)
+    - the bare base domain, localhost, IPs -> None
+    - any other host -> slug of the Organization whose `domain` matches
+      (custom domains), else None
+    """
+    host = host.split(':')[0].lower().rstrip('.')
+    if not host or any(host == p or host.startswith(p + '.') for p in _NON_TENANT_HOST_PREFIXES):
+        return None
+
+    base = getattr(settings, 'TENANT_BASE_DOMAIN', '').lower()
+    if base and (host == base or host.endswith('.' + base)):
+        prefix = host[: -len(base)].rstrip('.')
+        if not prefix:
+            return None
+        slug = prefix.split('.')[-1]
+        if slug in getattr(settings, 'RESERVED_SUBDOMAINS', ()):
+            return None
+        return slug
+
+    org = Organization.objects.filter(domain__iexact=host, is_active=True).only('slug').first()
+    return org.slug if org else None
+
+
+class TenantMiddleware:
+    """
+    Resolves the school, then (defence in depth for every app) checks that a
+    logged-in non-super_admin actually belongs to it:
+
+    - JWT user's school differs from the resolved one -> 403
+    - no school resolved from host/header -> the user's OWN school is used
+      (mobile clients send no header)
+    - non-super_admin without a school (or in a deactivated one) -> 403
+    - super_admin is never restricted
+    - requests without a valid JWT are left alone (login, signup, branding,
+      webhooks, public verify, expired tokens -> DRF answers 401)
+    - a user whose profile has must_change_password set can only reach the
+      login/logout/refresh/user/change-password endpoints (403 with
+      code=password_change_required)
+
+    This does not filter rows; each app still scopes its own querysets.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+        # Import the URLconf NOW, while no school is set. Django imports it
+        # lazily on the first request, and a view class with a class-level
+        # `queryset = ScopedModel.objects.all()` would otherwise bake that
+        # first request's school filter into the queryset for every later
+        # request (cross-school data, or empty lists).
+        from django.urls import get_resolver
+        get_resolver().url_patterns
+
+    def __call__(self, request):
+        # Use the raw Host header rather than request.get_host() - the
+        # latter validates against ALLOWED_HOSTS and raises DisallowedHost,
+        # which isn't this middleware's job to enforce (that happens
+        # downstream); we just need the raw string for slug-parsing.
+        host = request.META.get('HTTP_HOST', '')
+        slug = _resolve_slug_from_host(host)
+
+        if not slug:
+            slug = request.headers.get('X-Org-Slug')
+
+        organization = None
+        if slug:
+            organization = Organization.objects.filter(slug=slug.lower(), is_active=True).first()
+
+        path = request.path
+        user = None
+        if request.META.get('HTTP_AUTHORIZATION') and path not in _PUBLIC_PATHS:
+            user = get_jwt_user(request)
+
+        if user is not None:
+            from accounts.permissions import get_role, SUPER_ADMIN
+            if get_role(user) != SUPER_ADMIN:
+                profile = getattr(user, 'profile', None)
+                own_org = getattr(profile, 'organization', None) if profile else None
+                if own_org is None or not own_org.is_active:
+                    return _forbidden(
+                        'This account is not attached to an active school.', 'no_organization'
+                    )
+                if organization is None:
+                    organization = own_org
+                elif organization.id != own_org.id:
+                    return _forbidden(
+                        "This account does not have access to the requested school.",
+                        'organization_mismatch',
+                    )
+            elif organization is None and not slug and settings.DEBUG:
+                slug = getattr(settings, 'DEFAULT_DEV_ORG_SLUG', None)
+                if slug:
+                    organization = Organization.objects.filter(slug=slug, is_active=True).first()
+
+            profile = getattr(user, 'profile', None)
+            if (
+                profile is not None
+                and profile.must_change_password
+                and path not in _PASSWORD_CHANGE_ALLOWED_PATHS
+            ):
+                return _forbidden(
+                    'You must change your password before using the app.',
+                    'password_change_required',
+                )
+        elif organization is None and not slug and settings.DEBUG:
+            slug = getattr(settings, 'DEFAULT_DEV_ORG_SLUG', None)
+            if slug:
+                organization = Organization.objects.filter(slug=slug, is_active=True).first()
+
+        request.organization = organization
+        token = set_current_organization_id(organization.id if organization else None)
+        try:
+            response = self.get_response(request)
+        finally:
+            reset_current_organization_id(token)
+        return response
+
+
+class BlockDemoWritesMiddleware:
+    """
+    Blocks unsafe HTTP methods (POST/PUT/PATCH/DELETE) for any user whose
+    UserProfile has is_demo=True, platform-wide, regardless of which
+    ViewSet handles the request.
+
+    This is deliberately a middleware, not a DRF permission class: nearly
+    every ViewSet sets its own explicit `permission_classes`, which
+    replaces DRF's defaults - a permission added only to the defaults would
+    silently never run for those views. A middleware runs unconditionally.
+
+    Reuses the JWT user authenticated once per request (get_jwt_user).
+    """
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if request.method not in _SAFE_METHODS and request.META.get('HTTP_AUTHORIZATION'):
+            user = get_jwt_user(request)
+            if user is not None:
+                profile = getattr(user, 'profile', None)
+                if profile and profile.is_demo:
+                    return JsonResponse(
+                        {'detail': "This is a read-only demo account - changes aren't saved."},
+                        status=403,
+                    )
+        return self.get_response(request)

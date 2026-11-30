@@ -1,7 +1,6 @@
 """
 Academics App - Academic Management
 
-Simplified without multi-tenancy.
 This module handles:
 - Academic years
 - Classes and grades
@@ -9,6 +8,12 @@ This module handles:
 - Subjects and courses
 - Attendance tracking
 - Grades and assessments
+
+Aggregate-root models (GradeType, SchoolSettings, AcademicYear, Student,
+Parent, Subject, ExamType, GradingScale, RoomLayout) are tenant-scoped via
+TenantScopedModel - see tenants/models.py. Everything else in this file
+inherits correct scoping transitively through its FK chain to one of those
+roots, so it doesn't need its own organization column.
 """
 
 import uuid
@@ -16,12 +21,14 @@ from decimal import Decimal
 from django.db import models
 from django.core.validators import MinValueValidator, MaxValueValidator
 
+from tenants.models import TenantScopedModel
+
 
 # =============================================================================
 # PHASE A: FOUNDATION MODELS (Academic Structure Redesign)
 # =============================================================================
 
-class GradeType(models.Model):
+class GradeType(TenantScopedModel):
     """
     Configurable grade types that admins can manage.
     Defines the available grades like Nursery, Pre-KG, KG, Class 1-12, etc.
@@ -38,11 +45,11 @@ class GradeType(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
-    # Unique identifier for the grade (e.g., -3, -2, -1, 1, 2, ... 12)
+    # Grade number (e.g., -3, -2, -1, 1, 2, ... 12) - unique per school, not
+    # globally, since multiple schools each have their own "Class 1..12"
     number = models.IntegerField(
-        unique=True,
         validators=[MinValueValidator(-10), MaxValueValidator(15)],
-        help_text="Unique grade number. Use negative for pre-primary (e.g., -3=Nursery, -2=Pre-KG, -1=KG)"
+        help_text="Grade number, unique within a school. Use negative for pre-primary (e.g., -3=Nursery, -2=Pre-KG, -1=KG)"
     )
 
     # Display name
@@ -91,6 +98,7 @@ class GradeType(models.Model):
         ordering = ['display_order', 'number']
         verbose_name = "Grade Type"
         verbose_name_plural = "Grade Types"
+        unique_together = [['organization', 'number']]
         indexes = [
             models.Index(fields=['display_order', 'number']),
             models.Index(fields=['is_active']),
@@ -154,16 +162,16 @@ class GradeType(models.Model):
         ]
 
 
-class SchoolSettings(models.Model):
+class SchoolSettings(TenantScopedModel):
     """
-    Singleton model for school-wide settings and configuration.
-    Only one instance should exist in the database.
+    Per-organization settings and configuration. One instance per
+    Organization (was a hard global singleton before multi-tenancy).
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     # School identity
-    school_name = models.CharField(max_length=200, default="St. Vincent Pallotti School")
-    school_short_name = models.CharField(max_length=50, default="SVPS", blank=True)
+    school_name = models.CharField(max_length=200, blank=True, default="", help_text="Defaults to the organization's name")
+    school_short_name = models.CharField(max_length=50, default="", blank=True)
     logo = models.ImageField(upload_to='school/logo/', null=True, blank=True)
 
     # Contact information
@@ -203,16 +211,18 @@ class SchoolSettings(models.Model):
         return f"{self.school_name} - Settings"
 
     def save(self, *args, **kwargs):
-        """Ensure only one SchoolSettings instance exists (singleton pattern)"""
-        if not self.pk and SchoolSettings.objects.exists():
-            raise ValueError("Only one SchoolSettings instance is allowed")
+        """Ensure only one SchoolSettings instance exists per organization."""
+        if not self.pk and SchoolSettings.all_objects.filter(organization=self.organization).exists():
+            raise ValueError("Only one SchoolSettings instance is allowed per organization")
+        if not self.school_name and self.organization_id:
+            self.school_name = self.organization.name
         return super().save(*args, **kwargs)
 
 
-class AcademicYear(models.Model):
+class AcademicYear(TenantScopedModel):
     """
     Academic year configuration (e.g., 2025-26).
-    Represents a single academic session for the entire school.
+    Represents a single academic session for one school.
     """
     STATUS_CHOICES = [
         ('planning', 'Planning'),
@@ -224,8 +234,7 @@ class AcademicYear(models.Model):
 
     name = models.CharField(
         max_length=100,
-        unique=True,
-        help_text="Academic year name (e.g., 2025-26)"
+        help_text="Academic year name (e.g., 2025-26), unique within a school"
     )
     start_date = models.DateField()
     end_date = models.DateField()
@@ -247,6 +256,7 @@ class AcademicYear(models.Model):
 
     class Meta:
         ordering = ['-start_date']
+        unique_together = [['organization', 'name']]
         indexes = [
             models.Index(fields=['is_current']),
             models.Index(fields=['status']),
@@ -258,7 +268,11 @@ class AcademicYear(models.Model):
     def save(self, *args, **kwargs):
         """Ensure only one academic year is marked as current"""
         if self.is_current:
-            AcademicYear.objects.filter(is_current=True).exclude(pk=self.pk).update(is_current=False)
+            # Only this school's years (all_objects: the scoped manager would
+            # depend on the request context, which isn't always set).
+            AcademicYear.all_objects.filter(
+                organization_id=self.organization_id, is_current=True
+            ).exclude(pk=self.pk).update(is_current=False)
         super().save(*args, **kwargs)
 
 
@@ -361,6 +375,32 @@ class Grade(models.Model):
 
         super().save(*args, **kwargs)
 
+    @property
+    def pool_count(self):
+        """Count of students enrolled in this grade but not yet assigned to a section."""
+        return self.enrollments.filter(section__isnull=True, is_current=True).count()
+
+    @property
+    def is_section_less(self):
+        """True if this grade has only a default section (no named sections)."""
+        active_sections = self.sections.filter(is_active=True)
+        return active_sections.count() == 1 and active_sections.first().is_default
+
+    def get_or_create_default_section(self):
+        """Get existing default section or create one if no sections exist."""
+        default = self.sections.filter(is_default=True).first()
+        if default:
+            return default, False
+        if not self.sections.filter(is_active=True).exists():
+            section = Section.objects.create(
+                grade=self,
+                name='default',
+                academic_year=self.academic_year,
+                is_default=True,
+            )
+            return section, True
+        return None, False
+
 
 class Section(models.Model):
     """
@@ -408,6 +448,11 @@ class Section(models.Model):
         help_text="Room layout template assigned to this section"
     )
 
+    is_default = models.BooleanField(
+        default=False,
+        help_text="Auto-created default section for section-less classes. Hidden from UI."
+    )
+
     is_active = models.BooleanField(
         default=True,
         help_text="Is this section currently active?"
@@ -430,7 +475,9 @@ class Section(models.Model):
 
     @property
     def full_name(self):
-        """Returns full section name (e.g., 'Class 5A')"""
+        """Returns full section name (e.g., 'Class 5A'). Hides default section name."""
+        if self.is_default:
+            return self.grade.name
         return f"Class {self.grade.number}{self.name}"
 
     @property
@@ -451,6 +498,28 @@ class Section(models.Model):
         if self.capacity is None:
             return None
         return self.capacity - self.current_strength
+
+    @property
+    def effective_subjects(self):
+        """
+        Returns the effective subject list for this section.
+        Grade subjects + added overrides - excluded overrides.
+        """
+        grade_subject_ids = set(self.grade.subjects.values_list('id', flat=True))
+        overrides = self.subject_overrides.all()
+
+        for override in overrides:
+            if override.override_type == 'add':
+                grade_subject_ids.add(override.subject_id)
+            elif override.override_type == 'exclude':
+                grade_subject_ids.discard(override.subject_id)
+
+        return Subject.objects.filter(id__in=grade_subject_ids)
+
+    @property
+    def has_subject_overrides(self):
+        """Whether this section has any subject overrides."""
+        return self.subject_overrides.exists()
 
 
 # =============================================================================
@@ -479,11 +548,21 @@ class StudentEnrollment(models.Model):
         related_name='enrollments',
         help_text='Student this enrollment belongs to'
     )
+    grade = models.ForeignKey(
+        Grade,
+        on_delete=models.CASCADE,
+        related_name='enrollments',
+        null=True,
+        blank=True,
+        help_text='Grade the student is enrolled in (nullable temporarily for migration backfill)'
+    )
     section = models.ForeignKey(
         Section,
         on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         related_name='enrollments',
-        help_text='Section the student is enrolled in'
+        help_text='Section assigned (null = in class pool, awaiting allocation)'
     )
     academic_year = models.ForeignKey(
         AcademicYear,
@@ -516,6 +595,24 @@ class StudentEnrollment(models.Model):
         help_text='Is this the current active enrollment for the student?'
     )
 
+    STATUS_CHOICES = [
+        ('active', 'Active'),
+        ('promoted', 'Promoted'),
+        ('transferred', 'Transferred'),
+        ('withdrawn', 'Withdrawn'),
+        ('graduated', 'Graduated'),
+    ]
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='active')
+    notes = models.TextField(blank=True, help_text='Remarks about this enrollment')
+    enrolled_by = models.ForeignKey(
+        'accounts.UserProfile',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='enrollments_created',
+        help_text='User who enrolled the student'
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -524,6 +621,8 @@ class StudentEnrollment(models.Model):
         unique_together = [['student', 'academic_year']]
         indexes = [
             models.Index(fields=['student', 'is_current']),
+            models.Index(fields=['grade', 'section', 'academic_year']),
+            models.Index(fields=['grade', 'academic_year']),
             models.Index(fields=['section', 'academic_year']),
             models.Index(fields=['academic_year', 'roll_number']),
             models.Index(fields=['is_current']),
@@ -532,7 +631,8 @@ class StudentEnrollment(models.Model):
         verbose_name_plural = 'Student Enrollments'
 
     def __str__(self):
-        return f"{self.student} - {self.section} ({self.academic_year.name}) - Roll #{self.roll_number}"
+        section_str = self.section or 'Pool'
+        return f"{self.student} - {section_str} ({self.academic_year.name}) - Roll #{self.roll_number}"
 
     def save(self, *args, **kwargs):
         """Ensure only one enrollment per student is marked as current"""
@@ -759,7 +859,18 @@ class ClassTeacher(models.Model):
 
     class Meta:
         ordering = ['section', '-is_primary']
-        unique_together = [['section', 'academic_year', 'is_primary']]
+        constraints = [
+            # One primary class teacher per section and year; any number of assistants
+            models.UniqueConstraint(
+                fields=['section', 'academic_year'],
+                condition=models.Q(is_primary=True),
+                name='unique_primary_class_teacher_per_section_year',
+            ),
+            models.UniqueConstraint(
+                fields=['section', 'academic_year', 'teacher'],
+                name='unique_class_teacher_assignment_per_teacher',
+            ),
+        ]
         indexes = [
             models.Index(fields=['section', 'academic_year']),
             models.Index(fields=['teacher', 'academic_year']),
@@ -865,7 +976,7 @@ class SubjectTeacher(models.Model):
         return self.section.grade
 
 
-class Student(models.Model):
+class Student(TenantScopedModel):
     """
     Student information with support for enrollment and photo management.
     Students are assigned to sections (e.g., "5A", "7B") which belong to grades.
@@ -901,8 +1012,7 @@ class Student(models.Model):
     # Basic Information
     admission_number = models.CharField(
         max_length=50,
-        unique=True,
-        help_text='Permanent admission number (format: {prefix}{YY}{sequence}, e.g., SVP25001)'
+        help_text='Permanent admission number (format: {prefix}{YY}{sequence}, e.g., SVP25001), unique within a school'
     )
     roll_number = models.CharField(
         max_length=20,
@@ -964,6 +1074,7 @@ class Student(models.Model):
 
     class Meta:
         ordering = ['first_name', 'last_name']
+        unique_together = [['organization', 'admission_number']]
         indexes = [
             models.Index(fields=['status']),
             models.Index(fields=['admission_number']),
@@ -1030,7 +1141,7 @@ class Student(models.Model):
         return self.enrollments.all().order_by('-academic_year__start_date', '-enrolled_date')
 
 
-class Parent(models.Model):
+class Parent(TenantScopedModel):
     """Parent/Guardian information"""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     students = models.ManyToManyField(
@@ -1117,12 +1228,12 @@ class StudentParent(models.Model):
         return f"{self.student} - {self.parent}"
 
 
-class Subject(models.Model):
+class Subject(TenantScopedModel):
     """Subject/Course subjects"""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     name = models.CharField(max_length=100)
-    code = models.CharField(max_length=20, unique=True)
+    code = models.CharField(max_length=20, help_text='Unique within a school')
     description = models.TextField(blank=True)
 
     is_active = models.BooleanField(default=True)
@@ -1132,6 +1243,7 @@ class Subject(models.Model):
 
     class Meta:
         ordering = ['name']
+        unique_together = [['organization', 'code']]
         indexes = [
             models.Index(fields=['is_active']),
         ]
@@ -1191,12 +1303,12 @@ class Course(models.Model):
 # ATTENDANCE MODELS
 # =============================================================================
 
-class AttendanceSession(models.Model):
+class AttendanceSession(TenantScopedModel):
     """Attendance session types (morning, afternoon, full-day)"""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     name = models.CharField(max_length=50)  # 'Morning', 'Afternoon', 'Full Day'
-    code = models.CharField(max_length=20, unique=True)  # 'morning', 'afternoon', 'full_day'
+    code = models.CharField(max_length=20)  # 'morning', 'afternoon', 'full_day'
     start_time = models.TimeField(null=True, blank=True)
     end_time = models.TimeField(null=True, blank=True)
     display_order = models.IntegerField(default=0)
@@ -1207,6 +1319,7 @@ class AttendanceSession(models.Model):
 
     class Meta:
         ordering = ['display_order', 'name']
+        unique_together = [['organization', 'code']]
 
     def __str__(self):
         return self.name
@@ -1279,8 +1392,8 @@ class Attendance(models.Model):
         return f"{self.student} - {self.date} - {self.status}"
 
 
-class AttendanceSettings(models.Model):
-    """Global attendance settings"""
+class AttendanceSettings(TenantScopedModel):
+    """Attendance settings (one row per school)"""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     low_attendance_threshold = models.DecimalField(
@@ -1306,6 +1419,7 @@ class AttendanceSettings(models.Model):
 
     class Meta:
         verbose_name_plural = 'Attendance Settings'
+        constraints = [models.UniqueConstraint(fields=['organization'], name='unique_attendance_settings_per_org')]
 
     def __str__(self):
         return f"Attendance Settings (Threshold: {self.low_attendance_threshold}%)"
@@ -1315,12 +1429,12 @@ class AttendanceSettings(models.Model):
 # GRADES / ASSESSMENT MODELS
 # =============================================================================
 
-class ExamType(models.Model):
+class ExamType(TenantScopedModel):
     """Exam type configuration (Unit Test, Half Yearly, Annual, etc.)"""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     name = models.CharField(max_length=100)  # e.g., "Unit Test 1", "Half Yearly"
-    code = models.CharField(max_length=20, unique=True)  # e.g., "UT1", "HY"
+    code = models.CharField(max_length=20, help_text='Unique within a school')  # e.g., "UT1", "HY"
     description = models.TextField(blank=True)
 
     # Configuration
@@ -1345,12 +1459,13 @@ class ExamType(models.Model):
 
     class Meta:
         ordering = ['display_order', 'name']
+        unique_together = [['organization', 'code']]
 
     def __str__(self):
         return self.name
 
 
-class GradingScale(models.Model):
+class GradingScale(TenantScopedModel):
     """Grade scale configuration (e.g., Standard 10-Point Scale)"""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
@@ -1369,9 +1484,11 @@ class GradingScale(models.Model):
         return self.name
 
     def save(self, *args, **kwargs):
-        # Ensure only one default grading scale
+        # Ensure only one default grading scale per organization
         if self.is_default:
-            GradingScale.objects.filter(is_default=True).exclude(pk=self.pk).update(is_default=False)
+            GradingScale.all_objects.filter(
+                organization=self.organization, is_default=True
+            ).exclude(pk=self.pk).update(is_default=False)
         super().save(*args, **kwargs)
 
 
@@ -1414,7 +1531,7 @@ class GradeRange(models.Model):
 
 
 class Exam(models.Model):
-    """Specific exam instance for a section/subject in an academic year (Phase B: uses Section instead of deprecated Class)"""
+    """Exam instance for a grade/subject. Applies to all sections unless section-specific."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     exam_type = models.ForeignKey(
@@ -1427,15 +1544,28 @@ class Exam(models.Model):
         on_delete=models.CASCADE,
         related_name='exams'
     )
-    # Phase B: Section replaces deprecated Class (temporarily nullable for migration)
-    section = models.ForeignKey(
-        'Section',
+
+    # Grade-level ownership (nullable temporarily for migration backfill)
+    grade = models.ForeignKey(
+        Grade,
         on_delete=models.CASCADE,
         related_name='exams',
         null=True,
         blank=True,
-        help_text='Section for exam assignment'
+        help_text='Grade this exam belongs to'
     )
+
+    # Nullable section: null = all sections, set = section-specific override
+    section = models.ForeignKey(
+        'Section',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='exams',
+        help_text='If set, this exam applies only to this section (subject override). '
+                  'If null, applies to all sections in the grade.'
+    )
+
     subject = models.ForeignKey(
         Subject,
         on_delete=models.CASCADE,
@@ -1465,20 +1595,38 @@ class Exam(models.Model):
 
     class Meta:
         ordering = ['-academic_year__start_date', 'exam_type__display_order']
-        unique_together = [['exam_type', 'academic_year', 'section', 'subject']]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['exam_type', 'academic_year', 'grade', 'subject'],
+                condition=models.Q(section__isnull=True),
+                name='unique_grade_exam'
+            ),
+            models.UniqueConstraint(
+                fields=['exam_type', 'academic_year', 'grade', 'section', 'subject'],
+                condition=models.Q(section__isnull=False),
+                name='unique_section_exam'
+            ),
+        ]
 
     def __str__(self):
-        return self.name or f"{self.exam_type.name} - {self.subject.name} - {self.section.full_name}"
+        scope = self.section.full_name if self.section else self.grade.name
+        return self.name or f"{self.exam_type.name} - {self.subject.name} - {scope}"
 
     def save(self, *args, **kwargs):
         # Auto-generate name if not provided
         if not self.name:
-            self.name = f"{self.exam_type.name} - {self.subject.name} - {self.section.full_name}"
+            scope = self.section.full_name if self.section else self.grade.name
+            self.name = f"{self.exam_type.name} - {self.subject.name} - {scope}"
         super().save(*args, **kwargs)
 
 
 class StudentMark(models.Model):
     """Individual student marks for an exam"""
+    STATUS_CHOICES = [
+        ('draft', 'Draft'),
+        ('submitted', 'Submitted'),
+    ]
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     exam = models.ForeignKey(
@@ -1510,7 +1658,15 @@ class StudentMark(models.Model):
     )
     grade = models.CharField(max_length=5, blank=True)
 
-    # Remarks
+    # Status - draft or submitted (FR80)
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default='draft',
+        help_text='Status of mark entry: draft allows editing, submitted is final'
+    )
+
+    # Remarks (FR85)
     remarks = models.TextField(blank=True)
 
     # Audit field
@@ -1519,6 +1675,11 @@ class StudentMark(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         related_name='marks_entered'
+    )
+    submitted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='Timestamp when marks were submitted (not draft anymore)'
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -1549,14 +1710,17 @@ class StudentMark(models.Model):
             self.percentage = Decimal('0.00')
 
         # Get default grading scale and calculate grade
-        try:
-            grading_scale = GradingScale.objects.get(is_default=True, is_active=True)
+        grading_scale = GradingScale.all_objects.filter(
+            organization_id=self.exam.academic_year.organization_id,
+            is_default=True, is_active=True,
+        ).first()
+        if grading_scale is not None:
             grade_range = grading_scale.ranges.filter(
                 min_percentage__lte=self.percentage,
                 max_percentage__gte=self.percentage
             ).first()
             self.grade = grade_range.grade if grade_range else ''
-        except GradingScale.DoesNotExist:
+        else:
             # Fallback grade calculation
             if self.percentage >= 90:
                 self.grade = 'A+'
@@ -1623,11 +1787,302 @@ class MarkAuditLog(models.Model):
         return f"{self.student_mark} - Changed from {self.old_marks} to {self.new_marks}"
 
 
+class GradingSystem(TenantScopedModel):
+    """
+    Grading system configuration for calculating grades (FR84).
+    Defines grade names, percentage ranges, and grade points.
+    Replaces or extends GradingScale/GradeRange for more flexibility.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    name = models.CharField(
+        max_length=100,
+        help_text='Name of the grading system (e.g., CBSE 10-Point Scale, ICSE Grading)'
+    )
+    grade_name = models.CharField(
+        max_length=5,
+        help_text='Grade label (e.g., A+, A, B+, B, C, D, E, F)'
+    )
+    min_percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text='Minimum percentage for this grade'
+    )
+    max_percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text='Maximum percentage for this grade'
+    )
+    grade_point = models.DecimalField(
+        max_digits=3,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text='Grade point value (e.g., 10.0 for A+, 9.0 for A)'
+    )
+    description = models.CharField(
+        max_length=100,
+        blank=True,
+        help_text='Description (e.g., Outstanding, Excellent, Very Good)'
+    )
+
+    is_default = models.BooleanField(
+        default=False,
+        help_text='Is this the default grading system?'
+    )
+    is_active = models.BooleanField(default=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name', '-min_percentage']
+        unique_together = [['organization', 'name', 'grade_name']]
+        indexes = [
+            models.Index(fields=['name', 'min_percentage']),
+            models.Index(fields=['is_default', 'is_active']),
+        ]
+
+    def __str__(self):
+        return f"{self.name} - {self.grade_name} ({self.min_percentage}%-{self.max_percentage}%)"
+
+    def save(self, *args, **kwargs):
+        # Each row is one band of a scale, so all bands of the same scale
+        # (same name) are default together; a different default scale in the
+        # same school is switched off.
+        if self.is_default:
+            GradingSystem.all_objects.filter(
+                organization_id=self.organization_id,
+                is_default=True
+            ).exclude(name=self.name).update(is_default=False)
+        super().save(*args, **kwargs)
+
+
+class ExamResult(models.Model):
+    """
+    Aggregated exam results per student (FR82, FR83).
+    Auto-calculated totals, percentages, grades, and ranks.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    student = models.ForeignKey(
+        Student,
+        on_delete=models.CASCADE,
+        related_name='exam_results',
+        help_text='Student for whom this result is calculated'
+    )
+    exam_type = models.ForeignKey(
+        ExamType,
+        on_delete=models.CASCADE,
+        related_name='exam_results',
+        help_text='Type of exam (Unit Test, Half-Yearly, Annual, etc.)'
+    )
+    academic_year = models.ForeignKey(
+        AcademicYear,
+        on_delete=models.CASCADE,
+        related_name='exam_results',
+        help_text='Academic year for this result'
+    )
+    section = models.ForeignKey(
+        Section,
+        on_delete=models.CASCADE,
+        related_name='exam_results',
+        help_text='Section for this result'
+    )
+
+    # Auto-calculated fields (FR82)
+    total_marks_obtained = models.DecimalField(
+        max_digits=7,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text='Sum of all marks obtained across subjects'
+    )
+    total_max_marks = models.DecimalField(
+        max_digits=7,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text='Sum of all maximum marks across subjects'
+    )
+    percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text='Overall percentage (total_obtained / total_max * 100)'
+    )
+    grade = models.CharField(
+        max_length=5,
+        blank=True,
+        help_text='Overall grade based on percentage'
+    )
+
+    # Class rank (FR83)
+    rank = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text='Rank in the class/section based on total marks'
+    )
+
+    # Metadata
+    is_published = models.BooleanField(
+        default=False,
+        help_text='Whether this result has been published to students/parents'
+    )
+    published_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='Timestamp when result was published'
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['section', 'rank', 'student__roll_number']
+        unique_together = [['student', 'exam_type', 'academic_year']]
+        indexes = [
+            models.Index(fields=['student', 'academic_year']),
+            models.Index(fields=['section', 'exam_type', 'academic_year']),
+            models.Index(fields=['exam_type', 'academic_year', 'rank']),
+            models.Index(fields=['is_published']),
+        ]
+        verbose_name = 'Exam Result'
+        verbose_name_plural = 'Exam Results'
+
+    def __str__(self):
+        return f"{self.student} - {self.exam_type} - {self.percentage}% (Rank: {self.rank})"
+
+    def calculate_totals(self):
+        """Calculate total marks and percentage from StudentMark records (FR82)"""
+        from django.db.models import Sum, Q
+
+        # Get all marks for this student in this exam type and academic year
+        marks = StudentMark.objects.filter(
+            student=self.student,
+            exam__exam_type=self.exam_type,
+            exam__academic_year=self.academic_year,
+            status='submitted'  # Only count submitted marks
+        ).filter(
+            # Section exams plus grade-level exams (section is NULL) of this section's grade
+            models.Q(exam__section=self.section) |
+            models.Q(exam__section__isnull=True, exam__grade_id=self.section.grade_id)
+        ).exclude(is_absent=True).exclude(  # absent / not entered don't count; zero does
+            marks_obtained__isnull=True
+        )
+
+        # Calculate totals
+        totals = marks.aggregate(
+            obtained=Sum('marks_obtained'),
+            maximum=Sum('exam__max_marks')
+        )
+
+        self.total_marks_obtained = totals['obtained'] or Decimal('0.00')
+        self.total_max_marks = totals['maximum'] or Decimal('0.00')
+
+        # Calculate percentage
+        if self.total_max_marks > 0:
+            self.percentage = (self.total_marks_obtained / self.total_max_marks) * 100
+        else:
+            self.percentage = Decimal('0.00')
+
+        # Calculate grade based on percentage
+        self.calculate_grade()
+
+    def calculate_grade(self):
+        """Calculate grade based on percentage using GradingSystem (FR82, FR84)"""
+        if self.percentage is None:
+            self.grade = ''
+            return
+
+        # Try to get default grading system
+        try:
+            org_id = self.academic_year.organization_id
+            grading_system = GradingSystem.all_objects.filter(
+                organization_id=org_id,
+                is_default=True,
+                is_active=True,
+                min_percentage__lte=self.percentage,
+                max_percentage__gte=self.percentage
+            ).first()
+
+            if grading_system:
+                self.grade = grading_system.grade_name
+            else:
+                # Fallback: use GradingScale if available
+                grading_scale = GradingScale.all_objects.filter(
+                    organization_id=org_id,
+                    is_default=True,
+                    is_active=True
+                ).first()
+
+                if grading_scale:
+                    grade_range = grading_scale.ranges.filter(
+                        min_percentage__lte=self.percentage,
+                        max_percentage__gte=self.percentage
+                    ).first()
+                    self.grade = grade_range.grade if grade_range else ''
+                else:
+                    # Final fallback: hardcoded grades
+                    if self.percentage >= 90:
+                        self.grade = 'A+'
+                    elif self.percentage >= 80:
+                        self.grade = 'A'
+                    elif self.percentage >= 70:
+                        self.grade = 'B+'
+                    elif self.percentage >= 60:
+                        self.grade = 'B'
+                    elif self.percentage >= 50:
+                        self.grade = 'C'
+                    elif self.percentage >= 40:
+                        self.grade = 'D'
+                    else:
+                        self.grade = 'F'
+        except Exception:
+            # Fallback if any error occurs
+            self.grade = ''
+
+    def calculate_rank(self):
+        """Calculate rank within section based on total marks (FR83)"""
+        from django.db.models import Count
+
+        # Get all results for same exam type, academic year, and section
+        # Order by total marks (descending), then by percentage
+        results = list(ExamResult.objects.filter(
+            exam_type=self.exam_type,
+            academic_year=self.academic_year,
+            section=self.section
+        ).order_by('-total_marks_obtained', '-percentage'))
+
+        # Assign ranks (ties on total marks share a rank, next rank skips)
+        prev = None
+        for idx, result in enumerate(results, start=1):
+            if prev is not None and result.total_marks_obtained == prev.total_marks_obtained:
+                result.rank = prev.rank
+            else:
+                result.rank = idx
+            prev = result
+
+            # Save without triggering save hooks
+            ExamResult.objects.filter(pk=result.pk).update(rank=result.rank)
+
+        # Refresh from database to get updated rank
+        self.refresh_from_db()
+
+    def save(self, *args, **kwargs):
+        # Auto-calculate totals and grade on save
+        self.calculate_totals()
+        super().save(*args, **kwargs)
+        # Calculate rank after save (requires ID to exist)
+        self.calculate_rank()
+
+
 # =============================================================================
 # ROOM LAYOUT & SEATING ARRANGEMENT
 # =============================================================================
 
-class RoomLayout(models.Model):
+class RoomLayout(TenantScopedModel):
     """
     Reusable room layout template defining desk grid configuration.
     Not tied to any section or academic year — can be shared across sections.
@@ -1734,3 +2189,474 @@ class SeatingAssignment(models.Model):
 
     def __str__(self):
         return f"{self.student} → Desk({self.desk.row},{self.desk.column}) pos {self.position}"
+
+
+# =============================================================================
+# SUBJECT OVERRIDES (Section-Level Subject Customization)
+# =============================================================================
+
+class SectionSubjectOverride(models.Model):
+    """
+    Override a grade's subject list for a specific section.
+    Sections inherit all grade subjects by default.
+    Overrides allow adding or excluding subjects per section.
+    """
+    OVERRIDE_TYPE_CHOICES = [
+        ('add', 'Added'),        # Subject added to this section only
+        ('exclude', 'Excluded'),  # Subject excluded from this section
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    section = models.ForeignKey(
+        Section,
+        on_delete=models.CASCADE,
+        related_name='subject_overrides'
+    )
+    subject = models.ForeignKey(
+        Subject,
+        on_delete=models.CASCADE,
+        related_name='section_overrides'
+    )
+    override_type = models.CharField(
+        max_length=10,
+        choices=OVERRIDE_TYPE_CHOICES
+    )
+    reason = models.TextField(
+        blank=True,
+        help_text='Reason for the override (audit trail)'
+    )
+
+    created_by = models.ForeignKey(
+        'accounts.UserProfile',
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='subject_overrides_created'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = [['section', 'subject']]
+        ordering = ['section', 'subject__name']
+
+    def __str__(self):
+        return f"{self.section} — {self.get_override_type_display()} {self.subject.name}"
+
+
+# =============================================================================
+# HOMEWORK / ASSIGNMENTS MANAGEMENT (Student Self-Service Dashboard)
+# =============================================================================
+
+class Homework(models.Model):
+    """
+    Homework/Assignment tracking for students.
+    Supports deadline countdown and completion tracking.
+    """
+    PRIORITY_CHOICES = [
+        ('low', 'Low'),
+        ('medium', 'Medium'),
+        ('high', 'High'),
+    ]
+
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('in_progress', 'In Progress'),
+        ('completed', 'Completed'),
+        ('overdue', 'Overdue'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    section = models.ForeignKey(
+        Section,
+        on_delete=models.CASCADE,
+        related_name='homework_assignments',
+        help_text='Section this homework is assigned to'
+    )
+    subject = models.ForeignKey(
+        Subject,
+        on_delete=models.CASCADE,
+        related_name='homework_assignments',
+        help_text='Subject for this homework'
+    )
+    teacher = models.ForeignKey(
+        'accounts.UserProfile',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='homework_assigned',
+        help_text='Teacher who assigned this homework'
+    )
+    academic_year = models.ForeignKey(
+        AcademicYear,
+        on_delete=models.CASCADE,
+        related_name='homework_assignments',
+        help_text='Academic year for this homework'
+    )
+
+    # Homework details
+    title = models.CharField(
+        max_length=200,
+        help_text='Homework title (e.g., "Chapter 5 Problems", "Essay on Photosynthesis")'
+    )
+    description = models.TextField(
+        help_text='Detailed description and instructions'
+    )
+
+    # Dates
+    assigned_date = models.DateField(
+        help_text='Date when homework was assigned'
+    )
+    due_date = models.DateField(
+        help_text='Deadline for submission'
+    )
+
+    # Priority and status
+    priority = models.CharField(
+        max_length=10,
+        choices=PRIORITY_CHOICES,
+        default='medium',
+        help_text='Priority level for this homework'
+    )
+
+    # Attachments
+    attachment = models.FileField(
+        upload_to='homework/attachments/%Y/%m/',
+        null=True,
+        blank=True,
+        help_text='Optional file attachment (PDF, images, etc.)'
+    )
+
+    # Metadata
+    is_active = models.BooleanField(
+        default=True,
+        help_text='Is this homework currently active?'
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['due_date', 'priority']
+        indexes = [
+            models.Index(fields=['section', 'due_date']),
+            models.Index(fields=['subject', 'due_date']),
+            models.Index(fields=['academic_year', 'due_date']),
+            models.Index(fields=['is_active']),
+        ]
+        verbose_name = 'Homework'
+        verbose_name_plural = 'Homework Assignments'
+
+    def __str__(self):
+        return f"{self.subject.name} - {self.title} (Due: {self.due_date})"
+
+    @property
+    def is_overdue(self):
+        """Check if homework is overdue."""
+        from django.utils import timezone
+        return timezone.now().date() > self.due_date
+
+    @property
+    def days_until_due(self):
+        """Calculate days until deadline."""
+        from django.utils import timezone
+        delta = self.due_date - timezone.now().date()
+        return delta.days
+
+
+class HomeworkSubmission(models.Model):
+    """
+    Student homework submission tracking.
+    Tracks completion status and submission details.
+    """
+    STATUS_CHOICES = [
+        ('not_started', 'Not Started'),
+        ('in_progress', 'In Progress'),
+        ('submitted', 'Submitted'),
+        ('late_submission', 'Late Submission'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    homework = models.ForeignKey(
+        Homework,
+        on_delete=models.CASCADE,
+        related_name='submissions',
+        help_text='Homework this submission belongs to'
+    )
+    student = models.ForeignKey(
+        Student,
+        on_delete=models.CASCADE,
+        related_name='homework_submissions',
+        help_text='Student who submitted this homework'
+    )
+
+    # Submission details
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default='not_started',
+        help_text='Current status of the homework'
+    )
+    submitted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='When the homework was submitted'
+    )
+    submission_file = models.FileField(
+        upload_to='homework/submissions/%Y/%m/',
+        null=True,
+        blank=True,
+        help_text='Student submission file'
+    )
+    submission_text = models.TextField(
+        blank=True,
+        help_text='Text-based submission or notes'
+    )
+
+    # Teacher feedback
+    marks_obtained = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text='Marks awarded for this submission'
+    )
+    max_marks = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text='Maximum marks for this homework'
+    )
+    teacher_feedback = models.TextField(
+        blank=True,
+        help_text='Teacher feedback and comments'
+    )
+    graded_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='When the homework was graded'
+    )
+    graded_by = models.ForeignKey(
+        'accounts.UserProfile',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='homework_graded',
+        help_text='Teacher who graded this submission'
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-submitted_at']
+        unique_together = [['homework', 'student']]
+        indexes = [
+            models.Index(fields=['student', 'status']),
+            models.Index(fields=['homework', 'status']),
+            models.Index(fields=['submitted_at']),
+        ]
+        verbose_name = 'Homework Submission'
+        verbose_name_plural = 'Homework Submissions'
+
+    def __str__(self):
+        return f"{self.student} - {self.homework.title} ({self.get_status_display()})"
+
+    @property
+    def is_late(self):
+        """Check if submission was late."""
+        if self.submitted_at and self.homework.due_date:
+            return self.submitted_at.date() > self.homework.due_date
+        return False
+
+    def mark_completed(self):
+        """Mark homework as completed."""
+        from django.utils import timezone
+        self.status = 'late_submission' if self.homework.is_overdue else 'submitted'
+        self.submitted_at = timezone.now()
+        self.save()
+
+
+# =============================================================================
+# RESULT SHARING (Privacy-First Student Results)
+# =============================================================================
+
+class ResultShare(models.Model):
+    """
+    Result sharing record for privacy-first exam results.
+    Students can choose to share results with parents.
+    Results auto-share after 24 hours if not explicitly shared.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    exam_result = models.ForeignKey(
+        ExamResult,
+        on_delete=models.CASCADE,
+        related_name='shares',
+        help_text='Exam result being shared'
+    )
+    student = models.ForeignKey(
+        Student,
+        on_delete=models.CASCADE,
+        related_name='result_shares',
+        help_text='Student who owns this result'
+    )
+
+    # Sharing status
+    shared_with_parents = models.BooleanField(
+        default=False,
+        help_text='Whether result has been shared with parents'
+    )
+    student_viewed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='When student first viewed the result'
+    )
+    shared_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='When result was shared with parents'
+    )
+    auto_shared = models.BooleanField(
+        default=False,
+        help_text='Whether result was auto-shared after 24 hours'
+    )
+
+    # Parent viewing
+    parent_viewed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='When parent first viewed the result'
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        unique_together = [['exam_result', 'student']]
+        indexes = [
+            models.Index(fields=['student', 'shared_with_parents']),
+            models.Index(fields=['exam_result']),
+            models.Index(fields=['student_viewed_at']),
+        ]
+        verbose_name = 'Result Share'
+        verbose_name_plural = 'Result Shares'
+
+    def __str__(self):
+        status = "Shared" if self.shared_with_parents else "Private"
+        return f"{self.student} - {self.exam_result.exam_type} ({status})"
+
+    @property
+    def can_auto_share(self):
+        """Check if result can be auto-shared (24 hours after student views)."""
+        from django.utils import timezone
+        if self.shared_with_parents or not self.student_viewed_at:
+            return False
+        hours_since_view = (timezone.now() - self.student_viewed_at).total_seconds() / 3600
+        return hours_since_view >= 24
+
+    def share_with_parents(self, auto=False):
+        """Share result with parents."""
+        from django.utils import timezone
+        if not self.shared_with_parents:
+            self.shared_with_parents = True
+            self.shared_at = timezone.now()
+            self.auto_shared = auto
+            self.save()
+
+    def mark_student_viewed(self):
+        """Mark that student has viewed the result."""
+        from django.utils import timezone
+        if not self.student_viewed_at:
+            self.student_viewed_at = timezone.now()
+            self.save()
+
+    def mark_parent_viewed(self):
+        """Mark that parent has viewed the result."""
+        from django.utils import timezone
+        if not self.parent_viewed_at:
+            self.parent_viewed_at = timezone.now()
+            self.save()
+
+
+# =============================================================================
+# LEADERBOARD (Opt-In Class Rankings)
+# =============================================================================
+
+class LeaderboardParticipation(models.Model):
+    """
+    Student opt-in/opt-out for class leaderboards.
+    Students must explicitly opt-in to appear on leaderboards.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    student = models.OneToOneField(
+        Student,
+        on_delete=models.CASCADE,
+        related_name='leaderboard_participation',
+        help_text='Student participation settings'
+    )
+    academic_year = models.ForeignKey(
+        AcademicYear,
+        on_delete=models.CASCADE,
+        related_name='leaderboard_participations',
+        help_text='Academic year for this participation'
+    )
+
+    # Opt-in status
+    is_opted_in = models.BooleanField(
+        default=False,
+        help_text='Whether student has opted into leaderboards'
+    )
+    opted_in_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='When student opted in'
+    )
+    opted_out_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='When student opted out'
+    )
+
+    # Display preferences
+    display_full_name = models.BooleanField(
+        default=True,
+        help_text='Show full name on leaderboard (otherwise show initials)'
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-academic_year__start_date', 'student__first_name']
+        unique_together = [['student', 'academic_year']]
+        indexes = [
+            models.Index(fields=['student', 'is_opted_in']),
+            models.Index(fields=['academic_year', 'is_opted_in']),
+        ]
+        verbose_name = 'Leaderboard Participation'
+        verbose_name_plural = 'Leaderboard Participations'
+
+    def __str__(self):
+        status = "Opted In" if self.is_opted_in else "Opted Out"
+        return f"{self.student} - {self.academic_year.name} ({status})"
+
+    def opt_in(self):
+        """Opt student into leaderboards."""
+        from django.utils import timezone
+        self.is_opted_in = True
+        self.opted_in_at = timezone.now()
+        self.opted_out_at = None
+        self.save()
+
+    def opt_out(self):
+        """Opt student out of leaderboards."""
+        from django.utils import timezone
+        self.is_opted_in = False
+        self.opted_out_at = timezone.now()
+        self.save()

@@ -16,14 +16,14 @@
    - Click "Create Application"
    - Configure:
      - Python Version: 3.11 or higher
-     - Application Root: `/home/username/stvincentpallottischoolkorba-api`
+     - Application Root: `/home/username/kaksha-api`
      - Application URL: `api.yourdomain.com` or `/api`
      - Application Startup File: `passenger_wsgi.py`
      - Application Entry Point: `application`
 
 3. **Note the Virtual Environment Path**
    - cPanel will create a virtual environment
-   - Example: `/home/username/virtualenv/stvincentpallottischoolkorba-api/3.11`
+   - Example: `/home/username/virtualenv/kaksha-api/3.11`
 
 ## Step 2: Upload Your Code
 
@@ -37,22 +37,22 @@ ssh username@yourdomain.com
 cd ~
 
 # Clone your repository
-git clone https://github.com/nikkuashit/stvincentpallottischoolkorba-api.git
+git clone https://github.com/nikkuashit/kaksha-api.git
 
 # Navigate to project
-cd stvincentpallottischoolkorba-api
+cd kaksha-api
 ```
 
 ### Option B: Via FTP/File Manager
 - Use cPanel File Manager or FTP client
-- Upload all files to `/home/username/stvincentpallottischoolkorba-api`
+- Upload all files to `/home/username/kaksha-api`
 - Ensure all Python files are uploaded
 
 ## Step 3: Install Dependencies
 
 ```bash
 # Activate virtual environment (path from cPanel Python App)
-source /home/username/virtualenv/stvincentpallottischoolkorba-api/3.11/bin/activate
+source /home/username/virtualenv/kaksha-api/3.11/bin/activate
 
 # Upgrade pip
 pip install --upgrade pip
@@ -80,7 +80,7 @@ Create `.env` file in project root:
 
 ```bash
 # SSH into your server
-cd ~/stvincentpallottischoolkorba-api
+cd ~/kaksha-api
 
 # Create .env file
 nano .env
@@ -122,7 +122,7 @@ Save and exit (Ctrl+X, then Y, then Enter)
 
 ## Step 6: Update Django Settings
 
-Update `school_api/settings.py` for production:
+Update `kaksha/settings.py` for production:
 
 ```python
 # Add at the top
@@ -167,10 +167,10 @@ STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
 ```bash
 # Activate virtual environment
-source /home/username/virtualenv/stvincentpallottischoolkorba-api/3.11/bin/activate
+source /home/username/virtualenv/kaksha-api/3.11/bin/activate
 
 # Navigate to project
-cd ~/stvincentpallottischoolkorba-api
+cd ~/kaksha-api
 
 # Run migrations
 python manage.py migrate
@@ -188,22 +188,22 @@ Edit `.htaccess` file with your actual paths:
 
 ```apache
 PassengerEnabled On
-PassengerAppRoot /home/username/stvincentpallottischoolkorba-api
-PassengerPython /home/username/virtualenv/stvincentpallottischoolkorba-api/3.11/bin/python3.11
+PassengerAppRoot /home/username/kaksha-api
+PassengerPython /home/username/virtualenv/kaksha-api/3.11/bin/python3.11
 ```
 
 ## Step 9: Set Directory Permissions
 
 ```bash
 # Set correct permissions
-chmod 755 ~/stvincentpallottischoolkorba-api
-chmod 644 ~/stvincentpallottischoolkorba-api/.htaccess
-chmod 644 ~/stvincentpallottischoolkorba-api/passenger_wsgi.py
-chmod 600 ~/stvincentpallottischoolkorba-api/.env
+chmod 755 ~/kaksha-api
+chmod 644 ~/kaksha-api/.htaccess
+chmod 644 ~/kaksha-api/passenger_wsgi.py
+chmod 600 ~/kaksha-api/.env
 
 # Make media directory writable
-chmod 755 ~/stvincentpallottischoolkorba-api/media
-chmod 755 ~/stvincentpallottischoolkorba-api/staticfiles
+chmod 755 ~/kaksha-api/media
+chmod 755 ~/kaksha-api/staticfiles
 ```
 
 ## Step 10: Restart Application
@@ -215,7 +215,7 @@ In cPanel:
 
 Or via SSH:
 ```bash
-touch ~/stvincentpallottischoolkorba-api/tmp/restart.txt
+touch ~/kaksha-api/tmp/restart.txt
 ```
 
 ## Step 11: Test Your Deployment
@@ -233,7 +233,7 @@ Visit your URLs:
 cat ~/passenger.log
 
 # Application log (if configured)
-cat ~/stvincentpallottischoolkorba-api/logs/django.log
+cat ~/kaksha-api/logs/django.log
 ```
 
 ### Common Issues
@@ -266,13 +266,13 @@ cat ~/stvincentpallottischoolkorba-api/logs/django.log
 
 ```bash
 # SSH into server
-cd ~/stvincentpallottischoolkorba-api
+cd ~/kaksha-api
 
 # Pull latest changes
 git pull origin main
 
 # Activate virtual environment
-source /home/username/virtualenv/stvincentpallottischoolkorba-api/3.11/bin/activate
+source /home/username/virtualenv/kaksha-api/3.11/bin/activate
 
 # Install any new dependencies
 pip install -r requirements.txt
@@ -318,7 +318,7 @@ touch tmp/restart.txt
 For issues specific to:
 - Django: https://docs.djangoproject.com/
 - cPanel: Contact your hosting provider
-- Application: https://github.com/nikkuashit/stvincentpallottischoolkorba-api/issues
+- Application: https://github.com/nikkuashit/kaksha-api/issues
 
 ---
 

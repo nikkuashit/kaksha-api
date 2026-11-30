@@ -6,6 +6,9 @@ Serializers for request types, workflows, requests, approvals, and clearances.
 
 from rest_framework import serializers
 from django.contrib.auth.models import User
+
+from accounts.permissions import get_role
+from tenants.mixins import ensure_same_organization
 from .models import (
     RequestType,
     ApprovalWorkflow,
@@ -28,6 +31,7 @@ class UserMinimalSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
+        ref_name = 'WorkflowUserMinimal'
         fields = ['id', 'username', 'email', 'full_name']
 
     def get_full_name(self, obj):
@@ -270,6 +274,12 @@ class RequestDetailSerializer(serializers.ModelSerializer):
             'submitted_at', 'completed_at', 'created_at', 'updated_at',
             'approvals', 'clearances', 'attachments', 'history'
         ]
+        # Only these can be edited by PATCH/PUT (and only while the request is a draft);
+        # status, approvals, payment etc. change through the workflow actions.
+        read_only_fields = [
+            f for f in fields
+            if f not in ('title', 'description', 'form_data', 'priority')
+        ]
 
     def get_student_names(self, obj):
         students = obj.students.all()
@@ -295,6 +305,38 @@ class RequestCreateSerializer(serializers.ModelSerializer):
             'students', 'priority'
         ]
 
+    def validate_request_type(self, value):
+        if not value.is_active:
+            raise serializers.ValidationError('This request type is not available.')
+        role = get_role(self.context['request'].user)
+        if value.allowed_roles and role not in value.allowed_roles:
+            raise serializers.ValidationError('Your role is not allowed to submit this request type.')
+        return value
+
+    def validate_students(self, value):
+        from academics.models import Student
+        request = self.context['request']
+        user = request.user
+        role = get_role(user)
+        ids = list(dict.fromkeys(value))
+        if not ids:
+            return ids
+        found = {s.id: s for s in Student.all_objects.filter(id__in=ids)}
+        if len(found) != len(ids):
+            raise serializers.ValidationError('One or more students were not found.')
+        ensure_same_organization(request, *found.values())
+        profile = getattr(user, 'profile', None)
+        if role == 'parent':
+            record = getattr(profile, 'parent_record', None)
+            own = set(record.students.values_list('id', flat=True)) if record else set()
+            if not set(ids) <= own:
+                raise serializers.ValidationError('You can only submit requests for your own children.')
+        elif role == 'student':
+            own_student = getattr(profile, 'student_record', None)
+            if own_student is None or set(ids) != {own_student.id}:
+                raise serializers.ValidationError('You can only submit requests for yourself.')
+        return ids
+
     def to_representation(self, instance):
         """Use RequestListSerializer for response"""
         return RequestListSerializer(instance, context=self.context).data
@@ -317,7 +359,7 @@ class RequestCreateSerializer(serializers.ModelSerializer):
 
         # Add students (ManyToMany relationship)
         if student_ids:
-            students = Student.objects.filter(id__in=student_ids)
+            students = Student.all_objects.filter(id__in=student_ids)
             request_obj.students.set(students)
 
         # Create approval records if workflow exists

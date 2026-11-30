@@ -4,24 +4,23 @@ Fee Management Admin Configuration
 
 from django.contrib import admin
 from .models import (
-    FeeCategory,
+    FeeType,
     FeeStructure,
     FeeDiscount,
     StudentFee,
     FeePayment,
-    FeeReminder,
 )
 
 
-@admin.register(FeeCategory)
-class FeeCategoryAdmin(admin.ModelAdmin):
-    """Admin interface for FeeCategory model."""
+@admin.register(FeeType)
+class FeeTypeAdmin(admin.ModelAdmin):
+    """Admin interface for FeeType model."""
 
-    list_display = ['name', 'code', 'is_mandatory', 'display_order', 'is_active']
-    list_filter = ['is_mandatory', 'is_active']
+    list_display = ['name', 'code', 'is_recurring', 'frequency', 'is_active']
+    list_filter = ['is_recurring', 'frequency', 'is_active']
     search_fields = ['name', 'code', 'description']
-    ordering = ['display_order', 'name']
-    list_editable = ['display_order', 'is_active']
+    ordering = ['name']
+    list_editable = ['is_active']
 
 
 @admin.register(FeeStructure)
@@ -29,22 +28,22 @@ class FeeStructureAdmin(admin.ModelAdmin):
     """Admin interface for FeeStructure model."""
 
     list_display = [
-        'name', 'academic_year', 'grade', 'category',
-        'amount', 'frequency', 'is_active'
+        'fee_type', 'academic_year', 'grade',
+        'amount', 'due_day', 'late_fee_per_day', 'is_active'
     ]
-    list_filter = ['academic_year', 'grade', 'category', 'frequency', 'is_active']
-    search_fields = ['name', 'description']
-    ordering = ['-academic_year__start_date', 'category__display_order']
-    raw_id_fields = ['academic_year', 'grade', 'category']
+    list_filter = ['academic_year', 'grade', 'fee_type', 'is_active']
+    search_fields = ['fee_type__name', 'grade__name']
+    ordering = ['-academic_year__start_date', 'grade', 'fee_type']
+    raw_id_fields = ['academic_year', 'grade', 'fee_type']
     fieldsets = (
         (None, {
-            'fields': ('name', 'description', 'academic_year', 'grade', 'category')
+            'fields': ('fee_type', 'academic_year', 'grade')
         }),
         ('Fee Details', {
-            'fields': ('amount', 'frequency', 'due_day_of_month')
+            'fields': ('amount', 'due_day')
         }),
         ('Late Fee Configuration', {
-            'fields': ('late_fee_type', 'late_fee_value', 'grace_period_days')
+            'fields': ('late_fee_per_day', 'max_late_fee')
         }),
         ('Status', {
             'fields': ('is_active',)
@@ -57,25 +56,24 @@ class FeeDiscountAdmin(admin.ModelAdmin):
     """Admin interface for FeeDiscount model."""
 
     list_display = [
-        'name', 'discount_type', 'value', 'criteria',
-        'valid_from', 'valid_until', 'is_active'
+        'name', 'discount_type', 'value', 'criteria', 'is_active'
     ]
     list_filter = ['discount_type', 'criteria', 'is_active']
     search_fields = ['name', 'description']
-    filter_horizontal = ['applicable_categories']
+    filter_horizontal = ['applicable_fee_types']
     ordering = ['name']
     fieldsets = (
         (None, {
-            'fields': ('name', 'code', 'description', 'criteria')
+            'fields': ('name', 'description', 'criteria')
         }),
         ('Discount Configuration', {
-            'fields': ('discount_type', 'value', 'max_discount_amount')
+            'fields': ('discount_type', 'value')
         }),
         ('Applicability', {
-            'fields': ('applicable_categories', 'academic_year')
+            'fields': ('applicable_fee_types',)
         }),
-        ('Validity', {
-            'fields': ('valid_from', 'valid_until', 'is_combinable', 'is_active')
+        ('Status', {
+            'fields': ('is_active',)
         }),
     )
 
@@ -85,28 +83,26 @@ class StudentFeeAdmin(admin.ModelAdmin):
     """Admin interface for StudentFee model."""
 
     list_display = [
-        'student', 'fee_structure', 'base_amount', 'discount_amount',
-        'late_fee_amount', 'final_amount', 'paid_amount', 'status', 'due_date'
+        'student', 'fee_structure', 'amount', 'discount',
+        'final_amount', 'paid_amount', 'balance', 'status', 'due_date'
     ]
-    list_filter = ['status', 'fee_structure__academic_year', 'fee_structure__category']
+    list_filter = ['status', 'academic_year', 'fee_structure__fee_type']
     search_fields = ['student__first_name', 'student__last_name', 'student__admission_number']
-    raw_id_fields = ['student', 'fee_structure']
-    filter_horizontal = ['discounts_applied']
+    raw_id_fields = ['student', 'fee_structure', 'academic_year']
     ordering = ['-due_date']
     date_hierarchy = 'due_date'
-    readonly_fields = ['created_at', 'updated_at']
+    readonly_fields = ['balance', 'created_at', 'updated_at']
     fieldsets = (
         ('Student & Fee Information', {
-            'fields': ('student', 'fee_structure', 'period_start', 'period_end', 'due_date')
+            'fields': ('student', 'fee_structure', 'academic_year', 'due_date')
         }),
         ('Amount Details', {
             'fields': (
-                'base_amount', 'discounts_applied', 'discount_amount',
-                'late_fee_amount', 'final_amount', 'paid_amount'
+                'amount', 'discount', 'final_amount', 'paid_amount', 'balance'
             )
         }),
         ('Status', {
-            'fields': ('status', 'remarks', 'waiver_reason')
+            'fields': ('status',)
         }),
         ('Timestamps', {
             'fields': ('created_at', 'updated_at'),
@@ -121,65 +117,32 @@ class FeePaymentAdmin(admin.ModelAdmin):
 
     list_display = [
         'receipt_number', 'student_fee', 'amount', 'payment_method',
-        'payment_date', 'status', 'created_by'
+        'payment_date', 'created_by'
     ]
-    list_filter = ['payment_method', 'status', 'payment_date']
+    list_filter = ['payment_method', 'payment_date']
     search_fields = [
         'receipt_number', 'transaction_id',
         'student_fee__student__first_name', 'student_fee__student__last_name'
     ]
-    raw_id_fields = ['student_fee', 'created_by', 'verified_by']
+    raw_id_fields = ['student_fee', 'created_by']
     ordering = ['-payment_date', '-created_at']
     date_hierarchy = 'payment_date'
-    readonly_fields = ['receipt_number', 'created_at', 'updated_at']
+    readonly_fields = ['receipt_number', 'created_at']
     fieldsets = (
         ('Payment Information', {
             'fields': ('student_fee', 'amount', 'payment_method', 'payment_date')
         }),
         ('Transaction Details', {
-            'fields': ('transaction_id', 'cheque_number', 'cheque_date', 'bank_name')
+            'fields': ('transaction_id',)
         }),
-        ('Receipt & Status', {
-            'fields': ('receipt_number', 'status', 'created_by')
-        }),
-        ('Verification', {
-            'fields': ('verified_by', 'verified_at')
+        ('Receipt & Creator', {
+            'fields': ('receipt_number', 'created_by')
         }),
         ('Additional Information', {
-            'fields': ('remarks', 'refund_reason')
+            'fields': ('remarks',)
         }),
-        ('Timestamps', {
-            'fields': ('created_at', 'updated_at'),
+        ('Timestamp', {
+            'fields': ('created_at',),
             'classes': ('collapse',)
-        }),
-    )
-
-
-@admin.register(FeeReminder)
-class FeeReminderAdmin(admin.ModelAdmin):
-    """Admin interface for FeeReminder model."""
-
-    list_display = [
-        'student_fee', 'reminder_type', 'channel', 'sent_at', 'sent_to',
-        'is_delivered'
-    ]
-    list_filter = ['reminder_type', 'channel', 'is_delivered', 'sent_at']
-    search_fields = [
-        'student_fee__student__first_name', 'student_fee__student__last_name',
-        'sent_to'
-    ]
-    raw_id_fields = ['student_fee']
-    ordering = ['-sent_at']
-    date_hierarchy = 'sent_at'
-    readonly_fields = ['sent_at']
-    fieldsets = (
-        ('Reminder Information', {
-            'fields': ('student_fee', 'reminder_type', 'channel')
-        }),
-        ('Delivery', {
-            'fields': ('sent_to', 'sent_at', 'is_delivered', 'delivered_at')
-        }),
-        ('Content', {
-            'fields': ('message_content', 'error_message')
         }),
     )

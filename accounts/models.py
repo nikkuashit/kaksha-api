@@ -1,8 +1,8 @@
 """
 Accounts App - User Management & Authentication
 
-Simplified user model without multi-tenancy.
-Uses Django's built-in User model with an extended UserProfile for role.
+Uses Django's built-in User model with an extended UserProfile for role
+and organization (tenant) membership.
 """
 
 import uuid
@@ -12,8 +12,10 @@ from django.contrib.auth.models import User
 
 class UserProfile(models.Model):
     """
-    Extended user profile with role-based access control.
-    Simplified single-tenant model.
+    Extended user profile with role-based access control and tenant
+    membership. `organization` is nullable to keep the migration that
+    introduces it safe (backfilled for existing users, then intended to
+    be required for all non-super_admin roles going forward).
     """
     ROLE_CHOICES = [
         ('super_admin', 'Super Administrator'),
@@ -29,10 +31,22 @@ class UserProfile(models.Model):
         on_delete=models.CASCADE,
         related_name='profile'
     )
+    organization = models.ForeignKey(
+        'tenants.Organization',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='user_profiles',
+        help_text='Which school/tenant this user belongs to. Null only for platform-level super_admins.'
+    )
     role = models.CharField(
         max_length=50,
         choices=ROLE_CHOICES,
         default='student'
+    )
+    is_demo = models.BooleanField(
+        default=False,
+        help_text='Demo/sandbox account - writes are blocked platform-wide regardless of role (see tenants.permissions.BlockDemoWrites).'
     )
 
     # Personal Information

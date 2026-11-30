@@ -21,6 +21,8 @@ from .models import (
     LeaveApproval,
     LeaveBalanceAuditLog,
     Holiday,
+    StaffAttendance,
+    AttendanceOverrideRequest,
 )
 
 
@@ -256,3 +258,227 @@ class HolidayAdmin(admin.ModelAdmin):
     ordering = ['date']
     filter_horizontal = ['applicable_departments']
     date_hierarchy = 'date'
+
+
+@admin.register(StaffAttendance)
+class StaffAttendanceAdmin(admin.ModelAdmin):
+    """
+    Admin for staff attendance records with geo-selfie verification.
+    Allows manual override for exceptional cases.
+    """
+    list_display = [
+        'date', 'employee', 'check_in_time_display', 'check_out_time_display',
+        'hours_worked_display', 'status_display', 'geofence_status', 'sync_status'
+    ]
+    list_filter = ['status', 'date', 'sync_status', 'check_in_within_geofence', 'check_out_within_geofence']
+    search_fields = ['employee__user__first_name', 'employee__user__last_name', 'employee__employee_code']
+    ordering = ['-date', '-check_in_time']
+    raw_id_fields = ['employee']
+    date_hierarchy = 'date'
+    readonly_fields = [
+        'created_at', 'updated_at', 'hours_worked',
+        'check_in_photo_preview', 'check_out_photo_preview'
+    ]
+
+    fieldsets = (
+        ('Employee & Date', {
+            'fields': ('employee', 'date')
+        }),
+        ('Check-In Details', {
+            'fields': (
+                'check_in_time', 'check_in_photo', 'check_in_photo_preview',
+                'check_in_latitude', 'check_in_longitude', 'check_in_within_geofence'
+            )
+        }),
+        ('Check-Out Details', {
+            'fields': (
+                'check_out_time', 'check_out_photo', 'check_out_photo_preview',
+                'check_out_latitude', 'check_out_longitude', 'check_out_within_geofence'
+            )
+        }),
+        ('Calculated Fields', {
+            'fields': ('hours_worked', 'status', 'sync_status'),
+            'classes': ('collapse',)
+        }),
+        ('Notes', {
+            'fields': ('notes',),
+            'classes': ('collapse',)
+        }),
+        ('Timestamps', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+    def check_in_time_display(self, obj):
+        if obj.check_in_time:
+            return obj.check_in_time.strftime('%I:%M %p')
+        return '-'
+    check_in_time_display.short_description = 'Check In'
+
+    def check_out_time_display(self, obj):
+        if obj.check_out_time:
+            return obj.check_out_time.strftime('%I:%M %p')
+        return '-'
+    check_out_time_display.short_description = 'Check Out'
+
+    def status_display(self, obj):
+        colors = {
+            'checked_in': 'blue',
+            'checked_out': 'green',
+            'absent': 'red',
+            'on_leave': 'orange',
+            'half_day': 'yellow',
+        }
+        return format_html(
+            '<span style="background-color: {}; padding: 2px 8px; color: white; border-radius: 3px;">{}</span>',
+            colors.get(obj.status, 'gray'), obj.get_status_display()
+        )
+    status_display.short_description = 'Status'
+
+    def geofence_status(self, obj):
+        """Display geofence verification status"""
+        statuses = []
+        if obj.check_in_time:
+            icon = '✓' if obj.check_in_within_geofence else '✗'
+            color = 'green' if obj.check_in_within_geofence else 'red'
+            statuses.append(f'<span style="color: {color};">In: {icon}</span>')
+        if obj.check_out_time:
+            icon = '✓' if obj.check_out_within_geofence else '✗'
+            color = 'green' if obj.check_out_within_geofence else 'red'
+            statuses.append(f'<span style="color: {color};">Out: {icon}</span>')
+        return format_html(' | '.join(statuses)) if statuses else '-'
+    geofence_status.short_description = 'Geofence'
+
+    def check_in_photo_preview(self, obj):
+        if obj.check_in_photo:
+            return format_html(
+                '<a href="{}" target="_blank"><img src="{}" width="100" /></a>',
+                obj.check_in_photo.url, obj.check_in_photo.url
+            )
+        return '-'
+    check_in_photo_preview.short_description = 'Check-In Photo'
+
+    def check_out_photo_preview(self, obj):
+        if obj.check_out_photo:
+            return format_html(
+                '<a href="{}" target="_blank"><img src="{}" width="100" /></a>',
+                obj.check_out_photo.url, obj.check_out_photo.url
+            )
+        return '-'
+    check_out_photo_preview.short_description = 'Check-Out Photo'
+
+    actions = ['mark_as_present', 'mark_as_absent', 'mark_as_on_leave']
+
+    def mark_as_present(self, request, queryset):
+        """Admin action to manually mark attendance as present"""
+        updated = queryset.update(status='checked_out')
+        self.message_user(request, f'{updated} attendance records marked as present.')
+    mark_as_present.short_description = 'Mark selected as present'
+
+    def mark_as_absent(self, request, queryset):
+        """Admin action to manually mark attendance as absent"""
+        updated = queryset.update(status='absent')
+        self.message_user(request, f'{updated} attendance records marked as absent.')
+    mark_as_absent.short_description = 'Mark selected as absent'
+
+    def mark_as_on_leave(self, request, queryset):
+        """Admin action to manually mark attendance as on leave"""
+        updated = queryset.update(status='on_leave')
+        self.message_user(request, f'{updated} attendance records marked as on leave.')
+    mark_as_on_leave.short_description = 'Mark selected as on leave'
+
+
+@admin.register(AttendanceOverrideRequest)
+class AttendanceOverrideRequestAdmin(admin.ModelAdmin):
+    """
+    Admin for attendance override requests.
+    Allows reviewing and approving/rejecting override requests.
+    """
+    list_display = [
+        'id_short', 'employee_name', 'attendance_date', 'status_display',
+        'created_at', 'reviewed_by_display', 'reviewed_at'
+    ]
+    list_filter = ['status', 'created_at', 'reviewed_at']
+    search_fields = [
+        'attendance__employee__user__first_name',
+        'attendance__employee__user__last_name',
+        'attendance__employee__employee_code',
+        'reason', 'admin_comments'
+    ]
+    ordering = ['-created_at']
+    raw_id_fields = ['attendance', 'reviewed_by']
+    readonly_fields = ['created_at', 'updated_at']
+
+    fieldsets = (
+        ('Request Details', {
+            'fields': ('attendance', 'reason', 'status')
+        }),
+        ('Admin Review', {
+            'fields': ('reviewed_by', 'reviewed_at', 'admin_comments')
+        }),
+        ('Timestamps', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+    def id_short(self, obj):
+        return str(obj.id)[:8]
+    id_short.short_description = 'ID'
+
+    def employee_name(self, obj):
+        return obj.attendance.employee.full_name
+    employee_name.short_description = 'Employee'
+    employee_name.admin_order_field = 'attendance__employee__user__first_name'
+
+    def attendance_date(self, obj):
+        return obj.attendance.date
+    attendance_date.short_description = 'Date'
+    attendance_date.admin_order_field = 'attendance__date'
+
+    def status_display(self, obj):
+        colors = {
+            'pending': 'orange',
+            'approved': 'green',
+            'rejected': 'red',
+        }
+        return format_html(
+            '<span style="background-color: {}; padding: 2px 8px; color: white; border-radius: 3px;">{}</span>',
+            colors.get(obj.status, 'gray'), obj.get_status_display()
+        )
+    status_display.short_description = 'Status'
+
+    def reviewed_by_display(self, obj):
+        if obj.reviewed_by:
+            return obj.reviewed_by.get_full_name() or obj.reviewed_by.username
+        return '-'
+    reviewed_by_display.short_description = 'Reviewed By'
+
+    actions = ['approve_requests', 'reject_requests']
+
+    def approve_requests(self, request, queryset):
+        """Admin action to approve selected override requests"""
+        from django.utils import timezone
+        pending = queryset.filter(status='pending')
+        count = pending.update(
+            status='approved',
+            reviewed_by=request.user,
+            reviewed_at=timezone.now(),
+            admin_comments='Bulk approved by admin'
+        )
+        self.message_user(request, f'{count} override requests approved.')
+    approve_requests.short_description = 'Approve selected requests'
+
+    def reject_requests(self, request, queryset):
+        """Admin action to reject selected override requests"""
+        from django.utils import timezone
+        pending = queryset.filter(status='pending')
+        count = pending.update(
+            status='rejected',
+            reviewed_by=request.user,
+            reviewed_at=timezone.now(),
+            admin_comments='Bulk rejected by admin'
+        )
+        self.message_user(request, f'{count} override requests rejected.')
+    reject_requests.short_description = 'Reject selected requests'

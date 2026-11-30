@@ -13,6 +13,8 @@ import uuid
 from django.db import models
 from django.core.validators import MinValueValidator, MaxValueValidator
 
+from .context import get_current_organization_id
+
 
 # ==============================================================================
 # BASE MODELS
@@ -22,6 +24,50 @@ class TimeStampedModel(models.Model):
     """Abstract base model with timestamp fields"""
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        abstract = True
+
+
+class TenantScopedManager(models.Manager):
+    """
+    Automatically filters by the current request's organization (set by
+    TenantMiddleware via a context var). If no organization context is
+    set (e.g. a management command, migration, or a request that
+    couldn't resolve a tenant), returns the FULL unfiltered queryset -
+    callers that need cross-tenant access outside of a request (seed
+    scripts, Django admin under IsSameTenant-exempt routes) get it by
+    default; actual API endpoints are still protected by the
+    `IsSameTenant` permission class, which fails closed when no tenant
+    could be resolved.
+    """
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        organization_id = get_current_organization_id()
+        if organization_id is not None:
+            qs = qs.filter(organization_id=organization_id)
+        return qs
+
+
+class TenantScopedModel(models.Model):
+    """
+    Abstract base for models that belong to a single Organization.
+    `organization` is nullable at the model level to keep migrations safe
+    (existing rows get backfilled via a data migration before any
+    NOT NULL constraint is added per-app); application code should treat
+    it as required going forward.
+    """
+    organization = models.ForeignKey(
+        'tenants.Organization',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='%(app_label)s_%(class)s_set',
+    )
+
+    objects = TenantScopedManager()
+    all_objects = models.Manager()  # unfiltered escape hatch
 
     class Meta:
         abstract = True

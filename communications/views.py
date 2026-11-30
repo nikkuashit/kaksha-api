@@ -1,131 +1,1021 @@
-"""ViewSets for Communications App - Simplified without multi-tenancy"""
+"""
+Communications ViewSets
 
-from django.db import models
-from rest_framework import viewsets, filters
-from .models import News, Event, Announcement
-from .serializers import NewsSerializer, EventSerializer, AnnouncementSerializer
-from cms.permissions import IsAdminOrStaffOrReadOnly
+ViewSets for announcements, circulars, messages, SMS logs, email logs, and PTM system.
+"""
+
+from tenants.mixins import (
+    FeatureGatedViewSetMixin, TenantScopedViewSetMixin, require_organization, ensure_same_organization,
+)
+from accounts.permissions import IsSchoolAdmin, IsStaffOrAdmin, is_school_admin, is_staff_or_admin
+from rest_framework.exceptions import ValidationError as DRFValidationError
+from django.core.exceptions import ValidationError as DjangoValidationError
+from datetime import datetime, timedelta
+from django.db.models import Q
+from django.utils import timezone
+from django.contrib.auth.models import User
+from rest_framework import viewsets, filters, status
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.permissions import IsAuthenticated
+
+from .models import (
+    Announcement, Circular, Message, SMSLog, EmailLog,
+    PTMEvent, PTMSlot, PTMBooking
+)
+from .serializers import (
+    AnnouncementSerializer, AnnouncementListSerializer,
+    CircularSerializer, CircularListSerializer,
+    MessageSerializer, MessageListSerializer, MessageThreadSerializer,
+    SMSLogSerializer, SMSLogListSerializer, BulkSMSSerializer,
+    EmailLogSerializer, EmailLogListSerializer, BulkEmailSerializer,
+    PTMEventSerializer, PTMEventListSerializer,
+    PTMSlotSerializer, PTMSlotListSerializer,
+    PTMBookingSerializer, PTMBookingListSerializer,
+    BulkSlotCreateSerializer,
+)
 
 
-class NewsViewSet(viewsets.ModelViewSet):
+# ==============================================================================
+# ANNOUNCEMENT VIEWSET
+# ==============================================================================
+
+class AnnouncementViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ModelViewSet):
+    required_feature = 'communications'
     """
-    ViewSet for News
-    GET: Public access
-    POST/PUT/PATCH/DELETE: Admin/Staff only
+    ViewSet for Announcements
+
+    list: Get all announcements (filtered for non-staff)
+    retrieve: Get a specific announcement
+    create: Create new announcement (admin only)
+    update/partial_update: Update announcement (admin only)
+    destroy: Delete announcement (admin only)
+
+    Custom actions:
+    - publish: Publish an announcement
+    - unpublish: Unpublish an announcement
+    - my_announcements: Get announcements targeted to current user
     """
-    queryset = News.objects.all()
-    serializer_class = NewsSerializer
-    permission_classes = [IsAdminOrStaffOrReadOnly]
-    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
-    search_fields = ['title', 'slug', 'summary', 'content']
-    ordering_fields = ['published_date', 'created_at', 'title', 'views_count']
-    ordering = ['-published_date']
-
-    def get_queryset(self):
-        """Filter news based on query parameters"""
-        queryset = super().get_queryset()
-
-        # Filter by is_published
-        is_published = self.request.query_params.get('is_published', None)
-        if is_published is not None:
-            queryset = queryset.filter(is_published=is_published.lower() == 'true')
-
-        # Filter by is_featured
-        is_featured = self.request.query_params.get('is_featured', None)
-        if is_featured is not None:
-            queryset = queryset.filter(is_featured=is_featured.lower() == 'true')
-
-        # Show only published news for non-staff users
-        if not self.request.user.is_authenticated or not self.request.user.is_staff:
-            queryset = queryset.filter(is_published=True)
-
-        return queryset
-
-    def retrieve(self, request, *args, **kwargs):
-        """Increment views count on retrieve"""
-        instance = self.get_object()
-        instance.views_count += 1
-        instance.save(update_fields=['views_count'])
-        return super().retrieve(request, *args, **kwargs)
-
-
-class EventViewSet(viewsets.ModelViewSet):
-    """
-    ViewSet for Event
-    GET: Public access
-    POST/PUT/PATCH/DELETE: Admin/Staff only
-    """
-    queryset = Event.objects.all()
-    serializer_class = EventSerializer
-    permission_classes = [IsAdminOrStaffOrReadOnly]
-    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
-    search_fields = ['title', 'slug', 'description', 'location']
-    ordering_fields = ['start_date', 'end_date', 'created_at', 'title']
-    ordering = ['-start_date']
-
-    def get_queryset(self):
-        """Filter events based on query parameters"""
-        queryset = super().get_queryset()
-
-        # Filter by event_type
-        event_type = self.request.query_params.get('event_type', None)
-        if event_type:
-            queryset = queryset.filter(event_type=event_type)
-
-        # Filter by is_published
-        is_published = self.request.query_params.get('is_published', None)
-        if is_published is not None:
-            queryset = queryset.filter(is_published=is_published.lower() == 'true')
-
-        # Filter by is_featured
-        is_featured = self.request.query_params.get('is_featured', None)
-        if is_featured is not None:
-            queryset = queryset.filter(is_featured=is_featured.lower() == 'true')
-
-        # Show only published events for non-staff users
-        if not self.request.user.is_authenticated or not self.request.user.is_staff:
-            queryset = queryset.filter(is_published=True)
-
-        return queryset
-
-
-class AnnouncementViewSet(viewsets.ModelViewSet):
-    """
-    ViewSet for Announcement
-    GET: Public access
-    POST/PUT/PATCH/DELETE: Admin/Staff only
-    """
-    queryset = Announcement.objects.all()
-    serializer_class = AnnouncementSerializer
-    permission_classes = [IsAdminOrStaffOrReadOnly]
+    queryset = Announcement.all_objects.all()
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['title', 'content']
-    ordering_fields = ['published_date', 'created_at', 'priority']
-    ordering = ['-published_date']
+    ordering_fields = ['publish_date', 'created_at', 'priority']
+    ordering = ['-publish_date', '-created_at']
+
+    def get_serializer_class(self):
+        """Use list serializer for list action"""
+        if self.action == 'list':
+            return AnnouncementListSerializer
+        return AnnouncementSerializer
+
+    def get_permissions(self):
+        """
+        Admin/staff only for create/update/delete
+        Authenticated users for read
+        """
+        if self.action in ['create', 'update', 'partial_update', 'destroy', 'publish', 'unpublish']:
+            self.permission_classes = [IsSchoolAdmin]
+        else:
+            self.permission_classes = [IsAuthenticated]
+        return super().get_permissions()
 
     def get_queryset(self):
-        """Filter announcements based on query parameters"""
-        from django.utils import timezone
-
+        """Filter announcements based on user role and query params"""
         queryset = super().get_queryset()
 
+        # Admins see all
+        if is_school_admin(self.request.user):
+            # Filter by is_published query param
+            is_published = self.request.query_params.get('is_published')
+            if is_published is not None:
+                queryset = queryset.filter(is_published=is_published.lower() == 'true')
+        else:
+            # Non-admins see only published, non-expired announcements
+            now = timezone.now()
+            queryset = queryset.filter(
+                is_published=True,
+                publish_date__lte=now
+            ).filter(
+                Q(expiry_date__isnull=True) | Q(expiry_date__gte=now)
+            )
+
+        # Filter by announcement type
+        announcement_type = self.request.query_params.get('announcement_type')
+        if announcement_type:
+            queryset = queryset.filter(announcement_type=announcement_type)
+
         # Filter by priority
-        priority = self.request.query_params.get('priority', None)
+        priority = self.request.query_params.get('priority')
         if priority:
             queryset = queryset.filter(priority=priority)
 
-        # Filter by is_published
-        is_published = self.request.query_params.get('is_published', None)
-        if is_published is not None:
-            queryset = queryset.filter(is_published=is_published.lower() == 'true')
-
-        # Show only published and non-expired announcements for non-staff users
-        if not self.request.user.is_authenticated or not self.request.user.is_staff:
-            now = timezone.now()
-            queryset = queryset.filter(
-                is_published=True
-            ).filter(
-                models.Q(expiry_date__isnull=True) | models.Q(expiry_date__gte=now)
-            )
+        # Filter by target audience
+        target_audience = self.request.query_params.get('target_audience')
+        if target_audience:
+            queryset = queryset.filter(target_audience=target_audience)
 
         return queryset
+
+    def perform_create(self, serializer):
+        """Set created_by to current user (and the school)"""
+        serializer.save(created_by=self.request.user, organization=require_organization(self.request))
+
+    @action(detail=True, methods=['post'])
+    def publish(self, request, pk=None):
+        """Publish an announcement"""
+        announcement = self.get_object()
+        announcement.is_published = True
+        if not announcement.publish_date:
+            announcement.publish_date = timezone.now()
+        announcement.save()
+        serializer = self.get_serializer(announcement)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def unpublish(self, request, pk=None):
+        """Unpublish an announcement"""
+        announcement = self.get_object()
+        announcement.is_published = False
+        announcement.save()
+        serializer = self.get_serializer(announcement)
+        return Response(serializer.data)
+
+    @action(detail=False, methods=['get'])
+    def my_announcements(self, request):
+        """
+        Get announcements targeted to current user
+        Filters based on user role and student grade
+        """
+        user = request.user
+        queryset = self.get_queryset()
+
+        # Determine user role
+        user_profile = getattr(user, 'profile', None)
+        if not user_profile:
+            return Response([])
+
+        role = user_profile.role
+
+        # Filter announcements by target audience
+        filtered = queryset.filter(
+            Q(target_audience='all') |
+            Q(target_audience=role)
+        )
+
+        # If user is student, also filter by grade
+        if role == 'student' and hasattr(user_profile, 'student_record'):
+            student = user_profile.student_record
+            if student.current_section and student.current_section.grade:
+                grade_announcements = queryset.filter(
+                    target_audience='specific_grades',
+                    target_grades=student.current_section.grade
+                )
+                filtered = filtered | grade_announcements
+
+        filtered = filtered.distinct()
+        serializer = self.get_serializer(filtered, many=True)
+        return Response(serializer.data)
+
+
+# ==============================================================================
+# CIRCULAR VIEWSET
+# ==============================================================================
+
+class CircularViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ModelViewSet):
+    required_feature = 'communications'
+    """
+    ViewSet for Circulars
+
+    list: Get all circulars
+    retrieve: Get a specific circular
+    create: Create new circular (admin only, auto-generates circular_number)
+    update/partial_update: Update circular (admin only)
+    destroy: Delete circular (admin only)
+
+    Custom actions:
+    - publish: Publish a circular
+    """
+    queryset = Circular.all_objects.all()
+    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+    search_fields = ['title', 'content', 'circular_number']
+    ordering_fields = ['publish_date', 'created_at', 'circular_number']
+    ordering = ['-circular_number']
+
+    def get_serializer_class(self):
+        """Use list serializer for list action"""
+        if self.action == 'list':
+            return CircularListSerializer
+        return CircularSerializer
+
+    def get_permissions(self):
+        """
+        Admin/staff only for create/update/delete
+        Authenticated users for read
+        """
+        if self.action in ['create', 'update', 'partial_update', 'destroy', 'publish']:
+            self.permission_classes = [IsSchoolAdmin]
+        else:
+            self.permission_classes = [IsAuthenticated]
+        return super().get_permissions()
+
+    def get_queryset(self):
+        """Filter circulars based on user role and query params"""
+        queryset = super().get_queryset()
+
+        # Admins see all
+        if is_school_admin(self.request.user):
+            is_published = self.request.query_params.get('is_published')
+            if is_published is not None:
+                queryset = queryset.filter(is_published=is_published.lower() == 'true')
+        else:
+            # Non-admins see only published circulars
+            queryset = queryset.filter(is_published=True)
+
+        # Filter by category
+        category = self.request.query_params.get('category')
+        if category:
+            queryset = queryset.filter(category=category)
+
+        # Filter by target audience
+        target_audience = self.request.query_params.get('target_audience')
+        if target_audience:
+            queryset = queryset.filter(target_audience=target_audience)
+
+        return queryset
+
+    def perform_create(self, serializer):
+        """Set created_by to current user (and the school)"""
+        serializer.save(created_by=self.request.user, organization=require_organization(self.request))
+
+    @action(detail=True, methods=['post'])
+    def publish(self, request, pk=None):
+        """Publish a circular"""
+        circular = self.get_object()
+        circular.is_published = True
+        if not circular.publish_date:
+            circular.publish_date = timezone.now()
+        circular.save()
+        serializer = self.get_serializer(circular)
+        return Response(serializer.data)
+
+
+# ==============================================================================
+# MESSAGE VIEWSET
+# ==============================================================================
+
+class MessageViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ModelViewSet):
+    required_feature = 'communications'
+    """
+    ViewSet for Messages (Internal Messaging)
+
+    list: Get all messages for current user
+    retrieve: Get a specific message
+    create: Send a new message
+
+    Custom actions:
+    - mark_read: Mark message(s) as read
+    - inbox: Get received messages
+    - sent: Get sent messages
+    - conversation: Get conversation thread
+    """
+    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+    search_fields = ['subject', 'content']
+    ordering_fields = ['created_at', 'is_read']
+    ordering = ['-created_at']
+    permission_classes = [IsAuthenticated]
+    queryset = Message.all_objects.all()
+
+    def get_serializer_class(self):
+        """Use appropriate serializer based on action"""
+        if self.action == 'list':
+            return MessageListSerializer
+        elif self.action == 'conversation':
+            return MessageThreadSerializer
+        return MessageSerializer
+
+    def get_queryset(self):
+        """Get messages for current user (sent or received)"""
+        user = self.request.user
+        return super().get_queryset().filter(
+            Q(sender=user) | Q(recipient=user)
+        ).select_related('sender', 'recipient')
+
+    def perform_create(self, serializer):
+        """Set sender to current user"""
+        serializer.save(sender=self.request.user, organization=require_organization(self.request))
+
+    @action(detail=True, methods=['post'])
+    def mark_read(self, request, pk=None):
+        """Mark a message as read"""
+        message = self.get_object()
+
+        # Only recipient can mark as read
+        if message.recipient != request.user:
+            return Response(
+                {'error': 'You can only mark your own messages as read'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        message.mark_as_read()
+        serializer = self.get_serializer(message)
+        return Response(serializer.data)
+
+    @action(detail=False, methods=['get'])
+    def inbox(self, request):
+        """Get received messages for current user"""
+        queryset = self.get_queryset().filter(
+            recipient=request.user,
+            parent_message__isnull=True  # Only top-level messages
+        ).select_related('sender', 'recipient')
+
+        # Filter by is_read
+        is_read = request.query_params.get('is_read')
+        if is_read is not None:
+            queryset = queryset.filter(is_read=is_read.lower() == 'true')
+
+        serializer = MessageListSerializer(queryset, many=True)
+        return Response(serializer.data)
+
+    @action(detail=False, methods=['get'])
+    def sent(self, request):
+        """Get sent messages for current user"""
+        queryset = self.get_queryset().filter(
+            sender=request.user,
+            parent_message__isnull=True  # Only top-level messages
+        ).select_related('sender', 'recipient')
+
+        serializer = MessageListSerializer(queryset, many=True)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['get'])
+    def conversation(self, request, pk=None):
+        """Get conversation thread for a message"""
+        message = self.get_object()
+
+        # Get root message of the thread
+        root_message = message
+        while root_message.parent_message:
+            root_message = root_message.parent_message
+
+        serializer = MessageThreadSerializer(root_message)
+        return Response(serializer.data)
+
+
+# ==============================================================================
+# SMS LOG VIEWSET
+# ==============================================================================
+
+class SMSLogViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ReadOnlyModelViewSet):
+    required_feature = 'communications'
+    """
+    ViewSet for SMS Logs (Read-only with bulk send action)
+
+    list: Get all SMS logs (admin only)
+    retrieve: Get a specific SMS log (admin only)
+
+    Custom actions:
+    - send_bulk: Send bulk SMS (admin only)
+    """
+    queryset = SMSLog.all_objects.all()
+    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+    search_fields = ['recipient_phone', 'message']
+    ordering_fields = ['created_at', 'sent_at', 'status']
+    ordering = ['-created_at']
+    permission_classes = [IsSchoolAdmin]
+
+    def get_serializer_class(self):
+        """Use appropriate serializer based on action"""
+        if self.action == 'list':
+            return SMSLogListSerializer
+        elif self.action == 'send_bulk':
+            return BulkSMSSerializer
+        return SMSLogSerializer
+
+    def get_queryset(self):
+        """Filter SMS logs based on query params"""
+        queryset = super().get_queryset()
+
+        # Filter by status
+        status_param = self.request.query_params.get('status')
+        if status_param:
+            queryset = queryset.filter(status=status_param)
+
+        # Filter by recipient phone
+        recipient_phone = self.request.query_params.get('recipient_phone')
+        if recipient_phone:
+            queryset = queryset.filter(recipient_phone__icontains=recipient_phone)
+
+        return queryset
+
+    @action(detail=False, methods=['post'])
+    def send_bulk(self, request):
+        """
+        Send bulk SMS
+
+        Expected payload:
+        {
+            "phone_numbers": ["+1234567890", "+0987654321"],
+            "message": "Your message here",
+            "template_used": "optional_template_id"
+        }
+        """
+        serializer = BulkSMSSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        phone_numbers = serializer.validated_data['phone_numbers']
+        message = serializer.validated_data['message']
+        template_used = serializer.validated_data.get('template_used', '')
+
+        # Create SMS log entries
+        sms_logs = []
+        for phone in phone_numbers:
+            sms_log = SMSLog.objects.create(
+                organization=require_organization(request),
+                recipient_phone=phone,
+                message=message,
+                template_used=template_used,
+                status='pending'
+            )
+            sms_logs.append(sms_log)
+
+            # TODO: Integrate with actual SMS provider
+            # For now, just mark as sent
+            sms_log.status = 'sent'
+            sms_log.sent_at = timezone.now()
+            sms_log.save()
+
+        return Response({
+            'message': f'SMS sent to {len(phone_numbers)} recipients',
+            'sms_logs': SMSLogSerializer(sms_logs, many=True).data
+        }, status=status.HTTP_201_CREATED)
+
+
+# ==============================================================================
+# EMAIL LOG VIEWSET
+# ==============================================================================
+
+class EmailLogViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ReadOnlyModelViewSet):
+    required_feature = 'communications'
+    """
+    ViewSet for Email Logs (Read-only with bulk send action)
+
+    list: Get all email logs (admin only)
+    retrieve: Get a specific email log (admin only)
+
+    Custom actions:
+    - send_bulk: Send bulk emails (admin only)
+    """
+    queryset = EmailLog.all_objects.all()
+    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+    search_fields = ['recipient_email', 'subject', 'body']
+    ordering_fields = ['created_at', 'sent_at', 'status']
+    ordering = ['-created_at']
+    permission_classes = [IsSchoolAdmin]
+
+    def get_serializer_class(self):
+        """Use appropriate serializer based on action"""
+        if self.action == 'list':
+            return EmailLogListSerializer
+        elif self.action == 'send_bulk':
+            return BulkEmailSerializer
+        return EmailLogSerializer
+
+    def get_queryset(self):
+        """Filter email logs based on query params"""
+        queryset = super().get_queryset()
+
+        # Filter by status
+        status_param = self.request.query_params.get('status')
+        if status_param:
+            queryset = queryset.filter(status=status_param)
+
+        # Filter by recipient email
+        recipient_email = self.request.query_params.get('recipient_email')
+        if recipient_email:
+            queryset = queryset.filter(recipient_email__icontains=recipient_email)
+
+        return queryset
+
+    @action(detail=False, methods=['post'])
+    def send_bulk(self, request):
+        """
+        Send bulk emails
+
+        Expected payload:
+        {
+            "email_addresses": ["user1@example.com", "user2@example.com"],
+            "subject": "Your subject here",
+            "body": "Your email body here",
+            "template_used": "optional_template_id"
+        }
+        """
+        serializer = BulkEmailSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        email_addresses = serializer.validated_data['email_addresses']
+        subject = serializer.validated_data['subject']
+        body = serializer.validated_data['body']
+        template_used = serializer.validated_data.get('template_used', '')
+
+        # Create email log entries
+        email_logs = []
+        for email in email_addresses:
+            email_log = EmailLog.objects.create(
+                organization=require_organization(request),
+                recipient_email=email,
+                subject=subject,
+                body=body,
+                template_used=template_used,
+                status='pending'
+            )
+            email_logs.append(email_log)
+
+            # TODO: Integrate with actual email provider
+            # For now, just mark as sent
+            email_log.status = 'sent'
+            email_log.sent_at = timezone.now()
+            email_log.save()
+
+        return Response({
+            'message': f'Email sent to {len(email_addresses)} recipients',
+            'email_logs': EmailLogSerializer(email_logs, many=True).data
+        }, status=status.HTTP_201_CREATED)
+
+
+# ==============================================================================
+# PTM EVENT VIEWSET
+# ==============================================================================
+
+class PTMEventViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ModelViewSet):
+    required_feature = 'communications'
+    """
+    ViewSet for PTM Events
+
+    list: Get all PTM events
+    retrieve: Get a specific PTM event
+    create: Create new PTM event (admin only)
+    update/partial_update: Update PTM event (admin only)
+    destroy: Delete PTM event (admin only)
+
+    Custom actions:
+    - activate: Activate a PTM event
+    - deactivate: Deactivate a PTM event
+    - event_bookings: Get all bookings for an event
+    """
+    queryset = PTMEvent.all_objects.all()
+    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+    search_fields = ['name', 'description']
+    ordering_fields = ['date', 'created_at']
+    ordering = ['-date']
+
+    def get_serializer_class(self):
+        """Use list serializer for list action"""
+        if self.action == 'list':
+            return PTMEventListSerializer
+        return PTMEventSerializer
+
+    def get_permissions(self):
+        """
+        Admin/staff only for create/update/delete
+        Authenticated users for read
+        """
+        if self.action in ['create', 'update', 'partial_update', 'destroy', 'activate', 'deactivate']:
+            self.permission_classes = [IsSchoolAdmin]
+        else:
+            self.permission_classes = [IsAuthenticated]
+        return super().get_permissions()
+
+    def get_queryset(self):
+        """Filter PTM events based on query params"""
+        queryset = super().get_queryset()
+
+        # Filter by is_active
+        is_active = self.request.query_params.get('is_active')
+        if is_active is not None:
+            queryset = queryset.filter(is_active=is_active.lower() == 'true')
+
+        # Filter by is_virtual
+        is_virtual = self.request.query_params.get('is_virtual')
+        if is_virtual is not None:
+            queryset = queryset.filter(is_virtual=is_virtual.lower() == 'true')
+
+        # Filter by date range
+        start_date = self.request.query_params.get('start_date')
+        end_date = self.request.query_params.get('end_date')
+        if start_date:
+            queryset = queryset.filter(date__gte=start_date)
+        if end_date:
+            queryset = queryset.filter(date__lte=end_date)
+
+        return queryset
+
+    def perform_create(self, serializer):
+        """Set created_by to current user (and the school)"""
+        serializer.save(created_by=self.request.user, organization=require_organization(self.request))
+
+    @action(detail=True, methods=['post'])
+    def activate(self, request, pk=None):
+        """Activate a PTM event"""
+        event = self.get_object()
+        event.is_active = True
+        event.save()
+        serializer = self.get_serializer(event)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def deactivate(self, request, pk=None):
+        """Deactivate a PTM event"""
+        event = self.get_object()
+        event.is_active = False
+        event.save()
+        serializer = self.get_serializer(event)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['get'])
+    def event_bookings(self, request, pk=None):
+        """Get all bookings for this event"""
+        event = self.get_object()
+        bookings = PTMBooking.objects.filter(
+            slot__event=event
+        ).select_related('slot', 'parent', 'student', 'slot__teacher')
+
+        # Filter by status
+        booking_status = request.query_params.get('status')
+        if booking_status:
+            bookings = bookings.filter(status=booking_status)
+
+        serializer = PTMBookingListSerializer(bookings, many=True)
+        return Response(serializer.data)
+
+
+# ==============================================================================
+# PTM SLOT VIEWSET
+# ==============================================================================
+
+class PTMSlotViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ModelViewSet):
+    required_feature = 'communications'
+    """
+    ViewSet for PTM Slots
+
+    list: Get all PTM slots
+    retrieve: Get a specific PTM slot
+    create: Create new PTM slot
+    update/partial_update: Update PTM slot
+    destroy: Delete PTM slot
+
+    Custom actions:
+    - bulk_create: Create multiple slots for a teacher
+    - my_slots: Get slots for current teacher
+    - available_slots: Get available slots for booking
+    """
+    tenant_lookup = 'event__organization'
+    queryset = PTMSlot.objects.all()
+    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+    search_fields = ['teacher__first_name', 'teacher__last_name', 'teacher__username']
+    ordering_fields = ['start_time', 'created_at']
+    ordering = ['event__date', 'start_time']
+    permission_classes = [IsAuthenticated]
+
+    def get_permissions(self):
+        if self.action in ('create', 'update', 'partial_update', 'destroy', 'bulk_create'):
+            self.permission_classes = [IsStaffOrAdmin]
+        else:
+            self.permission_classes = [IsAuthenticated]
+        return super().get_permissions()
+
+    def _check_owner(self, slot):
+        """Teachers may only change their own slots; admins any slot in their school."""
+        if not is_school_admin(self.request.user) and slot.teacher_id != self.request.user.id:
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('You can only change your own slots.')
+
+    def perform_update(self, serializer):
+        self._check_owner(serializer.instance)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._check_owner(instance)
+        instance.delete()
+
+    def get_serializer_class(self):
+        """Use list serializer for list action"""
+        if self.action == 'list':
+            return PTMSlotListSerializer
+        elif self.action == 'bulk_create':
+            return BulkSlotCreateSerializer
+        return PTMSlotSerializer
+
+    def get_queryset(self):
+        """Filter PTM slots based on query params and user role"""
+        queryset = super().get_queryset().select_related('event', 'teacher')
+
+        # Filter by event
+        event = self.request.query_params.get('event')
+        if event:
+            queryset = queryset.filter(event__id=event)
+
+        # Filter by teacher
+        teacher = self.request.query_params.get('teacher')
+        if teacher:
+            queryset = queryset.filter(teacher__id=teacher)
+
+        # Filter by is_available
+        is_available = self.request.query_params.get('is_available')
+        if is_available is not None:
+            queryset = queryset.filter(is_available=is_available.lower() == 'true')
+
+        return queryset
+
+    @action(detail=False, methods=['post'])
+    def bulk_create(self, request):
+        """
+        Bulk create slots for a teacher
+
+        Expected payload:
+        {
+            "event": "event-uuid",
+            "teacher": 123,
+            "start_time": "09:00:00",
+            "end_time": "12:00:00",
+            "slot_duration": 15,  // optional, defaults to event's slot_duration
+            "meeting_link": "https://meet.google.com/xyz"  // optional
+        }
+        """
+        serializer = BulkSlotCreateSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+
+        event_id = serializer.validated_data['event']
+        teacher_id = serializer.validated_data['teacher']
+        start_time = serializer.validated_data['start_time']
+        end_time = serializer.validated_data['end_time']
+        meeting_link = serializer.validated_data.get('meeting_link', '')
+
+        # Get event and teacher (both must belong to the caller's school)
+        organization = require_organization(request)
+        event = PTMEvent.objects.filter(id=event_id, organization=organization).first()
+        teacher = User.objects.filter(id=teacher_id, profile__organization=organization).first()
+        if event is None or teacher is None:
+            return Response(
+                {'error': 'Event or teacher not found.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        if not is_school_admin(request.user) and teacher.id != request.user.id:
+            return Response(
+                {'error': 'You can only create slots for yourself.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # Get slot duration
+        slot_duration = serializer.validated_data.get('slot_duration', event.slot_duration_minutes)
+        if not slot_duration or slot_duration < 1:
+            return Response(
+                {'slot_duration': ['Slot duration must be at least 1 minute.']},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Generate slots
+        slots = []
+        current_time = datetime.combine(datetime.today(), start_time)
+        end_datetime = datetime.combine(datetime.today(), end_time)
+
+        while current_time < end_datetime:
+            slot_end = current_time + timedelta(minutes=slot_duration)
+            if slot_end > end_datetime:
+                break
+
+            # Check if slot already exists
+            existing_slot = PTMSlot.objects.filter(
+                event=event,
+                teacher=teacher,
+                start_time=current_time.time()
+            ).first()
+
+            if not existing_slot:
+                slot = PTMSlot.objects.create(
+                    event=event,
+                    teacher=teacher,
+                    start_time=current_time.time(),
+                    end_time=slot_end.time(),
+                    meeting_link=meeting_link
+                )
+                slots.append(slot)
+
+            current_time = slot_end
+
+        return Response({
+            'message': f'Created {len(slots)} slots',
+            'slots': PTMSlotSerializer(slots, many=True).data
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['get'])
+    def my_slots(self, request):
+        """Get slots for current teacher"""
+        queryset = self.get_queryset().filter(teacher=request.user)
+        serializer = PTMSlotSerializer(queryset, many=True)
+        return Response(serializer.data)
+
+    @action(detail=False, methods=['get'])
+    def available_slots(self, request):
+        """Get available slots for booking"""
+        queryset = self.get_queryset().filter(
+            is_available=True,
+            event__is_active=True
+        )
+
+        # Only show slots for future or today's events
+        today = timezone.now().date()
+        queryset = queryset.filter(event__date__gte=today)
+
+        serializer = PTMSlotListSerializer(queryset, many=True)
+        return Response(serializer.data)
+
+
+# ==============================================================================
+# PTM BOOKING VIEWSET
+# ==============================================================================
+
+class PTMBookingViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ModelViewSet):
+    required_feature = 'communications'
+    """
+    ViewSet for PTM Bookings
+
+    list: Get all PTM bookings
+    retrieve: Get a specific PTM booking
+    create: Create new PTM booking (book a slot)
+    update/partial_update: Update PTM booking
+    destroy: Delete PTM booking (cancel booking)
+
+    Custom actions:
+    - my_bookings: Get bookings for current parent
+    - cancel: Cancel a booking
+    - mark_completed: Mark booking as completed
+    - mark_no_show: Mark booking as no show
+    - mark_attendance: Mark parent attendance
+    """
+    tenant_lookup = 'slot__event__organization'
+    queryset = PTMBooking.objects.all()
+    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
+    search_fields = ['student__first_name', 'student__last_name', 'parent__username']
+    ordering_fields = ['created_at', 'slot__event__date', 'slot__start_time']
+    ordering = ['-slot__event__date', 'slot__start_time']
+    permission_classes = [IsAuthenticated]
+
+    def get_serializer_class(self):
+        """Use list serializer for list action"""
+        if self.action == 'list':
+            return PTMBookingListSerializer
+        return PTMBookingSerializer
+
+    def get_queryset(self):
+        """Filter PTM bookings based on query params and user role"""
+        queryset = super().get_queryset().select_related(
+            'slot', 'slot__event', 'slot__teacher', 'parent', 'student'
+        )
+
+        # Non-admin users see only their own bookings or bookings for their students
+        if not is_school_admin(self.request.user):
+            # Parents see their bookings
+            # Teachers see bookings for their slots
+            queryset = queryset.filter(
+                Q(parent=self.request.user) |
+                Q(slot__teacher=self.request.user)
+            )
+
+        # Filter by status
+        booking_status = self.request.query_params.get('status')
+        if booking_status:
+            queryset = queryset.filter(status=booking_status)
+
+        # Filter by event
+        event = self.request.query_params.get('event')
+        if event:
+            queryset = queryset.filter(slot__event__id=event)
+
+        # Filter by student
+        student = self.request.query_params.get('student')
+        if student:
+            queryset = queryset.filter(student__id=student)
+
+        # Filter by teacher
+        teacher = self.request.query_params.get('teacher')
+        if teacher:
+            queryset = queryset.filter(slot__teacher__id=teacher)
+
+        return queryset
+
+    def perform_create(self, serializer):
+        """Set parent to current user"""
+        require_organization(self.request)
+        try:
+            serializer.save(parent=self.request.user)
+        except DjangoValidationError as exc:
+            raise DRFValidationError({'detail': exc.messages})
+
+    def perform_update(self, serializer):
+        booking = serializer.instance
+        user = self.request.user
+        if not (is_school_admin(user) or booking.parent_id == user.id or booking.slot.teacher_id == user.id):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('You cannot change this booking.')
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        user = self.request.user
+        if not (is_school_admin(user) or instance.parent_id == user.id):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('You can only delete your own bookings.')
+        slot = instance.slot
+        was_active = instance.status == 'booked'
+        instance.delete()
+        if was_active and not PTMBooking.objects.filter(slot=slot, status='booked').exists():
+            slot.is_available = True
+            slot.save(update_fields=['is_available', 'updated_at'])
+
+    @action(detail=False, methods=['get'])
+    def my_bookings(self, request):
+        """Get bookings for current user (parent or teacher)"""
+        queryset = self.get_queryset().filter(
+            Q(parent=request.user) | Q(slot__teacher=request.user)
+        )
+        serializer = PTMBookingSerializer(queryset, many=True)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        """Cancel a booking"""
+        booking = self.get_object()
+
+        # Only parent or admin can cancel
+        if booking.parent != request.user and not is_school_admin(request.user):
+            return Response(
+                {'error': 'You can only cancel your own bookings'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        if booking.status != 'booked':
+            return Response(
+                {'error': 'Only active bookings can be cancelled'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        booking.status = 'cancelled'
+        booking.save()
+        serializer = self.get_serializer(booking)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def mark_completed(self, request, pk=None):
+        """Mark booking as completed"""
+        booking = self.get_object()
+
+        # Only teacher or admin can mark completed
+        if booking.slot.teacher != request.user and not is_school_admin(request.user):
+            return Response(
+                {'error': 'Only the teacher can mark bookings as completed'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        booking.status = 'completed'
+        booking.save()
+        serializer = self.get_serializer(booking)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def mark_no_show(self, request, pk=None):
+        """Mark booking as no show"""
+        booking = self.get_object()
+
+        # Only teacher or admin can mark no show
+        if booking.slot.teacher != request.user and not is_school_admin(request.user):
+            return Response(
+                {'error': 'Only the teacher can mark bookings as no show'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        booking.status = 'no_show'
+        booking.save()
+        serializer = self.get_serializer(booking)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def mark_attendance(self, request, pk=None):
+        """Mark parent attendance"""
+        booking = self.get_object()
+
+        # Only teacher or admin can mark attendance
+        if booking.slot.teacher != request.user and not is_school_admin(request.user):
+            return Response(
+                {'error': 'Only the teacher can mark attendance'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        attended = request.data.get('attended', True)
+        if isinstance(attended, str):
+            attended = attended.strip().lower() in ('true', '1', 'yes')
+        booking.parent_attended = bool(attended)
+        booking.attendance_marked_at = timezone.now()
+        booking.attendance_marked_by = request.user
+        booking.save()
+
+        serializer = self.get_serializer(booking)
+        return Response(serializer.data)

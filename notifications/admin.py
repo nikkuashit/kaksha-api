@@ -15,6 +15,8 @@ from .models import (
     NotificationPreference,
     Notification,
     NotificationBatch,
+    DeviceToken,
+    BusNotificationPreference,
 )
 
 
@@ -184,3 +186,90 @@ class NotificationBatchAdmin(admin.ModelAdmin):
     def process_batch(self, request, queryset):
         count = queryset.filter(status__in=['draft', 'scheduled']).update(status='processing')
         self.message_user(request, f'{count} batches queued for processing.')
+
+
+# ==============================================================================
+# DEVICE TOKEN & BUS NOTIFICATION ADMINS (FR104)
+# ==============================================================================
+
+@admin.register(DeviceToken)
+class DeviceTokenAdmin(admin.ModelAdmin):
+    list_display = ['user', 'platform', 'device_name', 'is_active', 'last_used_at', 'failure_count', 'created_at']
+    list_filter = ['platform', 'is_active', 'created_at']
+    search_fields = ['user__username', 'user__email', 'token', 'device_id', 'device_name']
+    readonly_fields = ['last_used_at', 'failure_count', 'last_error', 'created_at', 'updated_at']
+    date_hierarchy = 'created_at'
+    ordering = ['-created_at']
+
+    fieldsets = (
+        ('User', {
+            'fields': ('user',)
+        }),
+        ('Device Information', {
+            'fields': ('platform', 'device_id', 'device_name', 'app_version')
+        }),
+        ('FCM Token', {
+            'fields': ('token',)
+        }),
+        ('Status', {
+            'fields': ('is_active', 'last_used_at', 'failure_count', 'last_error')
+        }),
+        ('Topics', {
+            'fields': ('subscribed_topics',),
+            'classes': ('collapse',)
+        }),
+        ('Timestamps', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+    actions = ['activate_tokens', 'deactivate_tokens', 'reset_failure_count']
+
+    @admin.action(description='Activate selected tokens')
+    def activate_tokens(self, request, queryset):
+        count = queryset.update(is_active=True, failure_count=0, last_error='')
+        self.message_user(request, f'{count} device tokens activated.')
+
+    @admin.action(description='Deactivate selected tokens')
+    def deactivate_tokens(self, request, queryset):
+        count = queryset.update(is_active=False)
+        self.message_user(request, f'{count} device tokens deactivated.')
+
+    @admin.action(description='Reset failure count')
+    def reset_failure_count(self, request, queryset):
+        count = queryset.update(failure_count=0, last_error='')
+        self.message_user(request, f'{count} device tokens reset.')
+
+
+@admin.register(BusNotificationPreference)
+class BusNotificationPreferenceAdmin(admin.ModelAdmin):
+    list_display = ['user', 'student', 'notify_on_arrival', 'notify_on_departure', 'notify_on_delay', 'notify_via_push', 'advance_notice_minutes']
+    list_filter = ['notify_on_arrival', 'notify_on_departure', 'notify_on_delay', 'notify_via_push', 'notify_via_sms']
+    search_fields = ['user__username', 'user__email', 'student__first_name', 'student__last_name']
+    readonly_fields = ['created_at', 'updated_at']
+    autocomplete_fields = ['user', 'student']
+    ordering = ['-created_at']
+
+    fieldsets = (
+        ('User & Student', {
+            'fields': ('user', 'student')
+        }),
+        ('Notification Triggers', {
+            'fields': ('notify_on_arrival', 'notify_on_departure', 'notify_on_delay', 'notify_on_route_change')
+        }),
+        ('Notification Channels', {
+            'fields': ('notify_via_push', 'notify_via_sms')
+        }),
+        ('Advanced Settings', {
+            'fields': ('advance_notice_minutes',),
+            'classes': ('collapse',)
+        }),
+        ('Timestamps', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('user', 'student')

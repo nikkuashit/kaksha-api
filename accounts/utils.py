@@ -78,7 +78,7 @@ def generate_password(length: int = 8) -> str:
     # Ensure at least one of each type
     password_chars = [
         secrets.choice(string.ascii_uppercase.replace('O', '').replace('I', '')),
-        secrets.choice(string.ascii_lowercase.replace('l', '')),
+        secrets.choice('abcdefghjkmnpqrstuvwxyz'),  # no i, l, o
         secrets.choice('23456789'),  # Digits without 0 and 1
     ]
 

@@ -7,6 +7,8 @@ from .models import (
     AttendanceSession, Attendance, AttendanceSettings,
     # Grades models
     ExamType, Exam, GradingScale, GradeRange, StudentMark, MarkAuditLog,
+    # Student Dashboard models
+    Homework, HomeworkSubmission, ResultShare, LeaderboardParticipation,
 )
 
 
@@ -210,3 +212,109 @@ class MarkAuditLogAdmin(admin.ModelAdmin):
     search_fields = ['student_mark__student__first_name', 'student_mark__student__last_name', 'reason']
     readonly_fields = ['created_at']
     ordering = ['-created_at']
+
+
+# =============================================================================
+# STUDENT DASHBOARD ADMIN
+# =============================================================================
+
+@admin.register(Homework)
+class HomeworkAdmin(admin.ModelAdmin):
+    """Admin for homework assignments"""
+    list_display = ['title', 'subject', 'section', 'due_date', 'priority', 'teacher', 'is_active']
+    list_filter = ['subject', 'section', 'priority', 'academic_year', 'is_active']
+    search_fields = ['title', 'description', 'subject__name', 'section__name']
+    readonly_fields = ['created_at', 'updated_at']
+    date_hierarchy = 'due_date'
+    fieldsets = (
+        ('Basic Information', {
+            'fields': ('title', 'description', 'subject', 'section', 'teacher', 'academic_year')
+        }),
+        ('Dates & Priority', {
+            'fields': ('assigned_date', 'due_date', 'priority')
+        }),
+        ('Attachment', {
+            'fields': ('attachment',)
+        }),
+        ('Status', {
+            'fields': ('is_active',)
+        }),
+        ('Metadata', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+
+@admin.register(HomeworkSubmission)
+class HomeworkSubmissionAdmin(admin.ModelAdmin):
+    """Admin for homework submissions"""
+    list_display = ['student', 'homework', 'status', 'submitted_at', 'marks_obtained', 'graded_by']
+    list_filter = ['status', 'homework__subject', 'homework__section']
+    search_fields = ['student__first_name', 'student__last_name', 'homework__title']
+    readonly_fields = ['created_at', 'updated_at', 'graded_at']
+    date_hierarchy = 'submitted_at'
+    fieldsets = (
+        ('Basic Information', {
+            'fields': ('homework', 'student', 'status')
+        }),
+        ('Submission', {
+            'fields': ('submitted_at', 'submission_file', 'submission_text')
+        }),
+        ('Grading', {
+            'fields': ('marks_obtained', 'max_marks', 'teacher_feedback', 'graded_at', 'graded_by')
+        }),
+        ('Metadata', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+
+@admin.register(ResultShare)
+class ResultShareAdmin(admin.ModelAdmin):
+    """Admin for result sharing"""
+    list_display = ['student', 'exam_result', 'shared_with_parents', 'shared_at', 'auto_shared', 'student_viewed_at']
+    list_filter = ['shared_with_parents', 'auto_shared', 'exam_result__exam_type', 'exam_result__academic_year']
+    search_fields = ['student__first_name', 'student__last_name']
+    readonly_fields = ['created_at', 'updated_at', 'can_auto_share']
+    date_hierarchy = 'created_at'
+    fieldsets = (
+        ('Result Information', {
+            'fields': ('exam_result', 'student')
+        }),
+        ('Sharing Status', {
+            'fields': ('shared_with_parents', 'student_viewed_at', 'shared_at', 'auto_shared', 'can_auto_share')
+        }),
+        ('Parent Viewing', {
+            'fields': ('parent_viewed_at',)
+        }),
+        ('Metadata', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+
+@admin.register(LeaderboardParticipation)
+class LeaderboardParticipationAdmin(admin.ModelAdmin):
+    """Admin for leaderboard participation"""
+    list_display = ['student', 'academic_year', 'is_opted_in', 'display_full_name', 'opted_in_at', 'opted_out_at']
+    list_filter = ['is_opted_in', 'display_full_name', 'academic_year']
+    search_fields = ['student__first_name', 'student__last_name']
+    readonly_fields = ['created_at', 'updated_at', 'opted_in_at', 'opted_out_at']
+    fieldsets = (
+        ('Student Information', {
+            'fields': ('student', 'academic_year')
+        }),
+        ('Participation', {
+            'fields': ('is_opted_in', 'opted_in_at', 'opted_out_at')
+        }),
+        ('Display Preferences', {
+            'fields': ('display_full_name',)
+        }),
+        ('Metadata', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )

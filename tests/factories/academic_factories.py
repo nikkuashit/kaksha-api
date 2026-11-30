@@ -1,15 +1,18 @@
 """
 Academic factories for testing (AcademicYear, Grade, Section, Student,
-RoomLayout, Desk, SeatingAssignment, StudentPhoto).
+RoomLayout, Desk, SeatingAssignment, StudentPhoto, StudentEnrollment,
+ExamType, Exam, GradeType, SectionSubjectOverride).
 """
 
 import factory
 from faker import Faker
 from datetime import date, timedelta
+from decimal import Decimal
 
 from academics.models import (
-    AcademicYear, Grade, Section, Student, Subject,
+    AcademicYear, Grade, GradeType, Section, Student, Subject,
     RoomLayout, Desk, SeatingAssignment, StudentPhoto,
+    StudentEnrollment, ExamType, Exam, SectionSubjectOverride,
 )
 
 fake = Faker()
@@ -214,3 +217,94 @@ class StudentPhotoFactory(factory.django.DjangoModelFactory):
     image = factory.django.ImageField(filename='test_photo.jpg', width=200, height=200)
     status = 'approved'
     is_current = True
+
+
+class GradeTypeFactory(factory.django.DjangoModelFactory):
+    """Factory for creating GradeType instances."""
+
+    class Meta:
+        model = GradeType
+        django_get_or_create = ('number',)
+
+    number = factory.Sequence(lambda n: n + 1)
+    name = factory.LazyAttribute(lambda obj: f"Class {obj.number}")
+    short_name = factory.LazyAttribute(lambda obj: str(obj.number))
+    category = 'primary'
+    is_active = True
+
+
+class StudentEnrollmentFactory(factory.django.DjangoModelFactory):
+    """Factory for creating StudentEnrollment instances."""
+
+    class Meta:
+        model = StudentEnrollment
+
+    student = factory.SubFactory(StudentFactory)
+    grade = factory.SubFactory(GradeFactory)
+    section = factory.LazyAttribute(lambda obj: None)
+    academic_year = factory.LazyAttribute(lambda obj: obj.grade.academic_year)
+    roll_number = factory.Sequence(lambda n: str(n + 1))
+    enrolled_date = factory.LazyFunction(date.today)
+    is_current = True
+
+    class Params:
+        with_section = factory.Trait(
+            section=factory.SubFactory(
+                SectionFactory,
+                grade=factory.SelfAttribute('..grade'),
+                academic_year=factory.SelfAttribute('..academic_year'),
+            )
+        )
+
+
+class ExamTypeFactory(factory.django.DjangoModelFactory):
+    """Factory for creating ExamType instances."""
+
+    class Meta:
+        model = ExamType
+        django_get_or_create = ('code',)
+
+    name = factory.Faker('random_element', elements=[
+        'Unit Test 1', 'Unit Test 2', 'Half Yearly', 'Annual'
+    ])
+    code = factory.LazyAttribute(
+        lambda obj: obj.name[:2].upper() + str(fake.random_int(min=100, max=999))
+    )
+    default_max_marks = Decimal('100.00')
+    is_active = True
+
+
+class ExamFactory(factory.django.DjangoModelFactory):
+    """Factory for creating Exam instances."""
+
+    class Meta:
+        model = Exam
+
+    exam_type = factory.SubFactory(ExamTypeFactory)
+    academic_year = factory.SubFactory(AcademicYearFactory)
+    grade = factory.SubFactory(GradeFactory)
+    section = None  # Grade-level by default
+    subject = factory.SubFactory(SubjectFactory)
+    max_marks = Decimal('100.00')
+    is_active = True
+
+    class Params:
+        section_specific = factory.Trait(
+            section=factory.SubFactory(
+                SectionFactory,
+                grade=factory.SelfAttribute('..grade'),
+                academic_year=factory.SelfAttribute('..academic_year'),
+            )
+        )
+
+
+class SectionSubjectOverrideFactory(factory.django.DjangoModelFactory):
+    """Factory for creating SectionSubjectOverride instances."""
+
+    class Meta:
+        model = SectionSubjectOverride
+
+    section = factory.SubFactory(SectionFactory)
+    subject = factory.SubFactory(SubjectFactory)
+    override_type = 'add'
+    reason = factory.Faker('sentence')

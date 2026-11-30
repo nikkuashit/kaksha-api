@@ -27,6 +27,7 @@ from .views import (
     LeaveBalanceAuditLogViewSet,
     HolidayViewSet,
     StaffAttendanceViewSet,
+    AttendanceOverrideRequestViewSet,
 )
 
 router = DefaultRouter()
@@ -40,6 +41,7 @@ router.register(r'leave-requests', LeaveRequestViewSet, basename='leave-request'
 router.register(r'holidays', HolidayViewSet, basename='holiday')
 router.register(r'audit-logs', LeaveBalanceAuditLogViewSet, basename='audit-log')
 router.register(r'staff-attendance', StaffAttendanceViewSet, basename='staff-attendance')
+router.register(r'attendance-override-requests', AttendanceOverrideRequestViewSet, basename='attendance-override-request')
 
 urlpatterns = [
     path('', include(router.urls)),

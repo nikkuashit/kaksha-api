@@ -10,6 +10,12 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
 from django.utils import timezone
 from django.db.models import Q
+from rest_framework.exceptions import PermissionDenied
+
+from accounts.permissions import get_role, is_school_admin
+from tenants.mixins import TenantScopedViewSetMixin, scope_by_organization, require_organization
+from visitors.validators import validate_upload, DOCUMENT_EXTENSIONS
+from rest_framework import serializers as drf_serializers
 
 from .models import (
     RequestType,
@@ -117,7 +123,7 @@ class ClearanceTypeViewSet(viewsets.ReadOnlyModelViewSet):
 # REQUEST VIEWS
 # ==============================================================================
 
-class RequestViewSet(viewsets.ModelViewSet):
+class RequestViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for managing requests.
 
@@ -125,11 +131,15 @@ class RequestViewSet(viewsets.ModelViewSet):
     - Staff can view/process requests assigned to them
     - Admins can view all requests
     """
+    queryset = Request.all_objects.all()
     permission_classes = [IsAuthenticated]
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['request_number', 'title', 'description']
     ordering_fields = ['created_at', 'submitted_at', 'priority']
     ordering = ['-created_at']
+
+    def _scoped(self):
+        return scope_by_organization(Request.objects.all(), self.request)
 
     def get_serializer_class(self):
         if self.action == 'create':
@@ -140,7 +150,7 @@ class RequestViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        queryset = Request.objects.all()
+        queryset = super().get_queryset()
 
         # Role-based filtering
         if hasattr(user, 'profile'):
@@ -194,6 +204,21 @@ class RequestViewSet(viewsets.ModelViewSet):
 
         return queryset
 
+    def perform_update(self, serializer):
+        instance = serializer.instance
+        if instance.submitted_by_id != self.request.user.id:
+            raise PermissionDenied('You can only edit your own requests.')
+        if instance.status != 'draft':
+            raise drf_serializers.ValidationError('Only draft requests can be edited.')
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if instance.status != 'draft' or (
+            instance.submitted_by_id != self.request.user.id and not is_school_admin(self.request.user)
+        ):
+            raise PermissionDenied('Only draft requests can be deleted, by their owner or an administrator.')
+        instance.delete()
+
     @action(detail=True, methods=['post'])
     def submit(self, request, pk=None):
         """Submit a draft request for processing"""
@@ -229,16 +254,37 @@ class RequestViewSet(viewsets.ModelViewSet):
         user = request.user
         user_role = getattr(user.profile, 'role', None) if hasattr(user, 'profile') else None
 
+        if instance.status not in ('pending_approval', 'pending_clearance'):
+            return Response(
+                {'error': f'Cannot act on a request that is {instance.get_status_display().lower()}'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         pending_approval = instance.approvals.filter(
             status='pending',
             approval_step__approver_role=user_role
-        ).first()
+        ).order_by('approval_step__step_order').first()
 
         if not pending_approval:
             return Response(
                 {'error': 'No pending approval found for your role'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+        # Steps are processed in order: earlier pending steps must be actioned first
+        workflow = instance.request_type.approval_workflow
+        if workflow is None or workflow.is_sequential:
+            earlier_pending = instance.approvals.filter(
+                status='pending',
+                approval_step__step_order__lt=pending_approval.approval_step.step_order
+            ).exists()
+            if earlier_pending:
+                return Response(
+                    {'error': 'An earlier approval step is still pending'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+        previous_status = instance.status
 
         # Process the action
         if action_type == 'approve':
@@ -291,7 +337,7 @@ class RequestViewSet(viewsets.ModelViewSet):
             request=instance,
             action=history_action,
             action_by=user,
-            previous_status=instance.status,
+            previous_status=previous_status,
             new_status=instance.status,
             comments=comments,
             details={'approval_step': pending_approval.approval_step.name}
@@ -320,6 +366,12 @@ class RequestViewSet(viewsets.ModelViewSet):
         user = request.user
         user_role = getattr(user.profile, 'role', None) if hasattr(user, 'profile') else None
 
+        if instance.status not in ('pending_approval', 'pending_clearance'):
+            return Response(
+                {'error': f'Cannot act on a request that is {instance.get_status_display().lower()}'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         # Find pending clearance for this user's role
         pending_clearance = instance.clearances.filter(
             status='pending',
@@ -331,6 +383,7 @@ class RequestViewSet(viewsets.ModelViewSet):
                 {'error': 'No pending clearance found for your role'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+        previous_status = instance.status
 
         # Process the action
         if action_type == 'clear':
@@ -373,7 +426,7 @@ class RequestViewSet(viewsets.ModelViewSet):
             request=instance,
             action=history_action,
             action_by=user,
-            previous_status=instance.status,
+            previous_status=previous_status,
             new_status=instance.status,
             comments=verification_notes,
             details={
@@ -403,6 +456,12 @@ class RequestViewSet(viewsets.ModelViewSet):
             return Response(
                 {'error': 'You do not have permission to bypass approvals'},
                 status=status.HTTP_403_FORBIDDEN
+            )
+
+        if instance.status not in ('submitted', 'pending_approval', 'pending_clearance'):
+            return Response(
+                {'error': f'Cannot bypass a request that is {instance.get_status_display().lower()}'},
+                status=status.HTTP_400_BAD_REQUEST
             )
 
         try:
@@ -459,6 +518,10 @@ class RequestViewSet(viewsets.ModelViewSet):
             )
 
         file = request.FILES['file']
+        try:
+            validate_upload(file, DOCUMENT_EXTENSIONS, max_mb=10)
+        except drf_serializers.ValidationError as exc:
+            return Response({'error': exc.detail[0] if exc.detail else 'Invalid file'}, status=status.HTTP_400_BAD_REQUEST)
         description = request.data.get('description', '')
 
         attachment = RequestAttachment.objects.create(
@@ -491,7 +554,7 @@ class RequestViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def my_requests(self, request):
         """Get current user's requests"""
-        queryset = Request.objects.filter(submitted_by=request.user).order_by('-created_at')
+        queryset = self._scoped().filter(submitted_by=request.user).order_by('-created_at')
         serializer = RequestListSerializer(queryset, many=True, context={'request': request})
         return Response(serializer.data)
 
@@ -505,14 +568,14 @@ class RequestViewSet(viewsets.ModelViewSet):
             return Response([])
 
         # Get requests pending approval
-        pending_approvals = Request.objects.filter(
+        pending_approvals = self._scoped().filter(
             approvals__approval_step__approver_role=user_role,
             approvals__status='pending',
             status='pending_approval'
         ).distinct()
 
         # Get requests pending clearance
-        pending_clearances = Request.objects.filter(
+        pending_clearances = self._scoped().filter(
             clearances__clearance_type__clearance_role=user_role,
             clearances__status='pending',
             status='pending_clearance'
@@ -531,15 +594,15 @@ class RequestViewSet(viewsets.ModelViewSet):
 
         # Base queryset based on role
         if user_role in ['super_admin', 'school_admin']:
-            base_qs = Request.objects.all()
+            base_qs = self._scoped()
         elif user_role == 'school_staff':
-            base_qs = Request.objects.filter(
+            base_qs = self._scoped().filter(
                 Q(submitted_by=user) |
                 Q(approvals__approval_step__approver_role=user_role) |
                 Q(clearances__clearance_type__clearance_role=user_role)
             ).distinct()
         else:
-            base_qs = Request.objects.filter(submitted_by=user)
+            base_qs = self._scoped().filter(submitted_by=user)
 
         stats = {
             'total': base_qs.count(),
@@ -552,13 +615,13 @@ class RequestViewSet(viewsets.ModelViewSet):
 
         # Add pending actions for staff
         if user_role in ['school_staff', 'school_admin']:
-            stats['pending_my_approval'] = Request.objects.filter(
+            stats['pending_my_approval'] = self._scoped().filter(
                 approvals__approval_step__approver_role=user_role,
                 approvals__status='pending',
                 status='pending_approval'
             ).distinct().count()
 
-            stats['pending_my_clearance'] = Request.objects.filter(
+            stats['pending_my_clearance'] = self._scoped().filter(
                 clearances__clearance_type__clearance_role=user_role,
                 clearances__status='pending',
                 status='pending_clearance'

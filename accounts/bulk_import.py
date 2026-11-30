@@ -187,6 +187,10 @@ def generate_import_template(role: str) -> bytes:
     return output.getvalue()
 
 
+class ExcelParseError(ValueError):
+    """The uploaded file could not be read as an .xlsx workbook."""
+
+
 def parse_excel_file(file, role: str) -> Tuple[List[Dict], List[Dict]]:
     """
     Parse Excel file and extract user data.
@@ -198,7 +202,11 @@ def parse_excel_file(file, role: str) -> Tuple[List[Dict], List[Dict]]:
     Returns:
         Tuple of (valid_rows, error_rows)
     """
-    wb = load_workbook(file)
+    try:
+        wb = load_workbook(file)
+    except Exception:
+        # Corrupt / not really an xlsx (bad zip, truncated, wrong format)
+        raise ExcelParseError("The file is not a valid .xlsx workbook. Please use the template.")
     ws = wb.active
 
     fields = ROLE_ALL_FIELDS.get(role, [])
@@ -208,8 +216,9 @@ def parse_excel_file(file, role: str) -> Tuple[List[Dict], List[Dict]]:
     headers = []
     for col in range(1, ws.max_column + 1):
         header = ws.cell(row=1, column=col).value
-        if header:
-            headers.append(header.strip().lower())
+        if header is not None and str(header).strip():
+            # str(): a numeric header cell (e.g. 2024) must not crash .strip()
+            headers.append(str(header).strip().lower())
         else:
             headers.append(None)
 
@@ -259,7 +268,8 @@ def parse_excel_file(file, role: str) -> Tuple[List[Dict], List[Dict]]:
 def create_users_from_data(
     valid_rows: List[Dict],
     role: str,
-    send_sms: bool = False
+    send_sms: bool = False,
+    organization=None
 ) -> Tuple[List[Dict], List[Dict]]:
     """
     Create users from validated row data.
@@ -270,6 +280,8 @@ def create_users_from_data(
         valid_rows: List of validated row dictionaries
         role: User role
         send_sms: Whether to send SMS notifications
+        organization: Organization to scope the created profiles to (the
+            importing user's own org - None only for a super_admin import)
 
     Returns:
         Tuple of (created_users, errors)
@@ -307,9 +319,6 @@ def create_users_from_data(
                         })
                         continue
 
-                    # Determine is_staff based on role
-                    is_staff = role in ['school_admin', 'school_staff']
-
                     # Create user
                     user = User.objects.create_user(
                         username=username,
@@ -318,12 +327,12 @@ def create_users_from_data(
                         first_name=row_data.get('first_name', ''),
                         last_name=row_data.get('last_name', ''),
                         is_active=True,
-                        is_staff=is_staff,
-                    )
+                    )  # is_staff stays False: authority comes from the profile role
 
                     # Create profile
                     profile = UserProfile.objects.create(
                         user=user,
+                        organization=organization,
                         role=role,
                         phone=row_data.get('phone', ''),
                         date_of_birth=row_data.get('date_of_birth') or None,

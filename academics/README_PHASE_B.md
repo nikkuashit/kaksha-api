@@ -6,7 +6,7 @@ All Phase B Student Core models have been successfully created/modified in the D
 
 ## Location
 
-**File:** `/Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api/academics/models.py`
+**File:** `/Users/ashitrai/Development/study/personal/school-website/kaksha-api/academics/models.py`
 
 ## Models Implemented
 
@@ -142,7 +142,7 @@ Annual Refresh Flow:
 
 1. **Create Migrations:**
    ```bash
-   cd /Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api
+   cd /Users/ashitrai/Development/study/personal/school-website/kaksha-api
    pipenv run python manage.py makemigrations academics
    ```
 
@@ -192,7 +192,7 @@ Annual Refresh Flow:
 ## Backup
 
 Original file backed up to:
-`/Users/ashitrai/Development/study/personal/school-website/stvincentpallottischoolkorba-api/academics/models.py.backup`
+`/Users/ashitrai/Development/study/personal/school-website/kaksha-api/academics/models.py.backup`
 
 ## Reference
 

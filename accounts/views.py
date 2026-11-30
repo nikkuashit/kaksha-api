@@ -6,8 +6,12 @@ Simplified without multi-tenancy
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated, BasePermission
+import uuid
+
+from rest_framework.permissions import IsAuthenticated
+from .permissions import IsSchoolAdmin, SUPER_ADMIN, get_role, is_super_admin
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
 from .models import UserProfile
 from django.http import HttpResponse
@@ -17,31 +21,11 @@ from .serializers import (
     SelfPasswordChangeSerializer, RoleSerializer, UserCreateResponseSerializer,
     BulkUserImportSerializer
 )
-from .bulk_import import generate_import_template, parse_excel_file, create_users_from_data
+from .bulk_import import generate_import_template, parse_excel_file, create_users_from_data, ExcelParseError
 
 
-class IsAdminOrStaff(BasePermission):
-    """
-    Permission class to check if user is admin or staff
-    """
-    def has_permission(self, request, view):
-        return (
-            request.user and
-            request.user.is_authenticated and
-            (request.user.is_staff or request.user.is_superuser)
-        )
-
-
-class IsSuperAdmin(BasePermission):
-    """
-    Permission class to check if user is super admin
-    """
-    def has_permission(self, request, view):
-        return (
-            request.user and
-            request.user.is_authenticated and
-            request.user.is_superuser
-        )
+# Role-based (UserProfile.role), never Django's is_staff.
+IsAdminOrStaff = IsSchoolAdmin  # kept as an alias for older imports
 
 
 class UserViewSet(viewsets.ModelViewSet):
@@ -49,7 +33,7 @@ class UserViewSet(viewsets.ModelViewSet):
     ViewSet for User management
     Handles CRUD operations for users with profiles
     """
-    permission_classes = [IsAdminOrStaff]
+    permission_classes = [IsSchoolAdmin]
     pagination_class = None
 
     def get_serializer_class(self):
@@ -64,12 +48,43 @@ class UserViewSet(viewsets.ModelViewSet):
             return UserListSerializer
         return UserProfileSerializer
 
+    def _scoped_profiles(self):
+        """Every profile the requester may manage: all of them for a
+        super_admin, otherwise only the requester's OWN school (nothing at
+        all if they have none). No list filters applied."""
+        queryset = UserProfile.objects.select_related('user', 'organization')
+        if is_super_admin(self.request.user):
+            return queryset
+        profile = getattr(self.request.user, 'profile', None)
+        org_id = getattr(profile, 'organization_id', None)
+        if org_id is None:
+            return queryset.none()
+        return queryset.filter(organization_id=org_id)
+
+    def _find_profile(self, pk):
+        """Resolve `pk` as a user pk OR a profile UUID inside the scoped
+        queryset; None when there is no match (never raises)."""
+        queryset = self._scoped_profiles()
+        try:
+            return queryset.get(user__pk=int(pk))
+        except (ValueError, TypeError, OverflowError, UserProfile.DoesNotExist):
+            pass
+        try:
+            return queryset.get(pk=uuid.UUID(str(pk)))
+        except (ValueError, TypeError, UserProfile.DoesNotExist):
+            return None
+
     def get_queryset(self):
         """
-        Return all user profiles with filtering support.
+        Return user profiles with filtering support, scoped to the
+        requesting user's own organization. Only super_admin (platform
+        staff) can see users across every organization - everyone else
+        (school_admin, school_staff, etc.) must only see their own
+        tenant's users, mirroring the scoping already enforced on
+        academics/other tenant-scoped apps via IsSameTenant.
         By default, excludes students since they are managed via /academics/students/
         """
-        queryset = UserProfile.objects.select_related('user').all()
+        queryset = self._scoped_profiles()
 
         # Support filtering by query parameters
         role = self.request.query_params.get('role', None)
@@ -98,16 +113,32 @@ class UserViewSet(viewsets.ModelViewSet):
 
         return queryset.order_by('-user__date_joined')
 
+    @staticmethod
+    def _target_organization(request, role=None):
+        """School a new user is placed in: the creator's own school; for a
+        platform super_admin the school resolved from host/header (None for
+        a new super_admin, who belongs to the platform)."""
+        if is_super_admin(request.user):
+            if role == SUPER_ADMIN:
+                return None
+            return getattr(request, 'organization', None)
+        return getattr(getattr(request.user, 'profile', None), 'organization', None)
+
     def create(self, request, *args, **kwargs):
         """
         Create a new user with profile.
 
         If auto_generate_credentials=True, username and password are auto-generated
         and returned in the response for SMS notification.
+
+        New users are always scoped to the creating user's own organization
+        (super_admin creating a platform-level account gets organization=None)
+        - a non-super_admin has no way to assign a user to a different org.
         """
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        profile = serializer.save()
+        organization = self._target_organization(request, serializer.validated_data.get('role'))
+        profile = serializer.save(organization=organization)
 
         # Use response serializer that includes generated credentials
         response_serializer = UserCreateResponseSerializer(profile)
@@ -118,21 +149,15 @@ class UserViewSet(viewsets.ModelViewSet):
 
     def retrieve(self, request, *args, **kwargs):
         """
-        Get a single user profile by pk (user's pk, not profile's id)
+        Get a single user profile by pk (user's pk, not profile's id).
+        Looked up against get_queryset() (not UserProfile.objects directly)
+        so this stays scoped to the requester's own organization - otherwise
+        an org_admin could fetch another org's user by guessing/incrementing
+        an id even though the list view hides them.
         """
-        pk = kwargs.get('pk')
-        try:
-            # Try to get by user pk first
-            profile = UserProfile.objects.select_related('user').get(user__pk=pk)
-        except UserProfile.DoesNotExist:
-            # Try by profile id
-            try:
-                profile = UserProfile.objects.select_related('user').get(pk=pk)
-            except (UserProfile.DoesNotExist, ValueError):
-                return Response(
-                    {'error': 'User not found'},
-                    status=status.HTTP_404_NOT_FOUND
-                )
+        profile = self._find_profile(kwargs.get('pk'))
+        if profile is None:
+            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
         serializer = UserProfileSerializer(profile)
         return Response(serializer.data)
@@ -142,19 +167,9 @@ class UserViewSet(viewsets.ModelViewSet):
         Update user and profile
         """
         partial = kwargs.pop('partial', False)
-        pk = kwargs.get('pk')
-
-        try:
-            # Try to get by user pk first
-            instance = UserProfile.objects.select_related('user').get(user__pk=pk)
-        except UserProfile.DoesNotExist:
-            try:
-                instance = UserProfile.objects.select_related('user').get(pk=pk)
-            except (UserProfile.DoesNotExist, ValueError):
-                return Response(
-                    {'error': 'User not found'},
-                    status=status.HTTP_404_NOT_FOUND
-                )
+        instance = self._find_profile(kwargs.get('pk'))
+        if instance is None:
+            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
@@ -166,18 +181,9 @@ class UserViewSet(viewsets.ModelViewSet):
         """
         Soft delete user by deactivating
         """
-        pk = kwargs.get('pk')
-
-        try:
-            instance = UserProfile.objects.select_related('user').get(user__pk=pk)
-        except UserProfile.DoesNotExist:
-            try:
-                instance = UserProfile.objects.select_related('user').get(pk=pk)
-            except (UserProfile.DoesNotExist, ValueError):
-                return Response(
-                    {'error': 'User not found'},
-                    status=status.HTTP_404_NOT_FOUND
-                )
+        instance = self._find_profile(kwargs.get('pk'))
+        if instance is None:
+            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
         # Soft delete - deactivate instead of deleting
         instance.user.is_active = False
@@ -193,16 +199,9 @@ class UserViewSet(viewsets.ModelViewSet):
         """
         Set password for a user (admin only)
         """
-        try:
-            profile = UserProfile.objects.select_related('user').get(user__pk=pk)
-        except UserProfile.DoesNotExist:
-            try:
-                profile = UserProfile.objects.select_related('user').get(pk=pk)
-            except (UserProfile.DoesNotExist, ValueError):
-                return Response(
-                    {'error': 'User not found'},
-                    status=status.HTTP_404_NOT_FOUND
-                )
+        profile = self._find_profile(pk)
+        if profile is None:
+            return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
         serializer = PasswordChangeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -213,11 +212,37 @@ class UserViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK
         )
 
-    @action(detail=False, methods=['get'], permission_classes=[IsAuthenticated])
+    @action(detail=False, methods=['get', 'patch'], permission_classes=[IsAuthenticated])
     def me(self, request):
         """
-        Get current user's profile
+        Get (GET) or update (PATCH) the current user's own profile.
+        PATCH only accepts first_name, last_name, phone, address, bio.
         """
+        if request.method == 'PATCH':
+            user = request.user
+            errors = {}
+            for f in ('first_name', 'last_name'):
+                if f in request.data and not str(request.data.get(f) or '').strip():
+                    errors[f] = ['This field may not be blank.']
+            if errors:
+                return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+            for f in ('first_name', 'last_name'):
+                if f in request.data:
+                    setattr(user, f, str(request.data[f]).strip()[:150])
+            user.save(update_fields=['first_name', 'last_name'])
+            profile = getattr(user, 'profile', None)
+            if profile is not None:
+                changed = []
+                for f in ('phone', 'address', 'bio'):
+                    if f in request.data:
+                        setattr(profile, f, request.data.get(f) or '')
+                        changed.append(f)
+                if changed:
+                    try:
+                        profile.full_clean(exclude=[x.name for x in profile._meta.fields if x.name not in changed])
+                    except DjangoValidationError as e:
+                        return Response(e.message_dict, status=status.HTTP_400_BAD_REQUEST)
+                    profile.save(update_fields=changed + ['updated_at'])
         try:
             profile = request.user.profile
             serializer = UserProfileSerializer(profile)
@@ -233,7 +258,7 @@ class UserViewSet(viewsets.ModelViewSet):
                 'is_active': request.user.is_active,
                 'is_staff': request.user.is_staff,
                 'is_superuser': request.user.is_superuser,
-                'role': 'super_admin' if request.user.is_superuser else ('school_admin' if request.user.is_staff else 'student')
+                'role': 'super_admin' if request.user.is_superuser else None
             })
 
     @action(detail=False, methods=['post'], permission_classes=[IsAuthenticated], url_path='change-password')
@@ -277,7 +302,10 @@ class UserViewSet(viewsets.ModelViewSet):
         send_sms = serializer.validated_data.get('send_sms', False)
 
         # Parse Excel file
-        valid_rows, parse_errors = parse_excel_file(file, role)
+        try:
+            valid_rows, parse_errors = parse_excel_file(file, role)
+        except ExcelParseError as e:
+            return Response({'success': False, 'message': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
         if parse_errors:
             return Response({
@@ -297,7 +325,8 @@ class UserViewSet(viewsets.ModelViewSet):
             }, status=status.HTTP_400_BAD_REQUEST)
 
         # Create users
-        created_users, create_errors = create_users_from_data(valid_rows, role, send_sms)
+        organization = self._target_organization(request)
+        created_users, create_errors = create_users_from_data(valid_rows, role, send_sms, organization=organization)
 
         if create_errors:
             return Response({

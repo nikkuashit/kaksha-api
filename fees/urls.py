@@ -1,29 +1,34 @@
 """
 Fee Management URL Configuration
 
-Routes for fee categories, structures, discounts, student fees, payments, and reports.
+Routes for fee types, structures, discounts, student fees, payments, and reports.
 """
 
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    FeeCategoryViewSet,
+    FeeTypeViewSet,
     FeeStructureViewSet,
     FeeDiscountViewSet,
     StudentFeeViewSet,
     FeePaymentViewSet,
     FeeReportsViewSet,
+    PaymentGatewayViewSet,
 )
+from .webhooks import razorpay_webhook
 
 router = DefaultRouter()
-router.register(r'categories', FeeCategoryViewSet, basename='fee-category')
+router.register(r'fee-types', FeeTypeViewSet, basename='fee-type')
 router.register(r'structures', FeeStructureViewSet, basename='fee-structure')
 router.register(r'discounts', FeeDiscountViewSet, basename='fee-discount')
 router.register(r'student-fees', StudentFeeViewSet, basename='student-fee')
 router.register(r'payments', FeePaymentViewSet, basename='fee-payment')
 router.register(r'reports', FeeReportsViewSet, basename='fee-report')
+router.register(r'payment-gateway', PaymentGatewayViewSet, basename='payment-gateway')
 
 urlpatterns = [
     path('', include(router.urls)),
+    # Razorpay webhook endpoint (no authentication required)
+    path('webhooks/razorpay/', razorpay_webhook, name='razorpay-webhook'),
 ]

@@ -2,7 +2,7 @@
 Fee Management App - Fee Structure, Discounts, and Payments
 
 This module handles:
-- Fee structures per academic year and grade
+- Fee types and structures per academic year and grade
 - Discount rules and eligibility
 - Student fee assignments
 - Payment tracking and receipts
@@ -14,37 +14,52 @@ from django.db import models
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.utils import timezone
 
+from tenants.models import TenantScopedModel
 
-class FeeCategory(models.Model):
+
+class FeeType(TenantScopedModel):
     """
-    Categories for different types of fees.
+    Types of fees available in the school.
     Examples: Tuition, Transport, Library, Laboratory, Sports, etc.
     """
+    FREQUENCY_CHOICES = [
+        ('monthly', 'Monthly'),
+        ('quarterly', 'Quarterly'),
+        ('yearly', 'Yearly'),
+        ('one_time', 'One Time'),
+    ]
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
-    name = models.CharField(max_length=100, unique=True)
+    name = models.CharField(max_length=100)
     code = models.CharField(
         max_length=20,
-        unique=True,
-        help_text="Short code for the category (e.g., TUI, TRA, LIB)"
+        help_text="Short code for the fee type (e.g., TUI, TRA, LIB)"
     )
     description = models.TextField(blank=True)
 
-    # Display settings
-    display_order = models.IntegerField(default=0)
-    is_mandatory = models.BooleanField(
+    # Fee characteristics
+    is_recurring = models.BooleanField(
         default=True,
-        help_text="If true, this fee is required for all students"
+        help_text="Whether this fee recurs (e.g., monthly tuition vs one-time admission)"
     )
+    frequency = models.CharField(
+        max_length=20,
+        choices=FREQUENCY_CHOICES,
+        default='yearly',
+        help_text="Default frequency for this fee type"
+    )
+
     is_active = models.BooleanField(default=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        verbose_name = "Fee Category"
-        verbose_name_plural = "Fee Categories"
-        ordering = ['display_order', 'name']
+        verbose_name = "Fee Type"
+        verbose_name_plural = "Fee Types"
+        ordering = ['name']
+        unique_together = [['organization', 'code']]
 
     def __str__(self):
         return f"{self.name} ({self.code})"
@@ -52,20 +67,19 @@ class FeeCategory(models.Model):
 
 class FeeStructure(models.Model):
     """
-    Fee structure defining amount for a specific academic year, grade, and category.
+    Fee structure defining amount for a specific academic year and grade.
     This is the master fee definition that gets applied to students.
     """
-    FREQUENCY_CHOICES = [
-        ('one_time', 'One Time'),
-        ('monthly', 'Monthly'),
-        ('quarterly', 'Quarterly'),
-        ('half_yearly', 'Half Yearly'),
-        ('yearly', 'Yearly'),
-    ]
-
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     # Core relationships
+    fee_type = models.ForeignKey(
+        FeeType,
+        on_delete=models.CASCADE,
+        related_name='fee_structures',
+        null=True,  # Temporarily nullable for migration
+        blank=True
+    )
     academic_year = models.ForeignKey(
         'academics.AcademicYear',
         on_delete=models.CASCADE,
@@ -74,65 +88,40 @@ class FeeStructure(models.Model):
     grade = models.ForeignKey(
         'academics.Grade',
         on_delete=models.CASCADE,
-        related_name='fee_structures',
-        null=True,
-        blank=True,
-        help_text="If null, applies to all grades"
-    )
-    category = models.ForeignKey(
-        FeeCategory,
-        on_delete=models.CASCADE,
         related_name='fee_structures'
     )
 
     # Fee details
-    name = models.CharField(
-        max_length=200,
-        help_text="Descriptive name (e.g., 'Class 10 Tuition Fee 2025-26')"
-    )
     amount = models.DecimalField(
         max_digits=10,
         decimal_places=2,
         validators=[MinValueValidator(Decimal('0.00'))]
     )
-    frequency = models.CharField(
-        max_length=20,
-        choices=FREQUENCY_CHOICES,
-        default='yearly'
-    )
 
     # Due date settings
-    due_day_of_month = models.IntegerField(
+    due_day = models.IntegerField(
         default=10,
         validators=[MinValueValidator(1), MaxValueValidator(28)],
         help_text="Day of month when fee is due (1-28)"
     )
 
     # Late fee settings
-    late_fee_type = models.CharField(
-        max_length=20,
-        choices=[
-            ('none', 'No Late Fee'),
-            ('fixed', 'Fixed Amount'),
-            ('percentage', 'Percentage of Fee'),
-        ],
-        default='none'
-    )
-    late_fee_value = models.DecimalField(
+    late_fee_per_day = models.DecimalField(
         max_digits=10,
         decimal_places=2,
         default=Decimal('0.00'),
-        help_text="Amount or percentage for late fee"
+        validators=[MinValueValidator(Decimal('0.00'))],
+        help_text="Late fee charged per day after grace period"
     )
-    grace_period_days = models.IntegerField(
-        default=0,
-        validators=[MinValueValidator(0)],
-        help_text="Days after due date before late fee applies"
+    max_late_fee = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))],
+        help_text="Maximum late fee that can be charged"
     )
 
-    # Additional settings
-    is_refundable = models.BooleanField(default=False)
-    description = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -141,27 +130,26 @@ class FeeStructure(models.Model):
     class Meta:
         verbose_name = "Fee Structure"
         verbose_name_plural = "Fee Structures"
-        ordering = ['academic_year', 'grade', 'category__display_order']
-        unique_together = ['academic_year', 'grade', 'category', 'frequency']
+        ordering = ['academic_year', 'grade', 'fee_type']
+        unique_together = ['academic_year', 'grade', 'fee_type']
 
     def __str__(self):
-        grade_str = f"Grade {self.grade.number}" if self.grade else "All Grades"
-        return f"{self.name} - {grade_str} ({self.academic_year.name})"
+        return f"{self.fee_type.name} - {self.grade.name} ({self.academic_year.name})"
 
     def calculate_late_fee(self, days_overdue):
-        """Calculate late fee based on configuration."""
-        if self.late_fee_type == 'none' or days_overdue <= self.grace_period_days:
+        """Calculate late fee based on days overdue."""
+        if days_overdue <= 0:
             return Decimal('0.00')
 
-        if self.late_fee_type == 'fixed':
-            return self.late_fee_value
-        elif self.late_fee_type == 'percentage':
-            return (self.amount * self.late_fee_value / 100).quantize(Decimal('0.01'))
+        late_fee = self.late_fee_per_day * Decimal(days_overdue)
 
-        return Decimal('0.00')
+        if self.max_late_fee is not None:
+            late_fee = min(late_fee, self.max_late_fee)
+
+        return late_fee.quantize(Decimal('0.01'))
 
 
-class FeeDiscount(models.Model):
+class FeeDiscount(TenantScopedModel):
     """
     Discount rules that can be applied to student fees.
     Supports various criteria like sibling discount, merit scholarship, etc.
@@ -174,7 +162,8 @@ class FeeDiscount(models.Model):
     CRITERIA_CHOICES = [
         ('sibling', 'Sibling Discount'),
         ('merit', 'Merit Scholarship'),
-        ('staff_child', 'Staff Child'),
+        ('staff_ward', 'Staff Ward'),
+        ('scholarship', 'General Scholarship'),
         ('financial_aid', 'Financial Aid'),
         ('sports_quota', 'Sports Quota'),
         ('early_bird', 'Early Bird Payment'),
@@ -184,11 +173,6 @@ class FeeDiscount(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     name = models.CharField(max_length=100)
-    code = models.CharField(
-        max_length=20,
-        unique=True,
-        help_text="Unique code for this discount"
-    )
     description = models.TextField(blank=True)
 
     # Discount calculation
@@ -203,13 +187,6 @@ class FeeDiscount(models.Model):
         validators=[MinValueValidator(Decimal('0.00'))],
         help_text="Percentage or fixed amount"
     )
-    max_discount_amount = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        null=True,
-        blank=True,
-        help_text="Maximum discount cap (for percentage discounts)"
-    )
 
     # Eligibility criteria
     criteria = models.CharField(
@@ -218,32 +195,14 @@ class FeeDiscount(models.Model):
         default='custom'
     )
 
-    # Applicable fee categories (if empty, applies to all)
-    applicable_categories = models.ManyToManyField(
-        FeeCategory,
+    # Applicable fee types (M2M relationship)
+    applicable_fee_types = models.ManyToManyField(
+        FeeType,
         blank=True,
         related_name='discounts',
-        help_text="Leave empty to apply to all categories"
+        help_text="Leave empty to apply to all fee types"
     )
 
-    # Academic year scope
-    academic_year = models.ForeignKey(
-        'academics.AcademicYear',
-        on_delete=models.CASCADE,
-        related_name='fee_discounts',
-        null=True,
-        blank=True,
-        help_text="If null, applies to all academic years"
-    )
-
-    # Validity period
-    valid_from = models.DateField(null=True, blank=True)
-    valid_until = models.DateField(null=True, blank=True)
-
-    is_combinable = models.BooleanField(
-        default=False,
-        help_text="Can this discount be combined with others?"
-    )
     is_active = models.BooleanField(default=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -261,25 +220,10 @@ class FeeDiscount(models.Model):
         """Calculate discount amount based on type and value."""
         if self.discount_type == 'percentage':
             discount = (base_amount * self.value / 100).quantize(Decimal('0.01'))
-            if self.max_discount_amount:
-                discount = min(discount, self.max_discount_amount)
-            return discount
         else:
-            return min(self.value, base_amount)
+            discount = min(self.value, base_amount)
 
-    def is_valid(self, check_date=None):
-        """Check if discount is currently valid."""
-        if not self.is_active:
-            return False
-
-        check_date = check_date or timezone.now().date()
-
-        if self.valid_from and check_date < self.valid_from:
-            return False
-        if self.valid_until and check_date > self.valid_until:
-            return False
-
-        return True
+        return discount
 
 
 class StudentFee(models.Model):
@@ -292,8 +236,6 @@ class StudentFee(models.Model):
         ('partial', 'Partially Paid'),
         ('paid', 'Paid'),
         ('overdue', 'Overdue'),
-        ('waived', 'Waived'),
-        ('cancelled', 'Cancelled'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -302,69 +244,55 @@ class StudentFee(models.Model):
     student = models.ForeignKey(
         'academics.Student',
         on_delete=models.CASCADE,
-        related_name='fees'
+        related_name='student_fees'
     )
     fee_structure = models.ForeignKey(
         FeeStructure,
         on_delete=models.CASCADE,
         related_name='student_fees'
     )
-
-    # Fee period (for recurring fees)
-    period_start = models.DateField(
-        help_text="Start date of the fee period"
+    academic_year = models.ForeignKey(
+        'academics.AcademicYear',
+        on_delete=models.CASCADE,
+        related_name='student_fees'
     )
-    period_end = models.DateField(
-        help_text="End date of the fee period"
-    )
-    due_date = models.DateField()
 
     # Amounts
-    base_amount = models.DecimalField(
+    amount = models.DecimalField(
         max_digits=10,
         decimal_places=2,
         help_text="Original fee amount from structure"
     )
-    discount_amount = models.DecimalField(
+    discount = models.DecimalField(
         max_digits=10,
         decimal_places=2,
-        default=Decimal('0.00')
-    )
-    late_fee_amount = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        default=Decimal('0.00')
+        default=Decimal('0.00'),
+        help_text="Total discount applied"
     )
     final_amount = models.DecimalField(
         max_digits=10,
         decimal_places=2,
-        help_text="Base amount - discount + late fee"
-    )
-    paid_amount = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        default=Decimal('0.00')
+        help_text="Amount after discount (amount - discount)"
     )
 
-    # Applied discounts
-    discounts_applied = models.ManyToManyField(
-        FeeDiscount,
-        blank=True,
-        related_name='student_fees'
-    )
-
-    # Status tracking
+    # Payment tracking
     status = models.CharField(
         max_length=20,
         choices=STATUS_CHOICES,
         default='pending'
     )
-
-    # Additional info
-    remarks = models.TextField(blank=True)
-    waiver_reason = models.TextField(
-        blank=True,
-        help_text="Reason if fee was waived"
+    due_date = models.DateField()
+    paid_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text="Total amount paid so far"
+    )
+    balance = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text="Remaining balance (final_amount - paid_amount)"
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -374,60 +302,44 @@ class StudentFee(models.Model):
         verbose_name = "Student Fee"
         verbose_name_plural = "Student Fees"
         ordering = ['-due_date', 'student']
-        unique_together = ['student', 'fee_structure', 'period_start', 'period_end']
+        indexes = [
+            models.Index(fields=['student', 'academic_year']),
+            models.Index(fields=['status']),
+            models.Index(fields=['due_date']),
+        ]
 
     def __str__(self):
-        return f"{self.student} - {self.fee_structure.name} ({self.status})"
-
-    @property
-    def balance_due(self):
-        """Calculate remaining amount to be paid."""
-        return max(self.final_amount - self.paid_amount, Decimal('0.00'))
+        return f"{self.student.full_name} - {self.fee_structure.fee_type.name} ({self.status})"
 
     @property
     def is_overdue(self):
         """Check if fee is past due date."""
-        return self.status not in ['paid', 'waived', 'cancelled'] and \
-               timezone.now().date() > self.due_date
+        return self.status not in ['paid'] and timezone.now().date() > self.due_date
 
     def update_status(self):
         """Update status based on payments and due date."""
-        if self.status in ['waived', 'cancelled']:
-            return
-
         if self.paid_amount >= self.final_amount:
             self.status = 'paid'
+            self.balance = Decimal('0.00')
         elif self.paid_amount > 0:
             self.status = 'partial'
+            self.balance = self.final_amount - self.paid_amount
         elif self.is_overdue:
             self.status = 'overdue'
+            self.balance = self.final_amount - self.paid_amount
         else:
             self.status = 'pending'
+            self.balance = self.final_amount - self.paid_amount
 
-        self.save(update_fields=['status', 'updated_at'])
-
-    def calculate_late_fee(self):
-        """Calculate and apply late fee if applicable."""
-        if self.status in ['paid', 'waived', 'cancelled']:
-            return Decimal('0.00')
-
-        if timezone.now().date() <= self.due_date:
-            return Decimal('0.00')
-
-        days_overdue = (timezone.now().date() - self.due_date).days
-        late_fee = self.fee_structure.calculate_late_fee(days_overdue)
-
-        if late_fee != self.late_fee_amount:
-            self.late_fee_amount = late_fee
-            self.final_amount = self.base_amount - self.discount_amount + late_fee
-            self.save(update_fields=['late_fee_amount', 'final_amount', 'updated_at'])
-
-        return late_fee
+        self.save(update_fields=['paid_amount', 'status', 'balance', 'updated_at'])
 
     def save(self, *args, **kwargs):
-        """Calculate final amount before saving."""
-        if not self.final_amount:
-            self.final_amount = self.base_amount - self.discount_amount + self.late_fee_amount
+        """Calculate final amount and balance before saving."""
+        if not self.final_amount or self.final_amount == 0:
+            self.final_amount = self.amount - self.discount
+
+        self.balance = self.final_amount - self.paid_amount
+
         super().save(*args, **kwargs)
 
 
@@ -439,19 +351,11 @@ class FeePayment(models.Model):
     PAYMENT_METHOD_CHOICES = [
         ('cash', 'Cash'),
         ('cheque', 'Cheque'),
+        ('online', 'Online Payment'),
         ('bank_transfer', 'Bank Transfer'),
         ('upi', 'UPI'),
         ('card', 'Credit/Debit Card'),
-        ('online', 'Online Payment'),
         ('dd', 'Demand Draft'),
-    ]
-
-    PAYMENT_STATUS_CHOICES = [
-        ('pending', 'Pending'),
-        ('completed', 'Completed'),
-        ('failed', 'Failed'),
-        ('refunded', 'Refunded'),
-        ('cancelled', 'Cancelled'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -489,59 +393,54 @@ class FeePayment(models.Model):
         blank=True,
         help_text="External transaction reference"
     )
-    cheque_number = models.CharField(max_length=50, blank=True)
-    cheque_date = models.DateField(null=True, blank=True)
-    bank_name = models.CharField(max_length=100, blank=True)
-
-    # Status and verification
-    status = models.CharField(
-        max_length=20,
-        choices=PAYMENT_STATUS_CHOICES,
-        default='completed'
-    )
-    verified_by = models.ForeignKey(
-        'accounts.UserProfile',
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name='verified_payments'
-    )
-    verified_at = models.DateTimeField(null=True, blank=True)
 
     # Additional info
     remarks = models.TextField(blank=True)
-    refund_reason = models.TextField(
-        blank=True,
-        help_text="Reason if payment was refunded"
-    )
 
     created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
     created_by = models.ForeignKey(
         'accounts.UserProfile',
         on_delete=models.SET_NULL,
         null=True,
-        related_name='created_payments'
+        blank=True,
+        related_name='fee_payments_created'
     )
 
     class Meta:
         verbose_name = "Fee Payment"
         verbose_name_plural = "Fee Payments"
         ordering = ['-payment_date', '-created_at']
+        indexes = [
+            models.Index(fields=['student_fee']),
+            models.Index(fields=['payment_date']),
+            models.Index(fields=['receipt_number']),
+        ]
 
     def __str__(self):
         return f"Receipt #{self.receipt_number} - ₹{self.amount}"
 
     def save(self, *args, **kwargs):
-        """Generate receipt number if not provided."""
+        """Generate receipt number if not provided and update student fee."""
         if not self.receipt_number:
             self.receipt_number = self.generate_receipt_number()
-        super().save(*args, **kwargs)
 
-        # Update student fee status after payment
-        if self.status == 'completed':
-            self.student_fee.paid_amount += self.amount
-            self.student_fee.update_status()
+        from django.core.exceptions import ValidationError
+        from django.db import transaction as db_transaction
+
+        is_new = self._state.adding
+        with db_transaction.atomic():
+            if is_new:
+                # Lock the fee row so concurrent payments can't overpay it.
+                fee = StudentFee.objects.select_for_update().get(pk=self.student_fee_id)
+                if fee.paid_amount + self.amount > fee.final_amount:
+                    raise ValidationError('Payment exceeds the balance due.')
+                self.student_fee = fee
+            super().save(*args, **kwargs)
+
+            # Update student fee paid amount and status
+            if is_new:
+                self.student_fee.paid_amount += self.amount
+                self.student_fee.update_status()
 
     @staticmethod
     def generate_receipt_number():
@@ -553,73 +452,147 @@ class FeePayment(models.Model):
         prefix = f"RCP-{today.strftime('%Y%m%d')}"
 
         # Get the last receipt number for today
-        last_receipt = FeePayment.objects.filter(
+        # (compare numerically: lexicographic Max breaks above 9999)
+        last_num = 0
+        for number in FeePayment.objects.filter(
             receipt_number__startswith=prefix
-        ).aggregate(Max('receipt_number'))['receipt_number__max']
-
-        if last_receipt:
+        ).values_list('receipt_number', flat=True):
             try:
-                last_num = int(last_receipt.split('-')[-1])
-                new_num = last_num + 1
+                last_num = max(last_num, int(number.split('-')[-1]))
             except (ValueError, IndexError):
-                new_num = 1
-        else:
-            new_num = 1
+                continue
+        new_num = last_num + 1
 
         return f"{prefix}-{new_num:04d}"
 
 
-class FeeReminder(models.Model):
+class PaymentTransaction(models.Model):
     """
-    Track fee payment reminders sent to students/parents.
+    Payment gateway transaction tracking for online payments.
+    Stores Razorpay payment details and status.
     """
-    REMINDER_TYPE_CHOICES = [
-        ('upcoming', 'Upcoming Due Date'),
-        ('due', 'Due Date Reminder'),
-        ('overdue', 'Overdue Notice'),
-        ('final', 'Final Notice'),
-    ]
-
-    CHANNEL_CHOICES = [
-        ('email', 'Email'),
-        ('sms', 'SMS'),
-        ('app', 'App Notification'),
-        ('whatsapp', 'WhatsApp'),
+    STATUS_CHOICES = [
+        ('created', 'Created'),
+        ('pending', 'Pending'),
+        ('authorized', 'Authorized'),
+        ('captured', 'Captured'),
+        ('failed', 'Failed'),
+        ('refunded', 'Refunded'),
+        ('partially_refunded', 'Partially Refunded'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
+    # Core relationships
     student_fee = models.ForeignKey(
         StudentFee,
         on_delete=models.CASCADE,
-        related_name='reminders'
+        related_name='payment_transactions'
+    )
+    fee_payment = models.OneToOneField(
+        FeePayment,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='transaction',
+        help_text="Linked after successful payment verification"
     )
 
-    reminder_type = models.CharField(
+    # Razorpay transaction details
+    razorpay_order_id = models.CharField(
+        max_length=100,
+        unique=True,
+        help_text="Razorpay order ID"
+    )
+    razorpay_payment_id = models.CharField(
+        max_length=100,
+        blank=True,
+        help_text="Razorpay payment ID (after successful payment)"
+    )
+    razorpay_signature = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Razorpay signature for verification"
+    )
+
+    # Payment details
+    amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal('0.01'))],
+        help_text="Amount in rupees"
+    )
+    currency = models.CharField(
+        max_length=3,
+        default='INR'
+    )
+
+    # Status tracking
+    status = models.CharField(
         max_length=20,
-        choices=REMINDER_TYPE_CHOICES
-    )
-    channel = models.CharField(
-        max_length=20,
-        choices=CHANNEL_CHOICES
+        choices=STATUS_CHOICES,
+        default='created'
     )
 
-    sent_at = models.DateTimeField(auto_now_add=True)
-    sent_to = models.CharField(
-        max_length=200,
-        help_text="Email/Phone number sent to"
+    # Additional metadata
+    metadata = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Additional payment metadata (student info, fee details, etc.)"
     )
 
-    is_delivered = models.BooleanField(default=False)
-    delivered_at = models.DateTimeField(null=True, blank=True)
+    # Refund tracking
+    refund_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        validators=[MinValueValidator(Decimal('0.00'))],
+        help_text="Amount refunded"
+    )
+    refund_id = models.CharField(
+        max_length=100,
+        blank=True,
+        help_text="Razorpay refund ID"
+    )
+    refund_reason = models.TextField(blank=True)
 
-    message_content = models.TextField(blank=True)
-    error_message = models.TextField(blank=True)
+    # Error tracking
+    error_code = models.CharField(max_length=50, blank=True)
+    error_description = models.TextField(blank=True)
+
+    # Timestamps
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    payment_completed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        verbose_name = "Fee Reminder"
-        verbose_name_plural = "Fee Reminders"
-        ordering = ['-sent_at']
+        verbose_name = "Payment Transaction"
+        verbose_name_plural = "Payment Transactions"
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['razorpay_order_id']),
+            models.Index(fields=['razorpay_payment_id']),
+            models.Index(fields=['status']),
+            models.Index(fields=['student_fee']),
+        ]
 
     def __str__(self):
-        return f"{self.get_reminder_type_display()} - {self.student_fee.student}"
+        return f"Transaction {self.razorpay_order_id} - {self.status}"
+
+    @property
+    def is_successful(self):
+        """Check if transaction was successful."""
+        return self.status in ['captured', 'authorized']
+
+    @property
+    def is_failed(self):
+        """Check if transaction failed."""
+        return self.status == 'failed'
+
+    @property
+    def can_refund(self):
+        """Check if transaction can be refunded."""
+        return (
+            self.status in ['captured', 'authorized', 'partially_refunded'] and
+            self.refund_amount < self.amount
+        )

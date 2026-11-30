@@ -13,6 +13,7 @@ from academics.models import (
     Student,
     StudentEnrollment,
     Subject,
+    SectionSubjectOverride,
     RoomLayout,
     Desk,
     SeatingAssignment,
@@ -23,7 +24,11 @@ from tests.factories import (
     GradeFactory,
     SectionFactory,
     StudentFactory,
+    StudentEnrollmentFactory,
     SubjectFactory,
+    ExamTypeFactory,
+    ExamFactory,
+    SectionSubjectOverrideFactory,
     UserProfileFactory,
     RoomLayoutFactory,
     DeskFactory,
@@ -468,3 +473,337 @@ class TestStudentPhoto:
 
         assert student.photos.count() == 2
         assert student.photos.filter(is_current=True, status='approved').count() == 1
+
+
+# =============================================================================
+# Class-Section Inheritance Feature Tests
+# =============================================================================
+
+@pytest.mark.django_db
+class TestGradePoolCount:
+    """Test Grade.pool_count property."""
+
+    def test_pool_count_zero_no_enrollments(self):
+        """Pool count is 0 when no enrollments exist."""
+        grade = GradeFactory()
+        assert grade.pool_count == 0
+
+    def test_pool_count_with_unassigned_students(self):
+        """Pool count reflects students enrolled without section."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        for _ in range(3):
+            student = StudentFactory()
+            StudentEnrollmentFactory(
+                student=student, grade=grade, section=None, academic_year=ay,
+            )
+        assert grade.pool_count == 3
+
+    def test_pool_count_excludes_assigned(self):
+        """Pool count excludes students already assigned to sections."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        section = SectionFactory(grade=grade, academic_year=ay, name='A')
+
+        # Pool student
+        s1 = StudentFactory()
+        StudentEnrollmentFactory(student=s1, grade=grade, section=None, academic_year=ay)
+
+        # Assigned student
+        s2 = StudentFactory()
+        StudentEnrollmentFactory(student=s2, grade=grade, section=section, academic_year=ay)
+
+        assert grade.pool_count == 1
+
+    def test_pool_count_excludes_non_current(self):
+        """Pool count only considers current enrollments."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        student = StudentFactory()
+        StudentEnrollmentFactory(
+            student=student, grade=grade, section=None,
+            academic_year=ay, is_current=False,
+        )
+        assert grade.pool_count == 0
+
+
+@pytest.mark.django_db
+class TestGradeIsSectionLess:
+    """Test Grade.is_section_less property."""
+
+    def test_section_less_with_default_only(self):
+        """Grade with only a default section is section-less."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=1)
+        SectionFactory(grade=grade, academic_year=ay, name='Default', is_default=True)
+
+        assert grade.is_section_less is True
+
+    def test_not_section_less_with_named_sections(self):
+        """Grade with named sections is not section-less."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        SectionFactory(grade=grade, academic_year=ay, name='A')
+        SectionFactory(grade=grade, academic_year=ay, name='B')
+
+        assert grade.is_section_less is False
+
+    def test_not_section_less_with_default_and_named(self):
+        """Grade with both default and named sections is not section-less."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=1)
+        SectionFactory(grade=grade, academic_year=ay, name='Default', is_default=True)
+        SectionFactory(grade=grade, academic_year=ay, name='A')
+
+        assert grade.is_section_less is False
+
+
+@pytest.mark.django_db
+class TestGradeDefaultSection:
+    """Test Grade.get_or_create_default_section()."""
+
+    def test_creates_default_section(self):
+        """get_or_create_default_section creates one if none exists."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=1)
+
+        section, created = grade.get_or_create_default_section()
+
+        assert section is not None
+        assert created is True
+        assert section.is_default is True
+        assert section.grade == grade
+
+    def test_returns_existing_default_section(self):
+        """get_or_create_default_section returns existing if present."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=1)
+        existing = SectionFactory(grade=grade, academic_year=ay, name='Default', is_default=True)
+
+        section, created = grade.get_or_create_default_section()
+
+        assert created is False
+        assert section.id == existing.id
+
+    def test_returns_none_when_named_sections_exist(self):
+        """get_or_create_default_section returns None when named sections exist."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        SectionFactory(grade=grade, academic_year=ay, name='A')
+
+        section, created = grade.get_or_create_default_section()
+
+        assert section is None
+        assert created is False
+
+
+@pytest.mark.django_db
+class TestSectionIsDefault:
+    """Test Section.is_default field."""
+
+    def test_default_section_flag(self):
+        """is_default flag is set correctly."""
+        section_default = SectionFactory(is_default=True, name='Default')
+        section_normal = SectionFactory(is_default=False, name='A')
+
+        assert section_default.is_default is True
+        assert section_normal.is_default is False
+
+
+@pytest.mark.django_db
+class TestSectionEffectiveSubjects:
+    """Test Section.effective_subjects property."""
+
+    def test_inherits_grade_subjects(self):
+        """Section inherits all subjects from its grade."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        s1 = SubjectFactory(name='Math')
+        s2 = SubjectFactory(name='Science')
+        grade.subjects.add(s1, s2)
+        section = SectionFactory(grade=grade, academic_year=ay, name='A')
+
+        effective = list(section.effective_subjects)
+        effective_ids = {s.id for s in effective}
+
+        assert s1.id in effective_ids
+        assert s2.id in effective_ids
+        assert len(effective) == 2
+
+    def test_add_override_includes_extra_subject(self):
+        """'add' override includes an extra subject beyond grade subjects."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        s1 = SubjectFactory(name='Math')
+        grade.subjects.add(s1)
+        section = SectionFactory(grade=grade, academic_year=ay, name='A')
+
+        extra = SubjectFactory(name='Art')
+        SectionSubjectOverrideFactory(section=section, subject=extra, override_type='add')
+
+        effective = list(section.effective_subjects)
+        effective_ids = {s.id for s in effective}
+
+        assert s1.id in effective_ids
+        assert extra.id in effective_ids
+        assert len(effective) == 2
+
+    def test_exclude_override_removes_subject(self):
+        """'exclude' override removes a grade subject."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        s1 = SubjectFactory(name='Math')
+        s2 = SubjectFactory(name='Science')
+        grade.subjects.add(s1, s2)
+        section = SectionFactory(grade=grade, academic_year=ay, name='A')
+
+        SectionSubjectOverrideFactory(section=section, subject=s1, override_type='exclude')
+
+        effective = list(section.effective_subjects)
+        effective_ids = {s.id for s in effective}
+
+        assert s1.id not in effective_ids
+        assert s2.id in effective_ids
+        assert len(effective) == 1
+
+    def test_no_overrides_returns_all_grade_subjects(self):
+        """Without overrides, effective_subjects equals grade subjects."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        for name in ['Math', 'Science', 'English']:
+            grade.subjects.add(SubjectFactory(name=name))
+        section = SectionFactory(grade=grade, academic_year=ay, name='A')
+
+        assert len(list(section.effective_subjects)) == 3
+
+
+@pytest.mark.django_db
+class TestSectionHasSubjectOverrides:
+    """Test Section.has_subject_overrides property."""
+
+    def test_no_overrides(self):
+        """has_subject_overrides is False when none exist."""
+        section = SectionFactory()
+        assert section.has_subject_overrides is False
+
+    def test_with_overrides(self):
+        """has_subject_overrides is True when overrides exist."""
+        section = SectionFactory()
+        subject = SubjectFactory()
+        SectionSubjectOverrideFactory(section=section, subject=subject)
+
+        assert section.has_subject_overrides is True
+
+
+@pytest.mark.django_db
+class TestSectionSubjectOverrideModel:
+    """Test SectionSubjectOverride model."""
+
+    def test_create_override(self):
+        """Test creating a subject override."""
+        section = SectionFactory()
+        subject = SubjectFactory()
+        override = SectionSubjectOverrideFactory(
+            section=section, subject=subject, override_type='add',
+        )
+
+        assert override.id is not None
+        assert override.section == section
+        assert override.subject == subject
+        assert override.override_type == 'add'
+
+    def test_override_type_choices(self):
+        """Test valid override type choices."""
+        section = SectionFactory()
+        for override_type in ['add', 'exclude']:
+            subject = SubjectFactory()
+            override = SectionSubjectOverrideFactory(
+                section=section, subject=subject, override_type=override_type,
+            )
+            assert override.override_type == override_type
+
+    def test_unique_section_subject(self):
+        """Test unique constraint on section + subject."""
+        section = SectionFactory()
+        subject = SubjectFactory()
+        SectionSubjectOverrideFactory(section=section, subject=subject)
+
+        with pytest.raises(Exception):
+            SectionSubjectOverrideFactory(section=section, subject=subject)
+
+
+@pytest.mark.django_db
+class TestStudentEnrollmentModel:
+    """Test StudentEnrollment model updates for allocation."""
+
+    def test_enrollment_without_section(self):
+        """Enrollment can be created without a section (pool student)."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        student = StudentFactory()
+        enrollment = StudentEnrollmentFactory(
+            student=student, grade=grade, section=None, academic_year=ay,
+        )
+
+        assert enrollment.section is None
+        assert enrollment.grade == grade
+        assert enrollment.is_current is True
+
+    def test_enrollment_with_section(self):
+        """Enrollment with section assigned."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        section = SectionFactory(grade=grade, academic_year=ay, name='A')
+        student = StudentFactory()
+        enrollment = StudentEnrollmentFactory(
+            student=student, grade=grade, section=section, academic_year=ay,
+        )
+
+        assert enrollment.section == section
+
+    def test_enrollment_with_section_trait(self):
+        """Factory with_section trait creates enrollment with section."""
+        enrollment = StudentEnrollmentFactory(with_section=True)
+
+        assert enrollment.section is not None
+        assert enrollment.grade is not None
+
+    def test_enrollment_grade_fk(self):
+        """Enrollment has a direct FK to grade."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        student = StudentFactory()
+        enrollment = StudentEnrollmentFactory(
+            student=student, grade=grade, academic_year=ay,
+        )
+
+        assert enrollment.grade == grade
+        assert enrollment in grade.enrollments.all()
+
+
+@pytest.mark.django_db
+class TestExamModel:
+    """Test Exam model updates for grade-level exams."""
+
+    def test_grade_level_exam(self):
+        """Exam with section=None is a grade-level exam."""
+        ay = AcademicYearFactory(name='2025-26')
+        grade = GradeFactory(academic_year=ay, number=5)
+        exam = ExamFactory(
+            academic_year=ay, grade=grade, section=None,
+        )
+
+        assert exam.section is None
+        assert exam.grade == grade
+
+    def test_section_specific_exam(self):
+        """Exam with section set is section-specific."""
+        exam = ExamFactory(section_specific=True)
+
+        assert exam.section is not None
+        assert exam.grade is not None
+
+    def test_exam_requires_grade(self):
+        """Exam must have a grade FK."""
+        exam = ExamFactory()
+        assert exam.grade is not None

@@ -10,46 +10,43 @@ Multi-tenant School Management SaaS API built with Django REST Framework. Provid
 
 ### Core Development
 ```bash
-# Activate virtual environment and run server
-pipenv run python manage.py runserver
-# Server runs at http://127.0.0.1:8000/
-
-# Or enter shell and run commands
-pipenv shell
+# Activate the virtual environment, then run the server
+source .venv/bin/activate
 python manage.py runserver
+# Server runs at http://127.0.0.1:8000/
 ```
 
 ### Database Management
 ```bash
 # Create migrations after model changes
-pipenv run python manage.py makemigrations
+python manage.py makemigrations
 
 # Apply migrations
-pipenv run python manage.py migrate
+python manage.py migrate
 
 # Create database backup (SQLite)
 cp db.sqlite3 db.sqlite3.backup
 
 # Reset database (careful - deletes all data!)
 rm db.sqlite3
-pipenv run python manage.py migrate
-pipenv run python create_superuser.py
+python manage.py migrate
+python create_superuser.py
 ```
 
 ### User Management
 ```bash
 # Create superuser (use script with defaults)
-pipenv run python create_superuser.py
+python create_superuser.py
 # Creates: username=admin, password=admin123
 
 # Create superuser (interactive)
-pipenv run python manage.py createsuperuser
+python manage.py createsuperuser
 ```
 
 ### Django Shell
 ```bash
 # Open Django shell for interactive queries
-pipenv run python manage.py shell
+python manage.py shell
 
 # Example shell commands for testing:
 from tenants.models import Organization, School
@@ -60,28 +57,28 @@ orgs = Organization.objects.all()
 ### Testing & Quality
 ```bash
 # Run all tests with pytest
-pipenv run pytest
+pytest
 
 # Run tests with verbose output
-pipenv run pytest -v
+pytest -v
 
 # Run specific test file
-pipenv run pytest tests/unit/accounts/test_models.py
+pytest tests/unit/accounts/test_models.py
 
 # Run tests matching a pattern
-pipenv run pytest -k "test_user"
+pytest -k "test_user"
 
 # Run with coverage report
-pipenv run pytest --cov=./ --cov-report=html
+pytest --cov=./ --cov-report=html
 
 # Run only unit tests
-pipenv run pytest -m unit
+pytest -m unit
 
 # Run only integration tests
-pipenv run pytest -m integration
+pytest -m integration
 
 # Check for issues
-pipenv run python manage.py check
+python manage.py check
 ```
 
 ## Test-Driven Development (TDD) Workflow
@@ -183,10 +180,10 @@ class TestUserProfileModel:
 ### Data Management
 ```bash
 # Load fixtures (seed data)
-pipenv run python manage.py loaddata <fixture_file>
+python manage.py loaddata <fixture_file>
 
 # Dump data to fixtures
-pipenv run python manage.py dumpdata <app_name> > <fixture_file>.json
+python manage.py dumpdata <app_name> > <fixture_file>.json
 ```
 
 ## Architecture
@@ -213,8 +210,8 @@ pipenv run python manage.py dumpdata <app_name> > <fixture_file>.json
 ### App Structure (Django Apps)
 
 ```
-stvincentpallottischoolkorba-api/
-├── school_api/          # Main project settings & URLs
+kaksha-api/
+├── kaksha/          # Main project settings & URLs
 ├── tenants/             # Organization, School, Subscription models
 ├── accounts/            # UserProfile, Role, RBAC
 ├── cms/                 # NavigationMenu, Page, Section, Gallery
@@ -364,7 +361,7 @@ See `RBAC_DESIGN.md` for complete role hierarchy. Key roles:
 
 ### REST Framework Configuration
 
-**Key Settings** (school_api/settings.py):
+**Key Settings** (kaksha/settings.py):
 
 ```python
 REST_FRAMEWORK = {
@@ -450,10 +447,10 @@ class NavigationMenuSerializer(serializers.ModelSerializer):
 ## Key Files & Their Purpose
 
 ### Project Configuration
-- `school_api/settings.py`: Django settings, DRF config, JWT, CORS
-- `school_api/urls.py`: Main URL routing, Swagger setup
+- `kaksha/settings.py`: Django settings, DRF config, JWT, CORS
+- `kaksha/urls.py`: Main URL routing, Swagger setup
 - `.env`: Environment variables (SECRET_KEY, DEBUG, ALLOWED_HOSTS)
-- `Pipfile`/`Pipfile.lock`: Python dependencies (pipenv)
+- `requirements.txt` / `requirements-dev.txt`: Python dependencies (install with `uv pip install -r requirements-dev.txt` into `.venv`; the Pipfile is legacy)
 
 ### App Structure (Each App)
 - `models.py`: Django ORM models
@@ -542,7 +539,7 @@ curl -X GET http://127.0.0.1:8000/api/cms/navigation-menus/ \
 
 #### Using Django Shell
 ```bash
-pipenv run python manage.py shell
+python manage.py shell
 
 # Example: Create navigation menu programmatically
 from cms.models import NavigationMenu
@@ -581,15 +578,15 @@ class NewModel(models.Model):
 3. **Create viewset** in `app/views.py`
 4. **Register in router** in `app/urls.py`
 5. **Register in admin** in `app/admin.py`
-6. **Create migrations**: `pipenv run python manage.py makemigrations`
-7. **Apply migrations**: `pipenv run python manage.py migrate`
+6. **Create migrations**: `python manage.py makemigrations`
+7. **Apply migrations**: `python manage.py migrate`
 
 ### Modifying Existing Model
 
 1. Edit model in `models.py`
-2. **Create migrations**: `pipenv run python manage.py makemigrations`
+2. **Create migrations**: `python manage.py makemigrations`
 3. **Review migration file** in `migrations/` directory
-4. **Apply migrations**: `pipenv run python manage.py migrate`
+4. **Apply migrations**: `python manage.py migrate`
 5. Update serializer if new fields need API exposure
 6. Update admin.py if new fields need admin interface
 
@@ -597,7 +594,7 @@ class NewModel(models.Model):
 
 Use Django shell for quick test data creation:
 ```bash
-pipenv run python manage.py shell
+python manage.py shell
 
 from tenants.models import Organization, School
 from cms.models import NavigationMenu
@@ -658,7 +655,7 @@ menu = NavigationMenu.objects.create(...)
 ## Dependencies
 
 ### Core Framework
-- **django**: Web framework (5.2.7)
+- **django**: Web framework (>=4.2,<6.1, see requirements.txt; tested on 4.2 and 6.0)
 - **djangorestframework**: REST API framework
 - **djangorestframework-simplejwt**: JWT authentication
 
@@ -677,7 +674,7 @@ menu = NavigationMenu.objects.create(...)
 
 ### Development
 - **SQLite**: Development database (switch to PostgreSQL in production)
-- **Pipenv**: Dependency and virtual environment management
+- **uv**: Dependency and virtual environment management (`uv venv && uv pip install -r requirements-dev.txt`)
 
 ## Future Enhancements (Roadmap)
 

@@ -46,9 +46,11 @@ class TestAuthenticationAPI:
 
         assert response.status_code in [status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED]
 
-    def test_logout_authenticated_user(self, authenticated_client):
-        """Test logout for authenticated user."""
-        response = authenticated_client.post('/auth/logout/')
+    def test_logout_authenticated_user(self, authenticated_client, user):
+        """Logout revokes the refresh token (token_blacklist is installed, so
+        the refresh token must be sent in the body)."""
+        from rest_framework_simplejwt.tokens import RefreshToken
+        response = authenticated_client.post('/auth/logout/', {'refresh': str(RefreshToken.for_user(user))})
 
         assert response.status_code == status.HTTP_200_OK
 
@@ -136,61 +138,3 @@ class TestUserRegistrationAPI:
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
 
-@pytest.mark.django_db
-@pytest.mark.integration
-class TestProtectedEndpoints:
-    """Test access control on protected endpoints."""
-
-    def test_unauthenticated_access_to_protected_endpoint(self, api_client):
-        """Test that unauthenticated users can't access protected endpoints."""
-        # Try to access admin-only endpoint without auth
-        response = api_client.post('/cms/navigation-menus/', {
-            'title': 'Test Menu',
-            'slug': 'test-menu'
-        })
-
-        # Should be unauthorized or forbidden
-        assert response.status_code in [
-            status.HTTP_401_UNAUTHORIZED,
-            status.HTTP_403_FORBIDDEN
-        ]
-
-    def test_authenticated_read_access(self, authenticated_client):
-        """Test authenticated users can read CMS content."""
-        response = authenticated_client.get('/cms/navigation-menus/')
-
-        assert response.status_code == status.HTTP_200_OK
-
-    def test_admin_write_access(self, admin_client):
-        """Test admin users can create CMS content."""
-        response = admin_client.post('/cms/navigation-menus/', {
-            'title': 'Test Menu',
-            'slug': 'test-menu-admin',
-            'menu_type': 'page',
-            'display_order': 1
-        })
-
-        assert response.status_code == status.HTTP_201_CREATED
-
-    def test_staff_write_access(self, staff_client):
-        """Test staff users can create CMS content."""
-        response = staff_client.post('/cms/navigation-menus/', {
-            'title': 'Staff Test Menu',
-            'slug': 'staff-test-menu',
-            'menu_type': 'page',
-            'display_order': 2
-        })
-
-        assert response.status_code == status.HTTP_201_CREATED
-
-    def test_regular_user_cannot_write(self, authenticated_client):
-        """Test regular users cannot create CMS content."""
-        response = authenticated_client.post('/cms/navigation-menus/', {
-            'title': 'Regular User Menu',
-            'slug': 'regular-user-menu',
-            'menu_type': 'page',
-            'display_order': 3
-        })
-
-        # Should be forbidden for regular users
-        assert response.status_code == status.HTTP_403_FORBIDDEN

@@ -66,7 +66,7 @@ class TestUserProfile:
         profile = UserProfileFactory(school_admin=True)
 
         assert profile.role == 'school_admin'
-        assert profile.user.is_staff is True
+        assert profile.user.is_staff is False  # is_staff is not a role
 
     def test_teacher_trait(self):
         """Test teacher trait creates school_staff with employee_id."""

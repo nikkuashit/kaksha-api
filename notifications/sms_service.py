@@ -42,23 +42,26 @@ class SMSService:
         greeting = f"Dear {name}," if name else "Dear User,"
         message = (
             f"{greeting}\n"
-            f"Your SchoolSync account has been created.\n"
+            f"Your Kaksha account has been created.\n"
             f"Username: {username}\n"
             f"Password: {password}\n"
             f"Please change your password on first login.\n"
-            f"- SchoolSync Team"
+            f"- Kaksha Team"
         )
+
+        # Anything that is logged or printed must never contain the password.
+        safe_message = message.replace(password, '********') if password else message
 
         if not self.enabled:
             # Log to console in development
             logger.info(
-                f"[SMS PLACEHOLDER] Would send to {phone}:\n{message}"
+                f"[SMS PLACEHOLDER] Would send to {phone}:\n{safe_message}"
             )
             return {
                 'success': True,
                 'message': 'SMS sending disabled (development mode)',
                 'would_send_to': phone,
-                'content_preview': message[:100] + '...' if len(message) > 100 else message
+                'content_preview': safe_message[:100] + '...' if len(safe_message) > 100 else safe_message
             }
 
         # Actual SMS sending would go here
@@ -68,15 +71,16 @@ class SMSService:
         # Example for MSG91:
         # return self._send_msg91(phone, message)
 
-        return self._send_console(phone, message)
+        return self._send_console(phone, message, safe_message)
 
-    def _send_console(self, phone: str, message: str) -> dict:
-        """Console/log output for development"""
-        logger.info(f"[SMS] Sending to {phone}:\n{message}")
+    def _send_console(self, phone: str, message: str, safe_message: str = None) -> dict:
+        """Console/log output for development (password masked)"""
+        shown = safe_message if safe_message is not None else message
+        logger.info(f"[SMS] Sending to {phone}:\n{shown}")
         print(f"\n{'='*50}")
         print(f"SMS to: {phone}")
         print(f"{'='*50}")
-        print(message)
+        print(shown)
         print(f"{'='*50}\n")
         return {'success': True, 'message': 'Logged to console'}
 
@@ -105,7 +109,7 @@ class SMSService:
             raise NotImplementedError("Twilio integration not configured")
         except Exception as e:
             logger.error(f"Twilio SMS failed: {e}")
-            return {'success': False, 'error': str(e)}
+            return {'success': False, 'error': 'SMS provider error'}
 
     def _send_msg91(self, phone: str, message: str) -> dict:
         """
@@ -133,7 +137,7 @@ class SMSService:
             raise NotImplementedError("MSG91 integration not configured")
         except Exception as e:
             logger.error(f"MSG91 SMS failed: {e}")
-            return {'success': False, 'error': str(e)}
+            return {'success': False, 'error': 'SMS provider error'}
 
     def send_bulk_credentials(self, users: list) -> dict:
         """

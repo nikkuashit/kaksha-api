@@ -8,6 +8,8 @@ from django.contrib.auth.models import User
 from django.db import transaction, models as django_models
 from accounts.models import UserProfile
 from accounts.utils import generate_username, generate_password
+from tenants.branding import student_email_domain
+from tenants.mixins import ensure_same_organization, scope_by_organization
 from .models import (
     AcademicYear, Student, Parent, StudentParent, Subject, Course,
     AttendanceSession, Attendance, AttendanceSettings,
@@ -20,6 +22,12 @@ from .models import (
     ClassTeacher, SubjectTeacher,
     # Room Layout & Seating
     RoomLayout, Desk, SeatingAssignment,
+    # Subject Overrides
+    SectionSubjectOverride,
+    # Exam Results & Grading
+    GradingSystem, ExamResult,
+    # Student Dashboard models
+    Homework, HomeworkSubmission, ResultShare, LeaderboardParticipation,
 )
 
 
@@ -32,6 +40,25 @@ class AcademicYearSerializer(serializers.ModelSerializer):
             'is_current', 'is_active', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def validate(self, data):
+        start = data.get('start_date', getattr(self.instance, 'start_date', None))
+        end = data.get('end_date', getattr(self.instance, 'end_date', None))
+        if start and end and start >= end:
+            raise serializers.ValidationError({'end_date': 'End date must be after the start date.'})
+
+        # unique (school, name): the school isn't a serializer field, so check here
+        name = data.get('name')
+        request = self.context.get('request')
+        organization = getattr(request, 'organization', None)
+        if name and organization is not None:
+            duplicate = AcademicYear.all_objects.filter(organization=organization, name=name)
+            if self.instance:
+                duplicate = duplicate.exclude(pk=self.instance.pk)
+            if duplicate.exists():
+                raise serializers.ValidationError(
+                    {'name': 'An academic year with this name already exists.'})
+        return data
 
 
 class GradeTypeSerializer(serializers.ModelSerializer):
@@ -187,7 +214,50 @@ class StudentDetailSerializer(serializers.ModelSerializer):
         }
 
 
-def get_current_academic_year():
+def _request_org(serializer):
+    """The school of the request this serializer runs in (or None)."""
+    request = serializer.context.get('request') if hasattr(serializer, 'context') else None
+    return getattr(request, 'organization', None)
+
+
+def _check_section_year(serializer, *objs):
+    """Reject sections/academic years that belong to another school."""
+    request = serializer.context.get('request')
+    for obj in objs:
+        if obj is None:
+            continue
+        attr = 'academic_year.organization_id' if hasattr(obj, 'academic_year_id') else 'organization_id'
+        try:
+            ensure_same_organization(request, obj, attr=attr)
+        except serializers.ValidationError:
+            raise serializers.ValidationError('Referenced record belongs to a different school.')
+
+
+def _check_refs(serializer, **refs):
+    """
+    Validate client-supplied foreign keys belong to the request's school.
+    refs: field_name=(object_or_None, dotted_attr_holding_org_id)
+    """
+    request = serializer.context.get('request')
+    errors = {}
+    for field, (obj, attr) in refs.items():
+        try:
+            ensure_same_organization(request, obj, attr=attr)
+        except serializers.ValidationError:
+            errors[field] = 'Referenced record belongs to a different school.'
+    if errors:
+        raise serializers.ValidationError(errors)
+
+
+def _code_taken(serializer, model, code, instance=None):
+    """Is `code` already used in this school (codes are unique per school)?"""
+    qs = model.all_objects.filter(organization=_request_org(serializer), code=code)
+    if instance is not None:
+        qs = qs.exclude(pk=instance.pk)
+    return qs.exists()
+
+
+def get_current_academic_year(organization=None):
     """
     Get or create the current academic year based on current date.
     Format: YYYY-YYYY+1 (e.g., 2026-2027)
@@ -204,19 +274,24 @@ def get_current_academic_year():
     year_name = f"{start_year}-{end_year}"
 
     # Try to get existing academic year
-    academic_year = AcademicYear.objects.filter(name=year_name).first()
+    if organization is not None:
+        years = AcademicYear.all_objects.filter(organization=organization)
+    else:
+        years = AcademicYear.objects.all()
+    academic_year = years.filter(name=year_name).first()
 
     if not academic_year:
         # Create new academic year
-        academic_year = AcademicYear.objects.create(
+        academic_year = AcademicYear.all_objects.create(
+            organization=organization,
             name=year_name,
             start_date=datetime(start_year, 6, 1).date(),
             end_date=datetime(end_year, 5, 31).date(),
             is_current=True,
             is_active=True
         )
-        # Set other academic years as not current
-        AcademicYear.objects.exclude(id=academic_year.id).update(is_current=False)
+        # Set other academic years (of the same school) as not current
+        years.exclude(id=academic_year.id).update(is_current=False)
 
     return academic_year
 
@@ -263,14 +338,24 @@ class StudentCreateSerializer(serializers.Serializer):
     blood_group = serializers.CharField(max_length=10, required=False, allow_blank=True)
 
     def validate_admission_number(self, value):
-        """Check if admission number already exists"""
-        if Student.objects.filter(admission_number=value).exists():
+        """Check if admission number already exists (within the school)"""
+        org = _request_org(self)
+        if Student.all_objects.filter(admission_number=value, organization=org).exists():
             raise serializers.ValidationError("Admission number already exists")
+        return value
+
+    def validate_current_section(self, value):
+        _check_section_year(self, value)
+        return value
+
+    def validate_academic_year(self, value):
+        _check_section_year(self, value)
         return value
 
     @transaction.atomic
     def create(self, validated_data):
         """Create student with auto-generated user account"""
+        organization = validated_data.get('organization') or _request_org(self)
         first_name = validated_data['first_name']
         last_name = validated_data['last_name']
 
@@ -281,12 +366,12 @@ class StudentCreateSerializer(serializers.Serializer):
         # Get or use provided academic year
         academic_year = validated_data.get('academic_year')
         if not academic_year:
-            academic_year = get_current_academic_year()
+            academic_year = get_current_academic_year(organization)
 
         # Get email or generate placeholder
         email = validated_data.get('email', '')
         if not email:
-            email = f"{username}@student.svpschool.edu.in"
+            email = f"{username}@{student_email_domain()}"
 
         # Create Django User
         user = User.objects.create_user(
@@ -300,10 +385,12 @@ class StudentCreateSerializer(serializers.Serializer):
             is_superuser=False,
         )
 
-        # Create UserProfile
-        profile = UserProfile.objects.create(
+        # Create UserProfile (the post_save signal would create a second
+        # Student, so skip it: we create the Student ourselves below)
+        profile = UserProfile(
             user=user,
             role='student',
+            organization=organization,
             phone=validated_data.get('phone', ''),
             date_of_birth=validated_data['date_of_birth'],
             gender=validated_data['gender'],
@@ -315,9 +402,12 @@ class StudentCreateSerializer(serializers.Serializer):
             postal_code=validated_data['postal_code'],
             must_change_password=True,  # Force password change on first login
         )
+        profile._skip_student_signal = True
+        profile.save()
 
         # Create Student record
-        student = Student.objects.create(
+        student = Student.all_objects.create(
+            organization=organization,
             user_profile=profile,
             current_section=validated_data['current_section'],
             academic_year=academic_year,
@@ -361,6 +451,14 @@ class StudentUpdateSerializer(serializers.Serializer):
     academic_year = serializers.PrimaryKeyRelatedField(
         queryset=AcademicYear.objects.all(), required=False, allow_null=True
     )
+
+    def validate_current_section(self, value):
+        _check_section_year(self, value)
+        return value
+
+    def validate_academic_year(self, value):
+        _check_section_year(self, value)
+        return value
 
     roll_number = serializers.CharField(max_length=50, required=False, allow_blank=True)
     email = serializers.EmailField(required=False, allow_blank=True)
@@ -495,6 +593,11 @@ class SubjectSerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'code', 'description', 'is_active', 'created_at', 'updated_at']
         read_only_fields = ['id', 'created_at', 'updated_at']
 
+    def validate_code(self, value):
+        if _code_taken(self, Subject, value, self.instance):
+            raise serializers.ValidationError('A subject with this code already exists.')
+        return value
+
 
 class CourseSerializer(serializers.ModelSerializer):
     """Serializer for Course model"""
@@ -517,6 +620,16 @@ class CourseSerializer(serializers.ModelSerializer):
             return obj.teacher.full_name
         return None
 
+    def validate(self, attrs):
+        _check_refs(
+            self,
+            section=(attrs.get('section'), 'academic_year.organization_id'),
+            subject=(attrs.get('subject'), 'organization_id'),
+            teacher=(attrs.get('teacher'), 'organization_id'),
+            academic_year=(attrs.get('academic_year'), 'organization_id'),
+        )
+        return super().validate(attrs)
+
 
 # =============================================================================
 # ATTENDANCE SERIALIZERS
@@ -531,6 +644,11 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
             'display_order', 'is_active', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def validate_code(self, value):
+        if _code_taken(self, AttendanceSession, value, self.instance):
+            raise serializers.ValidationError('An attendance session with this code already exists.')
+        return value
 
 
 class AttendanceSerializer(serializers.ModelSerializer):
@@ -551,6 +669,16 @@ class AttendanceSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'marked_by', 'created_at', 'updated_at']
 
+    def validate(self, attrs):
+        _check_refs(
+            self,
+            student=(attrs.get('student'), 'organization_id'),
+            section=(attrs.get('section'), 'academic_year.organization_id'),
+            academic_year=(attrs.get('academic_year'), 'organization_id'),
+            session=(attrs.get('session'), 'organization_id'),
+        )
+        return super().validate(attrs)
+
     def get_student_name(self, obj):
         return f"{obj.student.first_name} {obj.student.last_name}"
 
@@ -568,6 +696,16 @@ class AttendanceCreateSerializer(serializers.ModelSerializer):
             'student', 'section', 'academic_year',
             'session', 'date', 'status', 'remarks'
         ]
+
+    def validate(self, attrs):
+        _check_refs(
+            self,
+            student=(attrs.get('student'), 'organization_id'),
+            section=(attrs.get('section'), 'academic_year.organization_id'),
+            academic_year=(attrs.get('academic_year'), 'organization_id'),
+            session=(attrs.get('session'), 'organization_id'),
+        )
+        return super().validate(attrs)
 
     def create(self, validated_data):
         # Set marked_by from request context
@@ -595,12 +733,20 @@ class BulkAttendanceSerializer(serializers.Serializer):
     attendance_records = BulkAttendanceRecordSerializer(many=True)
 
     def validate_section_id(self, value):
-        if not Section.objects.filter(id=value).exists():
+        request = self.context.get('request')
+        qs = Section.objects.all()
+        if request is not None:
+            qs = scope_by_organization(qs, request, 'academic_year__organization')
+        if not qs.filter(id=value).exists():
             raise serializers.ValidationError("Section not found")
         return value
 
     def validate_session_id(self, value):
-        if value and not AttendanceSession.objects.filter(id=value).exists():
+        request = self.context.get('request')
+        qs = AttendanceSession.objects.all()
+        if request is not None:
+            qs = scope_by_organization(qs, request)
+        if value and not qs.filter(id=value).exists():
             raise serializers.ValidationError("Session not found")
         return value
 
@@ -702,9 +848,11 @@ class GradingScaleSerializer(serializers.ModelSerializer):
 class ExamListSerializer(serializers.ModelSerializer):
     """Serializer for listing exams"""
     exam_type_name = serializers.CharField(source='exam_type.name', read_only=True)
-    section_name = serializers.CharField(source='section.full_name', read_only=True)
+    grade_name = serializers.CharField(source='grade.name', read_only=True)
+    section_name = serializers.SerializerMethodField()
     subject_name = serializers.CharField(source='subject.name', read_only=True)
     academic_year_name = serializers.CharField(source='academic_year.name', read_only=True)
+    scope = serializers.SerializerMethodField()
     marks_entered_count = serializers.SerializerMethodField()
     total_students = serializers.SerializerMethodField()
 
@@ -713,7 +861,8 @@ class ExamListSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'name', 'exam_type', 'exam_type_name',
             'academic_year', 'academic_year_name',
-            'section', 'section_name', 'subject', 'subject_name',
+            'grade', 'grade_name', 'section', 'section_name',
+            'scope', 'subject', 'subject_name',
             'max_marks', 'passing_marks', 'exam_date',
             'is_published', 'is_locked', 'is_active',
             'marks_entered_count', 'total_students',
@@ -721,11 +870,30 @@ class ExamListSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
+    def get_section_name(self, obj):
+        if obj.section:
+            return obj.section.full_name
+        return None
+
+    def get_scope(self, obj):
+        """Returns 'grade' if exam applies to all sections, 'section' if section-specific."""
+        return 'section' if obj.section else 'grade'
+
     def get_marks_entered_count(self, obj):
         return obj.marks.exclude(marks_obtained__isnull=True).count()
 
     def get_total_students(self, obj):
-        return obj.section.students.filter(status='active').count()
+        if obj.section:
+            return obj.section.students.filter(status='active').count()
+        # Grade-level exam: count students across all sections
+        if obj.grade:
+            from .models import StudentEnrollment
+            return StudentEnrollment.objects.filter(
+                grade=obj.grade,
+                is_current=True,
+                section__isnull=False,
+            ).count()
+        return 0
 
 
 class ExamDetailSerializer(ExamListSerializer):
@@ -741,25 +909,63 @@ class ExamDetailSerializer(ExamListSerializer):
 
 
 class ExamCreateSerializer(serializers.ModelSerializer):
-    """Serializer for creating exams"""
+    """Serializer for creating exams (grade-level or section-specific)"""
     class Meta:
         model = Exam
         fields = [
-            'exam_type', 'academic_year', 'section', 'subject',
+            'exam_type', 'academic_year', 'grade', 'section', 'subject',
             'name', 'max_marks', 'passing_marks', 'exam_date'
         ]
+        extra_kwargs = {
+            'section': {'required': False, 'allow_null': True},
+        }
 
     def validate(self, data):
-        # Check for existing exam with same type/year/section/subject
-        if Exam.objects.filter(
-            exam_type=data['exam_type'],
-            academic_year=data['academic_year'],
-            section=data['section'],
-            subject=data['subject']
-        ).exists():
+        grade = data.get('grade')
+        section = data.get('section')
+
+        request = self.context.get('request')
+        ensure_same_organization(request, data.get('exam_type'), data.get('subject'))
+        ensure_same_organization(request, data.get('academic_year'))
+        ensure_same_organization(request, grade, section, attr='academic_year.organization_id')
+        if grade and section and section.grade_id != grade.id:
+            raise serializers.ValidationError({'section': 'Section does not belong to the selected grade.'})
+        max_marks = data.get('max_marks')
+        passing = data.get('passing_marks')
+        if max_marks is not None and max_marks <= 0:
+            raise serializers.ValidationError({'max_marks': 'Maximum marks must be positive.'})
+        if passing is not None and (passing < 0 or (max_marks is not None and passing > max_marks)):
+            raise serializers.ValidationError({'passing_marks': 'Passing marks must be between 0 and maximum marks.'})
+
+        # Auto-fill grade from section if not provided
+        if not grade and section:
+            data['grade'] = section.grade
+        elif not grade and not section:
             raise serializers.ValidationError(
-                "An exam with this type, year, section, and subject already exists"
+                {"grade": "Either grade or section must be provided."}
             )
+
+        # Check for duplicate exam
+        filters = {
+            'exam_type': data['exam_type'],
+            'academic_year': data['academic_year'],
+            'grade': data.get('grade'),
+            'subject': data['subject'],
+        }
+        if section:
+            # Section-specific exam
+            filters['section'] = section
+            if Exam.objects.filter(**filters).exists():
+                raise serializers.ValidationError(
+                    "An exam with this type, year, grade, section, and subject already exists."
+                )
+        else:
+            # Grade-level exam (section is null)
+            filters['section__isnull'] = True
+            if Exam.objects.filter(**filters).exists():
+                raise serializers.ValidationError(
+                    "A grade-level exam with this type, year, grade, and subject already exists."
+                )
         return data
 
 
@@ -774,10 +980,13 @@ class StudentMarkSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'exam', 'student', 'student_name', 'roll_number',
             'marks_obtained', 'is_absent', 'percentage', 'grade',
-            'remarks', 'entered_by', 'entered_by_name',
-            'created_at', 'updated_at'
+            'status', 'remarks', 'entered_by', 'entered_by_name',
+            'submitted_at', 'created_at', 'updated_at'
         ]
-        read_only_fields = ['id', 'percentage', 'grade', 'entered_by', 'created_at', 'updated_at']
+        read_only_fields = [
+            'id', 'percentage', 'grade', 'entered_by',
+            'submitted_at', 'created_at', 'updated_at'
+        ]
 
     def get_student_name(self, obj):
         return f"{obj.student.first_name} {obj.student.last_name}"
@@ -792,12 +1001,22 @@ class StudentMarkCreateUpdateSerializer(serializers.ModelSerializer):
     """Serializer for creating/updating student marks"""
     class Meta:
         model = StudentMark
-        fields = ['exam', 'student', 'marks_obtained', 'is_absent', 'remarks']
+        fields = ['exam', 'student', 'marks_obtained', 'is_absent', 'status', 'remarks']
 
     def validate(self, data):
         exam = data.get('exam') or (self.instance.exam if self.instance else None)
         marks = data.get('marks_obtained')
         is_absent = data.get('is_absent', False)
+
+        request = self.context.get('request')
+        ensure_same_organization(request, data.get('student'))
+        ensure_same_organization(request, data.get('exam'), attr='academic_year.organization_id')
+        # A locked or published exam is final: no new marks, no edits
+        for checked in {e.pk: e for e in (exam, self.instance.exam if self.instance else None) if e}.values():
+            if checked.is_locked:
+                raise serializers.ValidationError({'exam': 'This exam is locked and marks cannot be edited.'})
+            if checked.is_published:
+                raise serializers.ValidationError({'exam': 'This exam is published and marks cannot be edited.'})
 
         if not is_absent and marks is not None:
             if marks < 0:
@@ -856,6 +1075,11 @@ class BulkMarkEntrySerializer(serializers.Serializer):
         required=False, allow_null=True
     )
     is_absent = serializers.BooleanField(default=False)
+    status = serializers.ChoiceField(
+        choices=['draft', 'submitted'],
+        default='draft',
+        required=False
+    )
     remarks = serializers.CharField(required=False, allow_blank=True, default='')
 
 
@@ -863,6 +1087,55 @@ class BulkMarksSerializer(serializers.Serializer):
     """Serializer for bulk marks entry"""
     exam_id = serializers.UUIDField()
     marks = BulkMarkEntrySerializer(many=True)
+
+
+# =============================================================================
+# EXAM RESULT SERIALIZERS (FR82, FR83)
+# =============================================================================
+
+class GradingSystemSerializer(serializers.ModelSerializer):
+    """Serializer for GradingSystem model (FR84)"""
+    class Meta:
+        model = GradingSystem
+        fields = [
+            'id', 'name', 'grade_name', 'min_percentage', 'max_percentage',
+            'grade_point', 'description', 'is_default', 'is_active',
+            'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+
+class ExamResultSerializer(serializers.ModelSerializer):
+    """Serializer for ExamResult model (FR82, FR83)"""
+    student_name = serializers.SerializerMethodField()
+    student_admission_number = serializers.CharField(
+        source='student.admission_number',
+        read_only=True
+    )
+    exam_type_name = serializers.CharField(
+        source='exam_type.name',
+        read_only=True
+    )
+    section_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ExamResult
+        fields = [
+            'id', 'student', 'student_name', 'student_admission_number',
+            'exam_type', 'exam_type_name', 'academic_year', 'section', 'section_name',
+            'total_marks_obtained', 'total_max_marks', 'percentage', 'grade', 'rank',
+            'is_published', 'published_at', 'created_at', 'updated_at'
+        ]
+        read_only_fields = [
+            'id', 'total_marks_obtained', 'total_max_marks', 'percentage',
+            'grade', 'rank', 'published_at', 'created_at', 'updated_at'
+        ]
+
+    def get_student_name(self, obj):
+        return f"{obj.student.first_name} {obj.student.last_name}"
+
+    def get_section_name(self, obj):
+        return obj.section.full_name if obj.section else None
 
     def validate_exam_id(self, value):
         try:
@@ -973,14 +1246,22 @@ class StudentAdmissionSerializer(serializers.Serializer):
     - StudentParent junction records for linking
 
     All operations are atomic - failure rolls back everything.
+
+    Accepts two parent formats:
+    - parents: [{first_name, last_name, relation, phone, ...}]  (array)
+    - parent_info: {first_name, last_name, relation, phone, ...} (single object, convenience)
+    If both provided, parents takes precedence.
+
+    admission_number and admission_date are auto-generated if not provided.
+    Address fields are optional — empty strings used as defaults.
     """
     # Student fields (required)
     first_name = serializers.CharField(max_length=100)
     last_name = serializers.CharField(max_length=100)
     date_of_birth = serializers.DateField()
-    gender = serializers.ChoiceField(choices=['male', 'female', 'other'])
-    admission_number = serializers.CharField(max_length=50)
-    admission_date = serializers.DateField()
+    gender = serializers.ChoiceField(choices=['male', 'female', 'other'], required=False, allow_blank=True)
+    admission_number = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    admission_date = serializers.DateField(required=False, allow_null=True)
 
     # Section and Session
     current_section = serializers.PrimaryKeyRelatedField(queryset=Section.objects.all())
@@ -995,39 +1276,124 @@ class StudentAdmissionSerializer(serializers.Serializer):
     email = serializers.EmailField(required=False, allow_blank=True)
     phone = serializers.CharField(max_length=20, required=False, allow_blank=True)
 
-    # Address
-    address_line1 = serializers.CharField(max_length=255)
+    # Address (all optional — auto-default to empty)
+    address_line1 = serializers.CharField(max_length=255, required=False, allow_blank=True, default='')
+    address = serializers.CharField(max_length=255, required=False, allow_blank=True)  # alias for address_line1
     address_line2 = serializers.CharField(max_length=255, required=False, allow_blank=True)
-    city = serializers.CharField(max_length=100)
-    state = serializers.CharField(max_length=100)
+    city = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
+    state = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
     country = serializers.CharField(max_length=100, default='India')
-    postal_code = serializers.CharField(max_length=20)
+    postal_code = serializers.CharField(max_length=20, required=False, allow_blank=True, default='')
+    pincode = serializers.CharField(max_length=20, required=False, allow_blank=True)  # alias for postal_code
 
     # Other
     blood_group = serializers.CharField(max_length=10, required=False, allow_blank=True)
 
-    # Parent information
-    parents = ParentInputSerializer(many=True, min_length=1)
+    # Parent information — accepts array or single object
+    parents = ParentInputSerializer(many=True, required=False)
+    parent_info = ParentInputSerializer(required=False)
+    create_parent_account = serializers.BooleanField(required=False, default=True)
     create_parent_accounts = serializers.BooleanField(default=True)
 
+    # Link existing parent (by ID)
+    link_existing_parent = serializers.UUIDField(required=False, allow_null=True)
+
+    def _generate_admission_number(self):
+        """Auto-generate admission number from SchoolSettings prefix + sequence."""
+        from .models import SchoolSettings
+        from datetime import datetime
+
+        year = datetime.now().year
+        org = _request_org(self)
+        settings = SchoolSettings.all_objects.filter(organization=org).first()
+        prefix = settings.admission_number_prefix if settings else 'SVP'
+        year_prefix = f"{prefix}{str(year)[-2:]}"
+
+        # Numeric (not lexical) maximum, so the sequence keeps counting past 999
+        last_sequence = 0
+        numbers = Student.all_objects.filter(
+            organization=org, admission_number__startswith=year_prefix
+        ).values_list('admission_number', flat=True)
+        for number in numbers:
+            try:
+                last_sequence = max(last_sequence, int(number[len(year_prefix):]))
+            except ValueError:
+                continue
+
+        return f"{year_prefix}{last_sequence + 1:03d}"
+
     def validate_admission_number(self, value):
-        """Check if admission number already exists"""
-        if Student.objects.filter(admission_number=value).exists():
+        """Check if admission number already exists in the school (only if provided)."""
+        if value and Student.all_objects.filter(
+            admission_number=value, organization=_request_org(self)
+        ).exists():
             raise serializers.ValidationError("Admission number already exists")
         return value
 
-    def validate_parents(self, value):
-        """Validate parent data"""
-        if not value:
-            raise serializers.ValidationError("At least one parent is required")
-
-        # Check for at least one primary contact
-        primary_contacts = [p for p in value if p.get('is_primary_contact')]
-        if not primary_contacts:
-            # If no primary set, make first parent primary
-            value[0]['is_primary_contact'] = True
-
+    def validate_current_section(self, value):
+        _check_section_year(self, value)
         return value
+
+    def validate_academic_year(self, value):
+        _check_section_year(self, value)
+        return value
+
+    def validate(self, data):
+        """Normalize parent data and address aliases."""
+        from datetime import date
+
+        # Auto-generate admission_number if not provided
+        if not data.get('admission_number'):
+            data['admission_number'] = self._generate_admission_number()
+
+        # Default admission_date to today
+        if not data.get('admission_date'):
+            data['admission_date'] = date.today()
+
+        # Normalize address aliases: address → address_line1, pincode → postal_code
+        if data.get('address') and not data.get('address_line1'):
+            data['address_line1'] = data['address']
+        if data.get('pincode') and not data.get('postal_code'):
+            data['postal_code'] = data['pincode']
+
+        # Ensure address_line1 has a default
+        if not data.get('address_line1'):
+            data['address_line1'] = ''
+
+        # Normalize parent data: parent_info (single) → parents (array)
+        parents = data.get('parents')
+        parent_info = data.get('parent_info')
+
+        if not parents and parent_info:
+            # Single parent_info → wrap in list
+            parents = [parent_info]
+            data['parents'] = parents
+
+        # Normalize create_parent_accounts from create_parent_account alias
+        if 'create_parent_account' in data:
+            data['create_parent_accounts'] = data['create_parent_account']
+
+        # The same phone twice in one payload would link one parent twice
+        phones = [p['phone'] for p in (data.get('parents') or [])]
+        if len(phones) != len(set(phones)):
+            raise serializers.ValidationError({'parents': 'Each parent must have a different phone number'})
+
+        # If linking existing parent, parents array is not required
+        if data.get('link_existing_parent'):
+            if not parents:
+                data['parents'] = []
+        elif not parents:
+            raise serializers.ValidationError({
+                'parents': 'At least one parent is required (via parents array or parent_info object)'
+            })
+
+        # Ensure primary contact is set
+        if data.get('parents'):
+            primary_contacts = [p for p in data['parents'] if p.get('is_primary_contact')]
+            if not primary_contacts:
+                data['parents'][0]['is_primary_contact'] = True
+
+        return data
 
     @transaction.atomic
     def create(self, validated_data):
@@ -1036,11 +1402,19 @@ class StudentAdmissionSerializer(serializers.Serializer):
 
         parents_data = validated_data.pop('parents', [])
         create_parent_accounts = validated_data.pop('create_parent_accounts', True)
+        link_existing_parent = validated_data.pop('link_existing_parent', None)
+        # Pop alias fields that are not on the model
+        validated_data.pop('parent_info', None)
+        validated_data.pop('create_parent_account', None)
+        validated_data.pop('address', None)
+        validated_data.pop('pincode', None)
+
+        organization = validated_data.get('organization') or _request_org(self)
 
         # Get or create academic year
         academic_year = validated_data.get('academic_year')
         if not academic_year:
-            academic_year = get_current_academic_year()
+            academic_year = get_current_academic_year(organization)
 
         first_name = validated_data['first_name']
         last_name = validated_data['last_name']
@@ -1052,7 +1426,7 @@ class StudentAdmissionSerializer(serializers.Serializer):
         # Get email or generate placeholder
         student_email = validated_data.get('email', '')
         if not student_email:
-            student_email = f"{student_username}@student.svpschool.edu.in"
+            student_email = f"{student_username}@{student_email_domain()}"
 
         # Create Django User for student
         student_user = User.objects.create_user(
@@ -1065,24 +1439,34 @@ class StudentAdmissionSerializer(serializers.Serializer):
             is_staff=False,
         )
 
+        # Build profile kwargs — only include fields that have values
+        profile_kwargs = {
+            'user': student_user,
+            'role': 'student',
+            'organization': organization,
+            'phone': validated_data.get('phone', ''),
+            'admission_no': validated_data['admission_number'],
+            'roll_no': validated_data.get('roll_number', ''),
+            'address': validated_data.get('address_line1', ''),
+            'city': validated_data.get('city', ''),
+            'state': validated_data.get('state', ''),
+            'postal_code': validated_data.get('postal_code', ''),
+            'must_change_password': True,
+        }
+        if validated_data.get('date_of_birth'):
+            profile_kwargs['date_of_birth'] = validated_data['date_of_birth']
+        if validated_data.get('gender'):
+            profile_kwargs['gender'] = validated_data['gender']
+
         # Create UserProfile for student
-        student_profile = UserProfile.objects.create(
-            user=student_user,
-            role='student',
-            phone=validated_data.get('phone', ''),
-            date_of_birth=validated_data['date_of_birth'],
-            gender=validated_data['gender'],
-            admission_no=validated_data['admission_number'],
-            roll_no=validated_data.get('roll_number', ''),
-            address=validated_data['address_line1'],
-            city=validated_data['city'],
-            state=validated_data['state'],
-            postal_code=validated_data['postal_code'],
-            must_change_password=True,
-        )
+        # Set flag to prevent post_save signal from auto-creating a duplicate Student
+        student_profile = UserProfile(**profile_kwargs)
+        student_profile._skip_student_signal = True
+        student_profile.save()
 
         # Create Student record
-        student = Student.objects.create(
+        student = Student.all_objects.create(
+            organization=organization,
             user_profile=student_profile,
             current_section=validated_data['current_section'],
             academic_year=academic_year,
@@ -1091,15 +1475,15 @@ class StudentAdmissionSerializer(serializers.Serializer):
             first_name=first_name,
             last_name=last_name,
             date_of_birth=validated_data['date_of_birth'],
-            gender=validated_data['gender'],
+            gender=validated_data.get('gender', ''),
             email=student_email,
             phone=validated_data.get('phone', ''),
-            address_line1=validated_data['address_line1'],
+            address_line1=validated_data.get('address_line1', ''),
             address_line2=validated_data.get('address_line2', ''),
-            city=validated_data['city'],
-            state=validated_data['state'],
+            city=validated_data.get('city', ''),
+            state=validated_data.get('state', ''),
             country=validated_data.get('country', 'India'),
-            postal_code=validated_data['postal_code'],
+            postal_code=validated_data.get('postal_code', ''),
             admission_date=validated_data['admission_date'],
             blood_group=validated_data.get('blood_group', ''),
             status='active',
@@ -1116,7 +1500,9 @@ class StudentAdmissionSerializer(serializers.Serializer):
             parent_email = parent_data.get('email', '')
 
             # Check if parent with same phone already exists
-            existing_parent = Parent.objects.filter(phone=parent_phone).first()
+            existing_parent = Parent.all_objects.filter(
+                phone=parent_phone, organization=organization
+            ).first()
 
             if existing_parent:
                 # Link existing parent to this student
@@ -1152,19 +1538,24 @@ class StudentAdmissionSerializer(serializers.Serializer):
                     )
 
                     # Create UserProfile for parent
-                    parent_profile = UserProfile.objects.create(
+                    # Set flag to prevent post_save signal from auto-creating a duplicate Parent
+                    parent_profile = UserProfile(
                         user=parent_user,
                         role='parent',
+                        organization=organization,
                         phone=parent_phone,
                         must_change_password=True,
                     )
+                    parent_profile._skip_parent_signal = True
+                    parent_profile.save()
                 else:
                     parent_profile = None
                     parent_username = None
                     parent_password = None
 
                 # Create Parent record
-                parent = Parent.objects.create(
+                parent = Parent.all_objects.create(
+                    organization=organization,
                     user_profile=parent_profile,
                     first_name=parent_data['first_name'],
                     last_name=parent_data['last_name'],
@@ -1175,12 +1566,12 @@ class StudentAdmissionSerializer(serializers.Serializer):
                     occupation=parent_data.get('occupation', ''),
                     organization_name=parent_data.get('organization_name', ''),
                     # Use student's address for parent
-                    address_line1=validated_data['address_line1'],
+                    address_line1=validated_data.get('address_line1', ''),
                     address_line2=validated_data.get('address_line2', ''),
-                    city=validated_data['city'],
-                    state=validated_data['state'],
+                    city=validated_data.get('city', ''),
+                    state=validated_data.get('state', ''),
                     country=validated_data.get('country', 'India'),
-                    postal_code=validated_data['postal_code'],
+                    postal_code=validated_data.get('postal_code', ''),
                     is_primary_contact=parent_data.get('is_primary_contact', False),
                     is_active=True,
                 )
@@ -1202,6 +1593,26 @@ class StudentAdmissionSerializer(serializers.Serializer):
                     'username': parent_username,
                     'password': parent_password,
                 })
+
+        # Handle link_existing_parent (by parent ID)
+        if link_existing_parent:
+            try:
+                existing = Parent.all_objects.get(pk=link_existing_parent, organization=organization)
+                StudentParent.objects.create(
+                    student=student,
+                    parent=existing,
+                    is_primary=True,
+                )
+                student._parent_credentials.append({
+                    'parent_id': str(existing.id),
+                    'name': f"{existing.first_name} {existing.last_name}",
+                    'relation': existing.relation,
+                    'phone': existing.phone,
+                    'existing_account': True,
+                    'username': existing.user_profile.user.username if existing.user_profile else None,
+                })
+            except Parent.DoesNotExist:
+                pass  # Silently skip if parent not found
 
         return student
 
@@ -1256,15 +1667,25 @@ class SchoolSettingsSerializer(serializers.ModelSerializer):
     )
 
     class Meta:
-        # model = SchoolSettings  # Uncomment when model is created
-        model = None  # Placeholder - replace with SchoolSettings model
+        model = SchoolSettings
         fields = [
-            'id', 'admission_number_prefix', 'current_academic_year',
-            'current_academic_year_name', 'default_section_capacity',
-            'roll_number_sort_by', 'normalize_special_characters',
-            'allow_mid_session_roll_change', 'created_at', 'updated_at'
+            'id', 'school_name', 'school_short_name', 'email', 'phone', 'address',
+            'admission_number_prefix', 'current_academic_year',
+            'current_academic_year_name', 'roll_number_sort_by',
+            'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def validate_admission_number_prefix(self, value):
+        if not value.isalpha():
+            raise serializers.ValidationError("Admission number prefix must contain only letters")
+        if len(value) > 10:
+            raise serializers.ValidationError("Admission number prefix must be 10 characters or less")
+        return value.upper()
+
+    def validate_current_academic_year(self, value):
+        ensure_same_organization(self.context.get('request'), value)
+        return value
 
 
 class SchoolSettingsUpdateSerializer(serializers.ModelSerializer):
@@ -1274,12 +1695,10 @@ class SchoolSettingsUpdateSerializer(serializers.ModelSerializer):
     """
 
     class Meta:
-        # model = SchoolSettings  # Uncomment when model is created
-        model = None  # Placeholder - replace with SchoolSettings model
+        model = SchoolSettings
         fields = [
             'admission_number_prefix', 'current_academic_year',
             'roll_number_sort_by',
-            'normalize_special_characters', 'allow_mid_session_roll_change'
         ]
 
     def validate_admission_number_prefix(self, value):
@@ -1419,12 +1838,16 @@ class GradeListSerializer(serializers.ModelSerializer):
     student_count = serializers.SerializerMethodField()
     academic_year_name = serializers.CharField(source='academic_year.name', read_only=True)
     subject_count = serializers.SerializerMethodField()
+    pool_count = serializers.SerializerMethodField()
+    is_section_less = serializers.SerializerMethodField()
 
     class Meta:
         model = Grade
         fields = [
             'id', 'number', 'name', 'description', 'academic_year', 'academic_year_name',
-            'section_count', 'student_count', 'subject_count', 'display_order', 'is_active',
+            'section_count', 'student_count', 'subject_count',
+            'pool_count', 'is_section_less',
+            'display_order', 'is_active',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -1439,11 +1862,18 @@ class GradeListSerializer(serializers.ModelSerializer):
 
     def get_student_count(self, obj):
         """Count active students across all sections of this grade"""
-        # Sum students from all sections
         total = 0
         for section in obj.sections.filter(is_active=True):
             total += section.students.filter(status='active').count()
         return total
+
+    def get_pool_count(self, obj):
+        """Count students enrolled in grade but not yet assigned to a section"""
+        return obj.pool_count
+
+    def get_is_section_less(self, obj):
+        """Whether this grade uses a single default section (section-less class)"""
+        return obj.is_section_less
 
 
 class GradeDetailSerializer(serializers.ModelSerializer):
@@ -1455,14 +1885,17 @@ class GradeDetailSerializer(serializers.ModelSerializer):
     total_students = serializers.SerializerMethodField()
     capacity_utilization = serializers.SerializerMethodField()
     academic_year_name = serializers.CharField(source='academic_year.name', read_only=True)
+    pool_count = serializers.SerializerMethodField()
+    is_section_less = serializers.SerializerMethodField()
 
     class Meta:
         model = Grade
         fields = [
             'id', 'number', 'name', 'description', 'academic_year', 'academic_year_name',
             'subjects', 'sections', 'section_count', 'total_capacity',
-            'total_students', 'capacity_utilization', 'display_order',
-            'is_active', 'created_at', 'updated_at'
+            'total_students', 'capacity_utilization',
+            'pool_count', 'is_section_less',
+            'display_order', 'is_active', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
@@ -1496,6 +1929,12 @@ class GradeDetailSerializer(serializers.ModelSerializer):
             return 0.0
 
         return round((total_students / total_capacity) * 100, 2)
+
+    def get_pool_count(self, obj):
+        return obj.pool_count
+
+    def get_is_section_less(self, obj):
+        return obj.is_section_less
 
 
 class GradeCreateUpdateSerializer(serializers.ModelSerializer):
@@ -1544,13 +1983,16 @@ class SectionListSerializer(serializers.ModelSerializer):
     student_count = serializers.SerializerMethodField()
     capacity = serializers.SerializerMethodField()
     capacity_utilization = serializers.SerializerMethodField()
+    is_default = serializers.BooleanField(read_only=True)
+    has_subject_overrides = serializers.SerializerMethodField()
 
     class Meta:
         model = Section
         fields = [
             'id', 'grade', 'grade_number', 'grade_name', 'name',
             'full_name', 'capacity', 'class_teacher', 'class_teacher_name',
-            'student_count', 'capacity_utilization', 'academic_year', 'is_active'
+            'student_count', 'capacity_utilization', 'academic_year',
+            'is_default', 'has_subject_overrides', 'is_active'
         ]
 
     def get_capacity(self, obj):
@@ -1558,8 +2000,8 @@ class SectionListSerializer(serializers.ModelSerializer):
         return obj.capacity
 
     def get_full_name(self, obj):
-        """Return full section name (e.g., '5A')"""
-        return f"{obj.grade.number}{obj.name}"
+        """Return full section name, using model property"""
+        return obj.full_name
 
     def get_class_teacher_name(self, obj):
         """Return class teacher full name"""
@@ -1575,9 +2017,11 @@ class SectionListSerializer(serializers.ModelSerializer):
         """Calculate capacity utilization percentage"""
         if not obj.capacity or obj.capacity == 0:
             return 0.0
-
         student_count = self.get_student_count(obj)
         return round((student_count / obj.capacity) * 100, 2)
+
+    def get_has_subject_overrides(self, obj):
+        return obj.has_subject_overrides
 
 
 class SectionDetailSerializer(serializers.ModelSerializer):
@@ -1594,6 +2038,8 @@ class SectionDetailSerializer(serializers.ModelSerializer):
     capacity = serializers.SerializerMethodField()
     capacity_utilization = serializers.SerializerMethodField()
     capacity_status = serializers.SerializerMethodField()
+    is_default = serializers.BooleanField(read_only=True)
+    has_subject_overrides = serializers.SerializerMethodField()
 
     class Meta:
         model = Section
@@ -1602,7 +2048,8 @@ class SectionDetailSerializer(serializers.ModelSerializer):
             'capacity', 'class_teacher', 'class_teacher_info',
             'room_number', 'academic_year', 'academic_year_name',
             'student_count', 'students', 'capacity_utilization',
-            'capacity_status', 'is_active', 'created_at', 'updated_at'
+            'capacity_status', 'is_default', 'has_subject_overrides',
+            'is_active', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
@@ -1611,7 +2058,10 @@ class SectionDetailSerializer(serializers.ModelSerializer):
         return obj.capacity
 
     def get_full_name(self, obj):
-        return f"{obj.grade.number}{obj.name}"
+        return obj.full_name
+
+    def get_has_subject_overrides(self, obj):
+        return obj.has_subject_overrides
 
     def get_grade_info(self, obj):
         """Return nested grade information"""
@@ -1729,13 +2179,27 @@ class SectionCreateUpdateSerializer(serializers.ModelSerializer):
 # GRADE AND SECTION UNIFIED SERIALIZERS (For ViewSets)
 # =============================================================================
 
+class _SchoolScopedPKField(serializers.PrimaryKeyRelatedField):
+    """
+    PrimaryKeyRelatedField that only accepts rows of the request's school.
+    (A class-level `Model.objects.all()` is filtered by whichever school was
+    active the moment the module was imported, so it must not be reused.)
+    """
+    def get_queryset(self):
+        from tenants.mixins import scope_by_organization
+        model = self.queryset.model
+        queryset = getattr(model, 'all_objects', model._default_manager).all()
+        request = self.context.get('request')
+        return scope_by_organization(queryset, request) if request is not None else queryset
+
+
 class GradeSerializer(serializers.ModelSerializer):
     """
     Unified Grade serializer for ViewSet operations.
     Handles both read (list/detail) and write (create/update) operations.
     """
     subjects = SubjectSerializer(many=True, read_only=True)
-    subject_ids = serializers.PrimaryKeyRelatedField(
+    subject_ids = _SchoolScopedPKField(
         queryset=Subject.objects.all(),
         many=True,
         required=False,
@@ -1749,6 +2213,8 @@ class GradeSerializer(serializers.ModelSerializer):
     total_capacity = serializers.SerializerMethodField()
     capacity_utilization = serializers.SerializerMethodField()
     academic_year_name = serializers.CharField(source='academic_year.name', read_only=True)
+    pool_count = serializers.SerializerMethodField()
+    is_section_less = serializers.SerializerMethodField()
 
     class Meta:
         model = Grade
@@ -1756,6 +2222,7 @@ class GradeSerializer(serializers.ModelSerializer):
             'id', 'number', 'name', 'description', 'academic_year', 'academic_year_name',
             'subjects', 'subject_ids', 'sections', 'section_count', 'student_count',
             'subject_count', 'total_capacity', 'capacity_utilization',
+            'pool_count', 'is_section_less',
             'display_order', 'is_active', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -1791,6 +2258,12 @@ class GradeSerializer(serializers.ModelSerializer):
             return 0.0
         return round((total_students / total_capacity) * 100, 2)
 
+    def get_pool_count(self, obj):
+        return obj.pool_count
+
+    def get_is_section_less(self, obj):
+        return obj.is_section_less
+
     def validate_number(self, value):
         """Validate grade number against existing GradeTypes"""
         from .models import GradeType
@@ -1805,6 +2278,10 @@ class GradeSerializer(serializers.ModelSerializer):
         """Check for duplicate grade numbers within same academic year"""
         number = data.get('number')
         academic_year = data.get('academic_year')
+        request = self.context.get('request')
+        ensure_same_organization(request, academic_year)
+        for subject in data.get('subjects') or []:
+            ensure_same_organization(request, subject)
         if number and academic_year:
             existing = Grade.objects.filter(number=number, academic_year=academic_year)
             if self.instance:
@@ -1833,6 +2310,8 @@ class SectionSerializer(serializers.ModelSerializer):
     capacity_utilization = serializers.SerializerMethodField()
     capacity_status = serializers.SerializerMethodField()
     room_layout_info = serializers.SerializerMethodField()
+    is_default = serializers.BooleanField(read_only=True)
+    has_subject_overrides = serializers.SerializerMethodField()
 
     class Meta:
         model = Section
@@ -1843,13 +2322,17 @@ class SectionSerializer(serializers.ModelSerializer):
             'class_teacher', 'class_teacher_info', 'class_teacher_name',
             'academic_year', 'academic_year_name',
             'student_count', 'capacity_utilization', 'capacity_status',
+            'is_default', 'has_subject_overrides',
             'is_active', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
     def get_full_name(self, obj):
-        """Return full section name (e.g., '5A')"""
-        return f"{obj.grade.number}{obj.name}"
+        """Return full section name, using model property"""
+        return obj.full_name
+
+    def get_has_subject_overrides(self, obj):
+        return obj.has_subject_overrides
 
     def get_capacity(self, obj):
         """Return capacity from room layout (None if no layout assigned)"""
@@ -1916,7 +2399,10 @@ class SectionSerializer(serializers.ModelSerializer):
         }
 
     def validate_name(self, value):
-        """Validate section name (A-Z)"""
+        """Validate section name (A-Z). Skip validation for default sections."""
+        # Default sections use special naming — don't validate
+        if self.instance and self.instance.is_default:
+            return value
         if not value.isalpha() or len(value) != 1:
             raise serializers.ValidationError(
                 "Section name must be a single letter (A-Z)"
@@ -1928,6 +2414,11 @@ class SectionSerializer(serializers.ModelSerializer):
         grade = data.get('grade')
         name = data.get('name')
         academic_year = data.get('academic_year')
+
+        request = self.context.get('request')
+        ensure_same_organization(request, academic_year, data.get('room_layout'),
+                                 data.get('class_teacher'))
+        ensure_same_organization(request, grade, attr='academic_year.organization_id')
 
         if grade and name and academic_year:
             existing = Section.objects.filter(
@@ -1962,6 +2453,41 @@ class SectionSerializer(serializers.ModelSerializer):
         return value
 
 
+class SectionSubjectOverrideSerializer(serializers.ModelSerializer):
+    """Serializer for SectionSubjectOverride model"""
+    subject_name = serializers.CharField(source='subject.name', read_only=True)
+    section_name = serializers.SerializerMethodField()
+    override_type_display = serializers.CharField(
+        source='get_override_type_display', read_only=True
+    )
+    created_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SectionSubjectOverride
+        fields = [
+            'id', 'section', 'section_name',
+            'subject', 'subject_name',
+            'override_type', 'override_type_display',
+            'reason', 'created_by', 'created_by_name',
+            'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'created_by', 'created_at', 'updated_at']
+
+    def get_section_name(self, obj):
+        return obj.section.full_name
+
+    def get_created_by_name(self, obj):
+        if obj.created_by:
+            return obj.created_by.full_name
+        return None
+
+    def create(self, validated_data):
+        request = self.context.get('request')
+        if request and hasattr(request.user, 'profile'):
+            validated_data['created_by'] = request.user.profile
+        return super().create(validated_data)
+
+
 # =============================================================================
 # PHASE B: STUDENT CORE SERIALIZERS (Enrollment & Photo Management)
 # =============================================================================
@@ -1969,15 +2495,19 @@ class SectionSerializer(serializers.ModelSerializer):
 class StudentEnrollmentSerializer(serializers.ModelSerializer):
     """Serializer for StudentEnrollment model"""
     student_name = serializers.SerializerMethodField()
+    grade_name = serializers.SerializerMethodField()
     section_name = serializers.SerializerMethodField()
     academic_year_name = serializers.CharField(source='academic_year.name', read_only=True)
     enrolled_by_name = serializers.SerializerMethodField()
+    allocation_status = serializers.SerializerMethodField()
 
     class Meta:
         from .models import StudentEnrollment
         model = StudentEnrollment
         fields = [
-            'id', 'student', 'student_name', 'section', 'section_name',
+            'id', 'student', 'student_name',
+            'grade', 'grade_name', 'section', 'section_name',
+            'allocation_status',
             'academic_year', 'academic_year_name', 'roll_number',
             'enrolled_date', 'exit_date', 'status', 'is_current',
             'enrolled_by', 'enrolled_by_name', 'notes',
@@ -1985,11 +2515,33 @@ class StudentEnrollmentSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
+    def validate(self, attrs):
+        _check_refs(
+            self,
+            student=(attrs.get('student'), 'organization_id'),
+            section=(attrs.get('section'), 'academic_year.organization_id'),
+            grade=(attrs.get('grade'), 'academic_year.organization_id'),
+            academic_year=(attrs.get('academic_year'), 'organization_id'),
+            enrolled_by=(attrs.get('enrolled_by'), 'organization_id'),
+        )
+        return super().validate(attrs)
+
     def get_student_name(self, obj):
         return f"{obj.student.first_name} {obj.student.last_name}"
 
+    def get_grade_name(self, obj):
+        if obj.grade:
+            return obj.grade.name
+        return None
+
     def get_section_name(self, obj):
-        return obj.section.full_name
+        if obj.section:
+            return obj.section.full_name
+        return None
+
+    def get_allocation_status(self, obj):
+        """Returns 'allocated' if section assigned, 'pool' if in class pool."""
+        return 'allocated' if obj.section else 'pool'
 
     def get_enrolled_by_name(self, obj):
         if obj.enrolled_by:
@@ -2003,9 +2555,40 @@ class StudentEnrollmentCreateSerializer(serializers.ModelSerializer):
         from .models import StudentEnrollment
         model = StudentEnrollment
         fields = [
-            'student', 'section', 'academic_year', 'roll_number',
+            'student', 'grade', 'section', 'academic_year', 'roll_number',
             'enrolled_date', 'status', 'notes'
         ]
+        extra_kwargs = {
+            'section': {'required': False, 'allow_null': True},
+        }
+
+    def validate(self, data):
+        grade = data.get('grade')
+        section = data.get('section')
+
+        _check_refs(
+            self,
+            student=(data.get('student'), 'organization_id'),
+            section=(section, 'academic_year.organization_id'),
+            grade=(grade, 'academic_year.organization_id'),
+            academic_year=(data.get('academic_year'), 'organization_id'),
+        )
+
+        # Auto-fill grade from section if not provided
+        if not grade and section:
+            data['grade'] = section.grade
+        elif not grade and not section:
+            raise serializers.ValidationError(
+                {"grade": "Either grade or section must be provided."}
+            )
+
+        # Validate section belongs to grade
+        if section and grade and section.grade_id != grade.id:
+            raise serializers.ValidationError(
+                {"section": "Section does not belong to the specified grade."}
+            )
+
+        return data
 
     def create(self, validated_data):
         from .models import StudentEnrollment
@@ -2019,9 +2602,9 @@ class StudentEnrollmentCreateSerializer(serializers.ModelSerializer):
 
         enrollment = StudentEnrollment.objects.create(**validated_data)
 
-        # Update student's current_section
+        # Update student's current_section only if section is assigned
         student = enrollment.student
-        if enrollment.is_current:
+        if enrollment.is_current and enrollment.section:
             student.current_section = enrollment.section
             student.save(update_fields=['current_section'])
 
@@ -2052,6 +2635,16 @@ class StudentPhotoSerializer(serializers.ModelSerializer):
             'approved_at', 'created_at', 'updated_at'
         ]
 
+    def validate(self, attrs):
+        _check_refs(
+            self,
+            student=(attrs.get('student'), 'organization_id'),
+            academic_year=(attrs.get('academic_year'), 'organization_id'),
+            uploaded_by=(attrs.get('uploaded_by'), 'organization_id'),
+            approved_by=(attrs.get('approved_by'), 'organization_id'),
+        )
+        return super().validate(attrs)
+
     def get_student_name(self, obj):
         return f"{obj.student.first_name} {obj.student.last_name}"
 
@@ -2072,6 +2665,14 @@ class StudentPhotoUploadSerializer(serializers.ModelSerializer):
         from .models import StudentPhoto
         model = StudentPhoto
         fields = ['student', 'academic_year', 'image']
+
+    def validate(self, attrs):
+        _check_refs(
+            self,
+            student=(attrs.get('student'), 'organization_id'),
+            academic_year=(attrs.get('academic_year'), 'organization_id'),
+        )
+        return super().validate(attrs)
 
     def create(self, validated_data):
         from .models import StudentPhoto
@@ -2237,17 +2838,36 @@ class StudentEnrollmentCreateSerializerEnhanced(serializers.ModelSerializer):
         from .models import StudentEnrollment
         model = StudentEnrollment
         fields = [
-            'student', 'section', 'academic_year',
+            'student', 'grade', 'section', 'academic_year',
             'roll_number', 'enrolled_date', 'notes'
         ]
+        extra_kwargs = {
+            'section': {'required': False, 'allow_null': True},
+        }
 
     def validate(self, data):
         """Validate student enrollment - check for duplicates and capacity"""
         from .models import StudentEnrollment
 
         student = data.get('student')
+        grade = data.get('grade')
         section = data.get('section')
         academic_year = data.get('academic_year')
+
+        # Auto-fill grade from section if not provided
+        if not grade and section:
+            data['grade'] = section.grade
+            grade = section.grade
+        elif not grade and not section:
+            raise serializers.ValidationError(
+                {"grade": "Either grade or section must be provided."}
+            )
+
+        # Validate section belongs to grade
+        if section and grade and section.grade_id != grade.id:
+            raise serializers.ValidationError(
+                {"section": "Section does not belong to the specified grade."}
+            )
 
         # Check if student is already enrolled in the same academic year
         existing_enrollment = StudentEnrollment.objects.filter(
@@ -2260,24 +2880,26 @@ class StudentEnrollmentCreateSerializerEnhanced(serializers.ModelSerializer):
 
         if existing_enrollment.exists():
             enrollment = existing_enrollment.first()
+            location = enrollment.section.full_name if enrollment.section else enrollment.grade.name
             raise serializers.ValidationError({
-                'student': f"Student is already enrolled in {enrollment.section.full_name} "
+                'student': f"Student is already enrolled in {location} "
                           f"for academic year {academic_year.name}"
             })
 
-        # Check if section has available capacity (only if room layout is assigned)
-        if section.capacity is not None and section.current_strength >= section.capacity:
-            raise serializers.ValidationError({
-                'section': f"Section {section.full_name} is at full capacity "
-                          f"({section.current_strength}/{section.capacity})"
-            })
+        # Check capacity only if section is provided
+        if section:
+            if section.capacity is not None and section.current_strength >= section.capacity:
+                raise serializers.ValidationError({
+                    'section': f"Section {section.full_name} is at full capacity "
+                              f"({section.current_strength}/{section.capacity})"
+                })
 
-        # Validate academic year matches section's academic year
-        if section.academic_year != academic_year:
-            raise serializers.ValidationError({
-                'academic_year': f"Academic year must match section's academic year "
-                                f"({section.academic_year.name})"
-            })
+            # Validate academic year matches section's academic year
+            if section.academic_year != academic_year:
+                raise serializers.ValidationError({
+                    'academic_year': f"Academic year must match section's academic year "
+                                    f"({section.academic_year.name})"
+                })
 
         return data
 
@@ -2298,9 +2920,10 @@ class StudentEnrollmentCreateSerializerEnhanced(serializers.ModelSerializer):
 
         enrollment = StudentEnrollment.objects.create(**validated_data)
 
-        # Update student's current section and academic year
+        # Update student's current section and academic year (only if section assigned)
         student = enrollment.student
-        student.current_section = enrollment.section
+        if enrollment.section:
+            student.current_section = enrollment.section
         student.academic_year = enrollment.academic_year
         if enrollment.roll_number:
             student.roll_number = enrollment.roll_number
@@ -2790,10 +3413,25 @@ class ClassTeacherCreateSerializer(serializers.ModelSerializer):
         - Check if primary class teacher already exists for section+year
         - Ensure teacher is not already assigned as primary to another section
         """
-        section = data.get('section')
-        teacher = data.get('teacher')
-        academic_year = data.get('academic_year')
-        is_primary = data.get('is_primary', False)
+        # PATCH sends only the changed fields: fall back to the stored values
+        current = self.instance
+        section = data.get('section', getattr(current, 'section', None))
+        teacher = data.get('teacher', getattr(current, 'teacher', None))
+        academic_year = data.get('academic_year', getattr(current, 'academic_year', None))
+        is_primary = data.get('is_primary', current.is_primary if current else True)
+
+        _check_refs(
+            self,
+            section=(section, 'academic_year.organization_id'),
+            teacher=(teacher, 'organization_id'),
+            academic_year=(academic_year, 'organization_id'),
+        )
+
+        # The same teacher can't be assigned to one section twice
+        if teacher is not None and ClassTeacher.objects.filter(
+            section=section, academic_year=academic_year, teacher=teacher
+        ).exclude(pk=current.pk if current else None).exists():
+            raise serializers.ValidationError({'teacher': 'This teacher is already assigned to this section.'})
 
         # Check if primary class teacher already exists for this section+year
         if is_primary:
@@ -2982,10 +3620,19 @@ class SubjectTeacherCreateSerializer(serializers.ModelSerializer):
         - Ensure academic year matches section's academic year
         - Validate periods_per_week is reasonable
         """
-        section = data.get('section')
-        subject = data.get('subject')
-        academic_year = data.get('academic_year')
+        current = self.instance
+        section = data.get('section', getattr(current, 'section', None))
+        subject = data.get('subject', getattr(current, 'subject', None))
+        academic_year = data.get('academic_year', getattr(current, 'academic_year', None))
         periods_per_week = data.get('periods_per_week')
+
+        _check_refs(
+            self,
+            section=(section, 'academic_year.organization_id'),
+            subject=(subject, 'organization_id'),
+            teacher=(data.get('teacher'), 'organization_id'),
+            academic_year=(academic_year, 'organization_id'),
+        )
 
         # Check unique constraint
         existing_assignment = SubjectTeacher.objects.filter(
@@ -3200,6 +3847,29 @@ class RoomLayoutDetailSerializer(serializers.ModelSerializer):
     def get_sections_count(self, obj):
         return obj.sections.count()
 
+    def validate(self, data):
+        desks_data = data.get('desks_data')
+        if desks_data is not None:
+            rows = data.get('rows', getattr(self.instance, 'rows', None))
+            columns = data.get('columns', getattr(self.instance, 'columns', None))
+            seen = set()
+            for desk in desks_data:
+                try:
+                    row, column = int(desk['row']), int(desk['column'])
+                    capacity = int(desk.get('capacity', 2))
+                except (KeyError, TypeError, ValueError):
+                    raise serializers.ValidationError(
+                        {'desks_data': 'Each desk needs integer row and column (and capacity 1-3).'})
+                if not 1 <= capacity <= 3:
+                    raise serializers.ValidationError({'desks_data': 'Desk capacity must be between 1 and 3.'})
+                if row < 0 or column < 0 or (rows is not None and row >= rows) or (
+                        columns is not None and column >= columns):
+                    raise serializers.ValidationError({'desks_data': 'Desk position is outside the room grid.'})
+                if (row, column) in seen:
+                    raise serializers.ValidationError({'desks_data': 'Duplicate desk position.'})
+                seen.add((row, column))
+        return data
+
     def _create_desks(self, room_layout, desks_data):
         """Create desks from data array."""
         desks = []
@@ -3303,3 +3973,159 @@ class SectionSeatingSerializer(serializers.Serializer):
     room_layout = RoomLayoutDetailSerializer()
     seating_assignments = SeatingAssignmentSerializer(many=True)
     unassigned_students = serializers.ListField(child=serializers.DictField())
+
+
+# =============================================================================
+# STUDENT DASHBOARD SERIALIZERS (BMAD UX Spec - Student Self-Service)
+# =============================================================================
+
+class HomeworkSerializer(serializers.ModelSerializer):
+    """Serializer for homework assignments."""
+    subject_name = serializers.CharField(source='subject.name', read_only=True)
+    subject_code = serializers.CharField(source='subject.code', read_only=True)
+    teacher_name = serializers.SerializerMethodField()
+    section_name = serializers.SerializerMethodField()
+    days_until_due = serializers.ReadOnlyField()
+    is_overdue = serializers.ReadOnlyField()
+    submission_status = serializers.SerializerMethodField()
+
+    class Meta:
+        from .models import Homework
+        model = Homework
+        fields = [
+            'id', 'title', 'description', 'subject', 'subject_name', 'subject_code',
+            'teacher', 'teacher_name', 'section', 'section_name',
+            'assigned_date', 'due_date', 'days_until_due', 'is_overdue',
+            'priority', 'attachment', 'submission_status',
+            'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def get_teacher_name(self, obj):
+        if obj.teacher:
+            return f"{obj.teacher.user.first_name} {obj.teacher.user.last_name}".strip()
+        return None
+
+    def get_section_name(self, obj):
+        return obj.section.full_name if obj.section else None
+
+    def get_submission_status(self, obj):
+        """Get submission status for the current student."""
+        request = self.context.get('request')
+        if request and hasattr(request.user, 'profile') and hasattr(request.user.profile, 'student_record'):
+            student = request.user.profile.student_record
+            from .models import HomeworkSubmission
+            submission = HomeworkSubmission.objects.filter(homework=obj, student=student).first()
+            if submission:
+                return {
+                    'status': submission.status,
+                    'submitted_at': submission.submitted_at,
+                    'is_late': submission.is_late
+                }
+        return None
+
+
+class HomeworkSubmissionSerializer(serializers.ModelSerializer):
+    """Serializer for homework submissions."""
+    homework_title = serializers.CharField(source='homework.title', read_only=True)
+    homework_subject = serializers.CharField(source='homework.subject.name', read_only=True)
+    homework_due_date = serializers.DateField(source='homework.due_date', read_only=True)
+    student_name = serializers.SerializerMethodField()
+    is_late = serializers.ReadOnlyField()
+    graded_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        from .models import HomeworkSubmission
+        model = HomeworkSubmission
+        fields = [
+            'id', 'homework', 'homework_title', 'homework_subject', 'homework_due_date',
+            'student', 'student_name', 'status', 'submitted_at', 'is_late',
+            'submission_file', 'submission_text',
+            'marks_obtained', 'max_marks', 'teacher_feedback',
+            'graded_at', 'graded_by', 'graded_by_name',
+            'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at', 'is_late', 'graded_at', 'graded_by']
+
+    def get_student_name(self, obj):
+        return obj.student.full_name
+
+    def get_graded_by_name(self, obj):
+        if obj.graded_by:
+            return f"{obj.graded_by.user.first_name} {obj.graded_by.user.last_name}".strip()
+        return None
+
+
+class ResultShareSerializer(serializers.ModelSerializer):
+    """Serializer for result sharing (privacy-first results)."""
+    exam_type_name = serializers.CharField(source='exam_result.exam_type.name', read_only=True)
+    student_name = serializers.CharField(source='student.full_name', read_only=True)
+    percentage = serializers.DecimalField(source='exam_result.percentage', max_digits=5, decimal_places=2, read_only=True)
+    grade = serializers.CharField(source='exam_result.grade', read_only=True)
+    rank = serializers.IntegerField(source='exam_result.rank', read_only=True)
+    can_auto_share = serializers.ReadOnlyField()
+
+    class Meta:
+        from .models import ResultShare
+        model = ResultShare
+        fields = [
+            'id', 'exam_result', 'exam_type_name', 'student', 'student_name',
+            'percentage', 'grade', 'rank',
+            'shared_with_parents', 'student_viewed_at', 'shared_at',
+            'auto_shared', 'can_auto_share', 'parent_viewed_at',
+            'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at', 'can_auto_share', 'auto_shared']
+
+
+class LeaderboardParticipationSerializer(serializers.ModelSerializer):
+    """Serializer for leaderboard opt-in/opt-out."""
+    student_name = serializers.CharField(source='student.full_name', read_only=True)
+    academic_year_name = serializers.CharField(source='academic_year.name', read_only=True)
+
+    class Meta:
+        from .models import LeaderboardParticipation
+        model = LeaderboardParticipation
+        fields = [
+            'id', 'student', 'student_name', 'academic_year', 'academic_year_name',
+            'is_opted_in', 'opted_in_at', 'opted_out_at',
+            'display_full_name', 'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at', 'opted_in_at', 'opted_out_at']
+
+
+class LeaderboardEntrySerializer(serializers.Serializer):
+    """Serializer for individual leaderboard entry."""
+    rank = serializers.IntegerField()
+    student_name = serializers.CharField()
+    display_name = serializers.CharField()
+    total_marks = serializers.DecimalField(max_digits=7, decimal_places=2)
+    percentage = serializers.DecimalField(max_digits=5, decimal_places=2)
+    grade = serializers.CharField()
+    is_current_student = serializers.BooleanField(default=False)
+
+
+class StudentDashboardSerializer(serializers.Serializer):
+    """Comprehensive serializer for student dashboard data."""
+    # Student basic info
+    student_info = serializers.DictField()
+
+    # Today's schedule
+    today_schedule = serializers.ListField(child=serializers.DictField())
+
+    # Homework pending
+    pending_homework = HomeworkSerializer(many=True)
+    homework_due_soon = HomeworkSerializer(many=True)
+
+    # Recent results (private by default)
+    recent_results = ResultShareSerializer(many=True)
+
+    # Attendance summary
+    attendance_summary = serializers.DictField()
+
+    # Grade summary
+    grade_summary = serializers.DictField()
+
+    # Leaderboard (if opted in)
+    leaderboard_enabled = serializers.BooleanField()
+    leaderboard_data = serializers.ListField(child=LeaderboardEntrySerializer(), required=False)

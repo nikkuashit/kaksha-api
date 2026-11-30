@@ -12,6 +12,8 @@ import uuid
 from django.db import models
 from django.contrib.auth.models import User
 
+from tenants.models import TenantScopedModel
+
 
 # ==============================================================================
 # REQUEST TYPE CONFIGURATION
@@ -253,7 +255,7 @@ class ClearanceType(models.Model):
 # REQUESTS
 # ==============================================================================
 
-class Request(models.Model):
+class Request(TenantScopedModel):
     """
     Main request model for all types of requests
     """

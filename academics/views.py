@@ -15,6 +15,18 @@ from rest_framework.permissions import IsAuthenticated, BasePermission
 from django.db.models import Q, Count, Avg, Max, Min
 from django.db import transaction
 from django.http import HttpResponse
+from django.core.exceptions import ValidationError
+
+from tenants.mixins import (
+    TenantScopedViewSetMixin, scope_by_organization, require_organization,
+    ensure_same_organization,
+)
+from tenants.permissions import IsSameTenant
+
+
+def _org_sections(request):
+    """Sections of the request's school (Section reaches its school via academic_year)."""
+    return scope_by_organization(Section.objects.all(), request, 'academic_year__organization')
 
 from .models import (
     AcademicYear, Student, Parent, Subject, Course,
@@ -28,6 +40,10 @@ from .models import (
     ClassTeacher, SubjectTeacher,
     # Room Layout & Seating
     RoomLayout, Desk, SeatingAssignment,
+    # Subject Overrides
+    SectionSubjectOverride,
+    # Parent-Student relationship
+    StudentParent,
 )
 from .serializers import (
     AcademicYearSerializer,
@@ -80,17 +96,37 @@ from .serializers import (
 )
 
 
-class IsAdminOrStaff(BasePermission):
-    """Permission class to check if user is admin or staff"""
-    def has_permission(self, request, view):
-        return (
-            request.user and
-            request.user.is_authenticated and
-            (request.user.is_staff or request.user.is_superuser)
-        )
+# Role-based (UserProfile.role), never Django is_staff
+from accounts.permissions import (  # noqa: E402
+    IsParent, IsStaffOrAdmin as IsAdminOrStaff, IsSchoolAdmin, IsStaffOrAdminOrReadOnly, IsSchoolAdminOrReadOnly,
+    get_role,
+)
 
 
-class GradeTypeViewSet(viewsets.ModelViewSet):
+def _scoped_section(request, section_id):
+    """A Section of the request's school, or None."""
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    try:
+        return scope_by_organization(
+            Section.objects.select_related('grade', 'academic_year'), request, 'academic_year__organization'
+        ).filter(id=section_id).first()
+    except (DjangoValidationError, ValueError):
+        return None
+
+
+def _scoped_exam(request, exam_id):
+    """An Exam of the request's school, or None."""
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    try:
+        return scope_by_organization(
+            Exam.objects.select_related('academic_year', 'section', 'grade', 'subject'),
+            request, 'academic_year__organization'
+        ).filter(id=exam_id).first()
+    except (DjangoValidationError, ValueError):
+        return None
+
+
+class GradeTypeViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for GradeType management - admin configurable grade types.
 
@@ -116,8 +152,13 @@ class GradeTypeViewSet(viewsets.ModelViewSet):
             return GradeTypeListSerializer
         return GradeTypeSerializer
 
+    def get_permissions(self):
+        admin_actions = ('create', 'update', 'partial_update', 'destroy', 'initialize_defaults')
+        self.permission_classes = [IsSchoolAdmin] if self.action in admin_actions else [IsAdminOrStaff]
+        return super().get_permissions()
+
     def get_queryset(self):
-        queryset = GradeType.objects.all()
+        queryset = scope_by_organization(GradeType.objects.all(), self.request)
 
         # Filter by active status
         active_only = self.request.query_params.get('active_only', None)
@@ -137,14 +178,15 @@ class GradeTypeViewSet(viewsets.ModelViewSet):
         Initialize the database with default grade types.
         Only creates grade types that don't already exist (by number).
         """
+        organization = require_organization(request)
         created_count = 0
         skipped_count = 0
         default_grade_types = GradeType.get_default_grade_types()
 
         for grade_type_data in default_grade_types:
             number = grade_type_data['number']
-            if not GradeType.objects.filter(number=number).exists():
-                GradeType.objects.create(**grade_type_data)
+            if not GradeType.all_objects.filter(organization=organization, number=number).exists():
+                GradeType.all_objects.create(organization=organization, **grade_type_data)
                 created_count += 1
             else:
                 skipped_count += 1
@@ -167,7 +209,7 @@ class GradeTypeViewSet(viewsets.ModelViewSet):
         })
 
 
-class StudentViewSet(viewsets.ModelViewSet):
+class StudentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for Student management"""
     permission_classes = [IsAdminOrStaff]
 
@@ -215,7 +257,7 @@ class StudentViewSet(viewsets.ModelViewSet):
         """Create a new student with auto-generated credentials"""
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        student = serializer.save()
+        student = serializer.save(organization=request.organization)
 
         # Return response with generated credentials
         response_serializer = StudentCreateResponseSerializer(student)
@@ -331,15 +373,115 @@ class StudentViewSet(viewsets.ModelViewSet):
             'photos': serializer.data
         })
 
+    @action(detail=True, methods=['get'], url_path='certificate-eligibility')
+    def certificate_eligibility(self, request, pk=None):
+        """
+        Check if student is eligible for certificate generation.
 
-class ParentViewSet(viewsets.ModelViewSet):
+        Verifies:
+        - Fee clearance status
+        - Active enrollment
+        - Any pending dues
+
+        Returns:
+        {
+            "eligible": true/false,
+            "reasons": ["Fee dues pending: Rs. 5000"],
+            "fee_status": {
+                "total_fees": 50000,
+                "total_paid": 45000,
+                "total_due": 5000,
+                "is_cleared": false
+            }
+        }
+        """
+        from fees.models import StudentFee
+        from django.db.models import Sum
+
+        student = self.get_object()
+        reasons = []
+
+        # Check active enrollment
+        if student.status != 'active':
+            reasons.append(f"Student status is {student.get_status_display()}, must be active")
+
+        # Check fee clearance
+        fee_summary = StudentFee.objects.filter(
+            student=student,
+            academic_year=student.academic_year
+        ).aggregate(
+            total_fees=Sum('total_amount'),
+            total_paid=Sum('amount_paid'),
+            total_due=Sum('amount_due')
+        )
+
+        total_fees = fee_summary['total_fees'] or Decimal('0.00')
+        total_paid = fee_summary['total_paid'] or Decimal('0.00')
+        total_due = fee_summary['total_due'] or Decimal('0.00')
+
+        is_cleared = total_due == Decimal('0.00')
+
+        if not is_cleared:
+            reasons.append(f"Fee dues pending: Rs. {total_due}")
+
+        # Overall eligibility
+        eligible = len(reasons) == 0
+
+        return Response({
+            'eligible': eligible,
+            'reasons': reasons,
+            'fee_status': {
+                'total_fees': float(total_fees),
+                'total_paid': float(total_paid),
+                'total_due': float(total_due),
+                'is_cleared': is_cleared
+            },
+            'student': {
+                'id': str(student.id),
+                'admission_number': student.admission_number,
+                'name': f"{student.first_name} {student.last_name}",
+                'status': student.status
+            }
+        })
+
+
+class ParentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for Parent management"""
     queryset = Parent.objects.all()
     serializer_class = ParentSerializer
-    permission_classes = [IsAdminOrStaff]
+    # Note: permission_classes removed from class level to enable action-specific permissions
+    # All CRUD operations will require explicit permission_classes in get_permissions()
+
+    def get_permissions(self):
+        """
+        Override to allow parent users to access their own data.
+        - my_children and link_student: Any authenticated user (parent role checked in action)
+        - All other actions: Admin/Staff only
+        """
+        if self.action in ['my_children', 'link_student']:
+            self.permission_classes = [IsAuthenticated]
+        else:
+            self.permission_classes = [IsAdminOrStaff]
+        return super().get_permissions()
+
+    def _own_parent_record(self, request, link_profile=False):
+        """The Parent row of the logged-in parent (same school only), or None."""
+        profile = request.user.profile
+        organization = getattr(request, 'organization', None)
+        parent = Parent.all_objects.filter(user_profile=profile).first()
+        if parent is None and request.user.email:
+            # Fallback by e-mail: only a record of the same school, not yet linked to a login
+            parent = Parent.all_objects.filter(
+                email__iexact=request.user.email, is_active=True,
+                organization=organization, user_profile__isnull=True,
+            ).first()
+            if parent is not None and link_profile:
+                parent.user_profile = profile
+                parent.save()
+        return parent
 
     def get_queryset(self):
-        queryset = Parent.objects.prefetch_related('students').all()
+        queryset = scope_by_organization(Parent.objects.prefetch_related('students').all(), self.request)
 
         is_active = self.request.query_params.get('is_active', None)
         search = self.request.query_params.get('search', None)
@@ -382,17 +524,12 @@ class ParentViewSet(viewsets.ModelViewSet):
             )
 
         # Find the Parent record associated with this user profile
-        try:
-            parent = Parent.objects.get(user_profile=profile)
-        except Parent.DoesNotExist:
-            # Try to find by email match as fallback
-            try:
-                parent = Parent.objects.get(email=user.email, is_active=True)
-            except Parent.DoesNotExist:
-                return Response(
-                    {'children': [], 'message': 'No children found for this parent'},
-                    status=status.HTTP_200_OK
-                )
+        parent = self._own_parent_record(request)
+        if parent is None:
+            return Response(
+                {'children': [], 'message': 'No children found for this parent'},
+                status=status.HTTP_200_OK
+            )
 
         # Get all active students linked to this parent
         students = parent.students.filter(status='active').select_related('current_section', 'current_section__grade')
@@ -404,15 +541,123 @@ class ParentViewSet(viewsets.ModelViewSet):
             'count': students.count()
         })
 
+    @action(detail=False, methods=['post'], permission_classes=[IsAuthenticated], url_path='link-student')
+    def link_student(self, request):
+        """
+        Link an existing student to the logged-in parent's account.
 
-class SubjectViewSet(viewsets.ModelViewSet):
+        Request body:
+        - admission_number: Student's admission number (required)
+        - date_of_birth: Student's date of birth for verification (required, format: YYYY-MM-DD)
+        - relation: Parent's relation to student (optional, defaults to parent record's relation)
+
+        Returns the linked student's information on success.
+        """
+        user = request.user
+
+        # Check if user has a profile with parent role
+        if not hasattr(user, 'profile'):
+            return Response(
+                {'error': 'User profile not found'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        profile = user.profile
+        if profile.role != 'parent':
+            return Response(
+                {'error': 'This endpoint is only for parent users'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # Get request data
+        admission_number = request.data.get('admission_number', '').strip()
+        date_of_birth = request.data.get('date_of_birth', '').strip()
+
+        if not admission_number:
+            return Response(
+                {'error': 'Admission number is required'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not date_of_birth:
+            return Response(
+                {'error': 'Date of birth is required for verification'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Find the Parent record associated with this user profile
+        parent = self._own_parent_record(request, link_profile=True)
+        if parent is None:
+            return Response(
+                {'error': 'Parent record not found. Please contact school administration.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # Find the student by admission number (only in the parent's own school)
+        student = scope_by_organization(
+            Student.all_objects.all(), request
+        ).filter(admission_number__iexact=admission_number).first()
+        if student is None:
+            return Response(
+                {'error': 'No student found with this admission number'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # Verify date of birth matches
+        from datetime import datetime
+        try:
+            dob = datetime.strptime(date_of_birth, '%Y-%m-%d').date()
+        except ValueError:
+            return Response(
+                {'error': 'Invalid date format. Please use YYYY-MM-DD'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if student.date_of_birth != dob:
+            return Response(
+                {'error': 'Date of birth does not match student records'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Check if student is already linked to this parent
+        if StudentParent.objects.filter(student=student, parent=parent).exists():
+            return Response(
+                {'error': 'This student is already linked to your account'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Check if student is active
+        if student.status != 'active':
+            return Response(
+                {'error': 'This student is not currently active'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # Create the link
+        is_primary = not parent.students.exists()  # First child becomes primary
+        StudentParent.objects.create(
+            student=student,
+            parent=parent,
+            is_primary=is_primary
+        )
+
+        # Return success with student details
+        serializer = StudentListSerializer(student)
+        return Response({
+            'message': f'Successfully linked {student.first_name} {student.last_name} to your account',
+            'student': serializer.data,
+            'is_primary': is_primary
+        }, status=status.HTTP_201_CREATED)
+
+
+class SubjectViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for Subject management"""
     queryset = Subject.objects.all()
     serializer_class = SubjectSerializer
     permission_classes = [IsAdminOrStaff]
 
     def get_queryset(self):
-        queryset = Subject.objects.all()
+        queryset = scope_by_organization(Subject.objects.all(), self.request)
         is_active = self.request.query_params.get('is_active', None)
         search = self.request.query_params.get('search', None)
 
@@ -427,16 +672,17 @@ class SubjectViewSet(viewsets.ModelViewSet):
         return queryset.order_by('name')
 
 
-class CourseViewSet(viewsets.ModelViewSet):
+class CourseViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for Course management"""
     queryset = Course.objects.all()
     serializer_class = CourseSerializer
     permission_classes = [IsAdminOrStaff]
+    tenant_lookup = 'academic_year__organization'
 
     def get_queryset(self):
-        queryset = Course.objects.select_related(
+        queryset = scope_by_organization(Course.objects.select_related(
             'section', 'section__grade', 'subject', 'teacher', 'academic_year'
-        ).all()
+        ).all(), self.request, self.tenant_lookup)
 
         section_id = self.request.query_params.get('section', None)
         subject_id = self.request.query_params.get('subject', None)
@@ -462,14 +708,20 @@ class CourseViewSet(viewsets.ModelViewSet):
 # ATTENDANCE VIEWSETS
 # =============================================================================
 
-class AttendanceSessionViewSet(viewsets.ModelViewSet):
+class AttendanceSessionViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for AttendanceSession management"""
     queryset = AttendanceSession.objects.all()
     serializer_class = AttendanceSessionSerializer
     permission_classes = [IsAdminOrStaff]
 
+    def get_permissions(self):
+        # Configuration: staff may read, only school admins may change it
+        write = self.action in ('create', 'update', 'partial_update', 'destroy')
+        self.permission_classes = [IsSchoolAdmin] if write else [IsAdminOrStaff]
+        return super().get_permissions()
+
     def get_queryset(self):
-        queryset = AttendanceSession.objects.all()
+        queryset = scope_by_organization(AttendanceSession.objects.all(), self.request)
         is_active = self.request.query_params.get('is_active', None)
 
         if is_active is not None:
@@ -478,23 +730,53 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         return queryset.order_by('display_order', 'name')
 
 
-class AttendanceSettingsViewSet(viewsets.ModelViewSet):
-    """ViewSet for AttendanceSettings management"""
+def _attendance_settings(request, create=False):
+    """The request school's attendance settings row (one per school)."""
+    organization = getattr(request, 'organization', None)
+    if organization is None:
+        return None
+    row = AttendanceSettings.all_objects.filter(organization=organization).first()
+    if row is None and create:
+        row = AttendanceSettings.all_objects.create(organization=organization)
+    return row
+
+
+class AttendanceSettingsViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
+    """ViewSet for AttendanceSettings management (one row per school)"""
     queryset = AttendanceSettings.objects.all()
     serializer_class = AttendanceSettingsSerializer
     permission_classes = [IsAdminOrStaff]
 
+    def get_permissions(self):
+        # Configuration: staff may read, only school admins may change it
+        write = self.action in ('create', 'update', 'partial_update', 'destroy')
+        self.permission_classes = [IsSchoolAdmin] if write else [IsAdminOrStaff]
+        return super().get_permissions()
+
     def get_queryset(self):
-        # Return single settings object or create default
-        settings = AttendanceSettings.objects.first()
-        if not settings:
-            settings = AttendanceSettings.objects.create()
-        return AttendanceSettings.objects.all()
+        # Make sure the school has its settings row, then list only that one
+        if self.request.user.is_authenticated:
+            _attendance_settings(self.request, create=True)
+        return scope_by_organization(AttendanceSettings.objects.all(), self.request)
+
+    def perform_create(self, serializer):
+        # POST on a school that already has settings updates them instead of adding a 2nd row
+        organization = require_organization(self.request)
+        existing = _attendance_settings(self.request)
+        if existing is not None:
+            for key, value in serializer.validated_data.items():
+                setattr(existing, key, value)
+            existing.save()
+            serializer.instance = existing
+        else:
+            serializer.save(organization=organization)
 
 
-class AttendanceViewSet(viewsets.ModelViewSet):
+class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for Attendance management with analytics"""
     permission_classes = [IsAdminOrStaff]
+    tenant_lookup = 'student__organization'
+    queryset = Attendance.objects.all()
 
     def get_serializer_class(self):
         if self.action == 'create':
@@ -502,9 +784,9 @@ class AttendanceViewSet(viewsets.ModelViewSet):
         return AttendanceSerializer
 
     def get_queryset(self):
-        queryset = Attendance.objects.select_related(
+        queryset = scope_by_organization(Attendance.objects.select_related(
             'student', 'section', 'session', 'academic_year', 'marked_by'
-        ).all()
+        ).all(), self.request, self.tenant_lookup)
 
         # Apply filters
         class_id = self.request.query_params.get('class', None)
@@ -517,7 +799,7 @@ class AttendanceViewSet(viewsets.ModelViewSet):
         academic_year = self.request.query_params.get('academic_year', None)
 
         if class_id:
-            queryset = queryset.filter(section_id=section_id)
+            queryset = queryset.filter(section_id=class_id)
         if date:
             queryset = queryset.filter(date=date)
         if date_from and date_to:
@@ -549,22 +831,36 @@ class AttendanceViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='bulk-create')
     def bulk_create(self, request):
         """Mark attendance for multiple students at once"""
-        serializer = BulkAttendanceSerializer(data=request.data)
+        require_organization(request)
+        serializer = BulkAttendanceSerializer(data=request.data, context={'request': request})
         serializer.is_valid(raise_exception=True)
 
         data = serializer.validated_data
-        class_id = data['class_id']
+        section_id = data['section_id']
         date = data['date']
         session_id = data.get('session_id')
         records = data['attendance_records']
 
         try:
-            section_obj = Section.objects.get(id=class_id)
-            academic_year = get_current_academic_year()
-            session = AttendanceSession.objects.get(id=session_id) if session_id else None
+            section_obj = _org_sections(request).get(id=section_id)
+            academic_year = get_current_academic_year(getattr(request, 'organization', None))
+            session = scope_by_organization(AttendanceSession.objects.all(), request).get(id=session_id) if session_id else None
             marked_by = request.user.profile if hasattr(request.user, 'profile') else None
         except (Section.DoesNotExist, AttendanceSession.DoesNotExist) as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Every student must belong to this section (and so to this school)
+        wanted = {r['student_id'] for r in records}
+        in_section = set(
+            Student.objects.filter(id__in=wanted, current_section=section_obj).values_list('id', flat=True)
+        )
+        outsiders = wanted - in_section
+        if outsiders:
+            return Response(
+                {'error': 'Some students do not belong to this section',
+                 'student_ids': sorted(str(s) for s in outsiders)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         created_count = 0
         updated_count = 0
@@ -611,12 +907,13 @@ class AttendanceViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        require_organization(request)
         try:
-            section_obj = Section.objects.get(id=class_id)
-            academic_year = get_current_academic_year()
-            session = AttendanceSession.objects.get(id=session_id) if session_id else None
+            section_obj = _org_sections(request).get(id=class_id)
+            academic_year = get_current_academic_year(getattr(request, 'organization', None))
+            session = scope_by_organization(AttendanceSession.objects.all(), request).get(id=session_id) if session_id else None
             marked_by = request.user.profile if hasattr(request.user, 'profile') else None
-        except (Section.DoesNotExist, AttendanceSession.DoesNotExist) as e:
+        except (Section.DoesNotExist, AttendanceSession.DoesNotExist, ValueError, ValidationError) as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
         students = Student.objects.filter(current_section=section_obj, status='active')
@@ -655,8 +952,14 @@ class AttendanceViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        # The class must exist in this school
+        try:
+            section_obj = _org_sections(request).get(id=class_id)
+        except (Section.DoesNotExist, ValueError, ValidationError):
+            return Response({'error': 'Class not found'}, status=status.HTTP_404_NOT_FOUND)
+
         queryset = self.get_queryset().filter(
-            section_id=section_id,
+            section_id=class_id,
             date=date
         )
         if session_id:
@@ -665,23 +968,71 @@ class AttendanceViewSet(viewsets.ModelViewSet):
             from django.db.models import Q
             queryset = queryset.filter(Q(session_id=session_id) | Q(session__isnull=True))
 
-        # Get all students in the section to show unmarked ones
-        section_obj = Section.objects.get(id=class_id)
+        # (section was already validated above)
+
+        # Get seating assignments for this section, ordered by desk position
+        seating_assignments = SeatingAssignment.objects.filter(
+            section=section_obj
+        ).select_related('student', 'desk').order_by('desk__row', 'desk__column', 'position')
+
+        # Create a map of student_id -> seating info
+        seating_map = {}
+        for sa in seating_assignments:
+            seating_map[str(sa.student_id)] = {
+                'desk_row': sa.desk.row,
+                'desk_column': sa.desk.column,
+                'desk_position': sa.position,
+            }
+
+        # Get all active students
         all_students = Student.objects.filter(
             current_section=section_obj, status='active'
-        ).order_by('roll_number', 'first_name')
+        )
+
+        # Separate students with seating from those without
+        students_with_seating = []
+        students_without_seating = []
+        for student in all_students:
+            if str(student.id) in seating_map:
+                students_with_seating.append(student)
+            else:
+                students_without_seating.append(student)
+
+        # Sort students with seating by their seating order
+        students_with_seating.sort(key=lambda s: (
+            seating_map[str(s.id)]['desk_row'],
+            seating_map[str(s.id)]['desk_column'],
+            seating_map[str(s.id)]['desk_position']
+        ))
+
+        # Sort students without seating by roll number
+        students_without_seating.sort(key=lambda s: (s.roll_number or '', s.first_name))
+
+        # Combine: seated students first, then unseated
+        ordered_students = students_with_seating + students_without_seating
 
         # Create a map of existing attendance
         attendance_map = {str(a.student_id): a for a in queryset}
 
         # Build response with all students
         result = []
-        for student in all_students:
+        for student in ordered_students:
             attendance = attendance_map.get(str(student.id))
+            seating = seating_map.get(str(student.id))
+            # Get student photo URL
+            photo_url = None
+            photo = student.photos.filter(is_current=True, status='approved').first()
+            if photo and photo.image:
+                photo_url = request.build_absolute_uri(photo.image.url)
             result.append({
                 'student_id': str(student.id),
                 'student_name': f"{student.first_name} {student.last_name}",
                 'roll_number': student.roll_number,
+                'photo_url': photo_url,
+                'gender': student.gender,
+                'desk_row': seating['desk_row'] if seating else None,
+                'desk_column': seating['desk_column'] if seating else None,
+                'desk_position': seating['desk_position'] if seating else None,
                 'status': attendance.status if attendance else None,
                 'remarks': attendance.remarks if attendance else '',
                 'attendance_id': str(attendance.id) if attendance else None
@@ -704,7 +1055,7 @@ class AttendanceViewSet(viewsets.ModelViewSet):
 
         queryset = self.get_queryset().filter(date=date)
         if class_id:
-            queryset = queryset.filter(section_id=section_id)
+            queryset = queryset.filter(section_id=class_id)
 
         total = queryset.count()
         status_counts = queryset.values('status').annotate(count=Count('status'))
@@ -737,7 +1088,7 @@ class AttendanceViewSet(viewsets.ModelViewSet):
 
         queryset = self.get_queryset().filter(date__range=[start_of_week, end_of_week])
         if class_id:
-            queryset = queryset.filter(section_id=section_id)
+            queryset = queryset.filter(section_id=class_id)
 
         # Daily breakdown
         daily_data = []
@@ -794,7 +1145,7 @@ class AttendanceViewSet(viewsets.ModelViewSet):
 
         queryset = self.get_queryset().filter(date__range=[start_date, end_date])
         if class_id:
-            queryset = queryset.filter(section_id=section_id)
+            queryset = queryset.filter(section_id=class_id)
 
         # Calculate working days (exclude weekends - Saturday, Sunday)
         working_days = 0
@@ -882,8 +1233,8 @@ class AttendanceViewSet(viewsets.ModelViewSet):
         date_to = request.query_params.get('date_to')
 
         try:
-            student = Student.objects.get(id=student_id)
-        except Student.DoesNotExist:
+            student = scope_by_organization(Student.objects.all(), request).get(id=student_id)
+        except (Student.DoesNotExist, ValueError, ValidationError):
             return Response({'error': 'Student not found'}, status=status.HTTP_404_NOT_FOUND)
 
         queryset = self.get_queryset().filter(student_id=student_id)
@@ -902,7 +1253,7 @@ class AttendanceViewSet(viewsets.ModelViewSet):
         attendance_percentage = ((present + late) / total * 100) if total > 0 else 0
 
         # Get threshold
-        settings = AttendanceSettings.objects.first()
+        settings = _attendance_settings(request)
         threshold = float(settings.low_attendance_threshold) if settings else 75.0
 
         # Monthly breakdown
@@ -961,7 +1312,7 @@ class AttendanceViewSet(viewsets.ModelViewSet):
 
         # Get threshold from settings if not provided
         if not threshold:
-            settings = AttendanceSettings.objects.first()
+            settings = _attendance_settings(request)
             threshold = float(settings.low_attendance_threshold) if settings else 75.0
         else:
             threshold = float(threshold)
@@ -973,7 +1324,7 @@ class AttendanceViewSet(viewsets.ModelViewSet):
             date_from = (today - timedelta(days=30)).isoformat()
 
         # Get all students
-        students_queryset = Student.objects.filter(status='active')
+        students_queryset = scope_by_organization(Student.objects.all(), request).filter(status='active')
         if class_id:
             students_queryset = students_queryset.filter(current_section_id=class_id)
 
@@ -1024,7 +1375,7 @@ class AttendanceViewSet(viewsets.ModelViewSet):
 
         queryset = self.get_queryset()
         if class_id:
-            queryset = queryset.filter(section_id=section_id)
+            queryset = queryset.filter(section_id=class_id)
         if date_from and date_to:
             queryset = queryset.filter(date__range=[date_from, date_to])
         if student_id:
@@ -1058,14 +1409,14 @@ class AttendanceViewSet(viewsets.ModelViewSet):
 # GRADES / EXAM VIEWSETS
 # =============================================================================
 
-class ExamTypeViewSet(viewsets.ModelViewSet):
+class ExamTypeViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for ExamType management"""
     queryset = ExamType.objects.all()
     serializer_class = ExamTypeSerializer
     permission_classes = [IsAdminOrStaff]
 
     def get_queryset(self):
-        queryset = ExamType.objects.all()
+        queryset = scope_by_organization(ExamType.objects.all(), self.request)
         is_active = self.request.query_params.get('is_active', None)
 
         if is_active is not None:
@@ -1074,14 +1425,14 @@ class ExamTypeViewSet(viewsets.ModelViewSet):
         return queryset.order_by('display_order', 'name')
 
 
-class GradingScaleViewSet(viewsets.ModelViewSet):
+class GradingScaleViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for GradingScale management"""
     queryset = GradingScale.objects.all()
     serializer_class = GradingScaleSerializer
     permission_classes = [IsAdminOrStaff]
 
     def get_queryset(self):
-        queryset = GradingScale.objects.prefetch_related('ranges').all()
+        queryset = scope_by_organization(GradingScale.objects.prefetch_related('ranges').all(), self.request)
         is_active = self.request.query_params.get('is_active', None)
         is_default = self.request.query_params.get('is_default', None)
 
@@ -1103,7 +1454,7 @@ class GradingScaleViewSet(viewsets.ModelViewSet):
         return Response(GradeRangeSerializer(grade_range).data, status=status.HTTP_201_CREATED)
 
 
-class ExamViewSet(viewsets.ModelViewSet):
+class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for Exam management"""
     permission_classes = [IsAdminOrStaff]
 
@@ -1114,10 +1465,16 @@ class ExamViewSet(viewsets.ModelViewSet):
             return ExamDetailSerializer
         return ExamListSerializer
 
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['request'] = self.request
+        return context
+
     def get_queryset(self):
         queryset = Exam.objects.select_related(
             'exam_type', 'academic_year', 'section', 'subject'
         ).all()
+        queryset = scope_by_organization(queryset, self.request, 'academic_year__organization')
 
         # Apply filters
         exam_type = self.request.query_params.get('exam_type')
@@ -1134,7 +1491,7 @@ class ExamViewSet(viewsets.ModelViewSet):
         if academic_year:
             queryset = queryset.filter(academic_year_id=academic_year)
         if class_id:
-            queryset = queryset.filter(section_id=section_id)
+            queryset = queryset.filter(section_id=class_id)
         if subject:
             queryset = queryset.filter(subject_id=subject)
         if is_published is not None:
@@ -1154,14 +1511,98 @@ class ExamViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def publish(self, request, pk=None):
-        """Publish exam results"""
+        """
+        Publish exam results.
+
+        POST /academics/exams/{id}/publish/
+
+        Marks the exam as published and optionally triggers parent notifications.
+        """
         exam = self.get_object()
         exam.is_published = True
         exam.save()
+
+        # TODO: Trigger parent notifications via Firebase/Email
+        # This can be implemented when notification system is ready
+
         return Response({
             'message': 'Exam results published successfully',
             'exam_id': str(exam.id),
+            'exam_name': exam.name,
             'is_published': True
+        })
+
+    @action(detail=False, methods=['post'], url_path='bulk_publish')
+    def bulk_publish(self, request):
+        """
+        Bulk publish exams by section.
+
+        POST /academics/exams/bulk_publish/
+
+        Request body:
+        {
+            "section_id": "uuid",
+            "exam_type_id": "uuid",  # optional
+            "academic_year_id": "uuid"  # optional
+        }
+
+        Publishes all exams for the specified section.
+        Optionally filter by exam_type and academic_year.
+        """
+        section_id = request.data.get('section_id')
+        exam_type_id = request.data.get('exam_type_id')
+        academic_year_id = request.data.get('academic_year_id')
+
+        if not section_id:
+            return Response(
+                {'error': 'section_id is required'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        section = _scoped_section(request, section_id)
+        if section is None:
+            return Response(
+                {'error': 'Section not found'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # Build query: this section's exams plus grade-level exams (no section) of its grade
+        query = (Q(section=section) | Q(section__isnull=True, grade_id=section.grade_id)) & Q(is_active=True)
+        query &= Q(academic_year__organization=section.academic_year.organization)
+
+        if exam_type_id:
+            query &= Q(exam_type_id=exam_type_id)
+
+        if academic_year_id:
+            query &= Q(academic_year_id=academic_year_id)
+        else:
+            # Default to current academic year
+            current_year = AcademicYear.all_objects.filter(
+                organization_id=section.academic_year.organization_id, is_current=True
+            ).first()
+            if current_year:
+                query &= Q(academic_year=current_year)
+
+        # Publish exams
+        exams = Exam.objects.filter(query)
+        if exam_type_id and not scope_by_organization(
+                ExamType.objects.filter(id=exam_type_id), request).exists():
+            return Response({'error': 'Exam type not found'}, status=status.HTTP_404_NOT_FOUND)
+        count = exams.update(is_published=True)
+
+        # Get list of published exams
+        published_exams = list(exams.values('id', 'name', 'exam_type__name', 'subject__name'))
+
+        # TODO: Trigger bulk parent notifications
+
+        return Response({
+            'message': f'Successfully published {count} exams for section {section.full_name}',
+            'section': {
+                'id': str(section.id),
+                'name': section.full_name
+            },
+            'count': count,
+            'exams': published_exams
         })
 
     @action(detail=True, methods=['post'])
@@ -1205,7 +1646,7 @@ class ExamViewSet(viewsets.ModelViewSet):
 
         # Build query for matching exams
         query = Q()
-        for class_id, subject_id in class_subject_pairs:
+        for section_id, subject_id in class_subject_pairs:
             query |= Q(section_id=section_id, subject_id=subject_id)
 
         exams = self.get_queryset().filter(query)
@@ -1213,7 +1654,7 @@ class ExamViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
 
-class StudentMarkViewSet(viewsets.ModelViewSet):
+class StudentMarkViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for StudentMark management"""
     permission_classes = [IsAdminOrStaff]
 
@@ -1227,6 +1668,7 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
             'exam', 'exam__exam_type', 'exam__section', 'exam__subject',
             'student', 'entered_by'
         ).all()
+        queryset = scope_by_organization(queryset, self.request, 'student__organization')
 
         exam = self.request.query_params.get('exam')
         student = self.request.query_params.get('student')
@@ -1237,7 +1679,7 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
         if student:
             queryset = queryset.filter(student_id=student)
         if class_id:
-            queryset = queryset.filter(exam__section_id=section_id)
+            queryset = queryset.filter(exam__section_id=class_id)
 
         return queryset.order_by('student__roll_number')
 
@@ -1250,10 +1692,26 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
         exam_id = serializer.validated_data['exam_id']
         marks_data = serializer.validated_data['marks']
 
-        try:
-            exam = Exam.objects.get(id=exam_id)
-        except Exam.DoesNotExist:
+        exam = _scoped_exam(request, exam_id)
+        if exam is None:
             return Response({'error': 'Exam not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        if exam.is_locked:
+            return Response({'error': 'This exam is locked and marks cannot be edited.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if exam.is_published:
+            return Response({'error': 'This exam is published and marks cannot be edited.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        # Every student must belong to this school
+        student_ids = {str(m['student_id']) for m in marks_data}
+        valid_ids = {
+            str(i) for i in scope_by_organization(Student.objects.filter(id__in=student_ids), request)
+            .values_list('id', flat=True)
+        }
+        if student_ids - valid_ids:
+            return Response({'error': 'Student not found', 'student_ids': sorted(student_ids - valid_ids)},
+                            status=status.HTTP_404_NOT_FOUND)
 
         entered_by = request.user.profile if hasattr(request.user, 'profile') else None
         created_count = 0
@@ -1265,22 +1723,42 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
                 marks_obtained = mark_entry.get('marks_obtained')
                 is_absent = mark_entry.get('is_absent', False)
                 remarks = mark_entry.get('remarks', '')
+                status_val = mark_entry.get('status', 'draft')  # FR80: draft/submitted
 
-                # Validate marks
+                # Validate marks (FR79)
                 if not is_absent and marks_obtained is not None:
                     if marks_obtained < 0 or marks_obtained > exam.max_marks:
                         continue  # Skip invalid marks
 
+                # Prepare defaults
+                defaults = {
+                    'marks_obtained': marks_obtained if not is_absent else None,
+                    'is_absent': is_absent,
+                    'remarks': remarks,
+                    'entered_by': entered_by,
+                    'status': status_val,
+                }
+
+                # Add submitted_at timestamp if status is submitted
+                if status_val == 'submitted':
+                    from django.utils import timezone
+                    defaults['submitted_at'] = timezone.now()
+
+                previous = StudentMark.objects.filter(exam=exam, student_id=student_id).first()
+                old_marks = previous.marks_obtained if previous else None
+                old_grade = previous.grade if previous else ''
+
                 mark, created = StudentMark.objects.update_or_create(
                     exam=exam,
                     student_id=student_id,
-                    defaults={
-                        'marks_obtained': marks_obtained if not is_absent else None,
-                        'is_absent': is_absent,
-                        'remarks': remarks,
-                        'entered_by': entered_by
-                    }
+                    defaults=defaults
                 )
+
+                if previous is not None and old_marks != mark.marks_obtained:
+                    MarkAuditLog.objects.create(
+                        student_mark=mark, old_marks=old_marks, new_marks=mark.marks_obtained,
+                        old_grade=old_grade, new_grade=mark.grade, changed_by=entered_by,
+                    )
 
                 if created:
                     created_count += 1
@@ -1300,15 +1778,17 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
         if not exam_id:
             return Response({'error': 'exam_id is required'}, status=status.HTTP_400_BAD_REQUEST)
 
-        try:
-            exam = Exam.objects.get(id=exam_id)
-        except Exam.DoesNotExist:
+        exam = _scoped_exam(request, exam_id)
+        if exam is None:
             return Response({'error': 'Exam not found'}, status=status.HTTP_404_NOT_FOUND)
 
-        # Get all students in the section
-        students = Student.objects.filter(
-            current_section=exam.section, status='active'
-        ).order_by('roll_number', 'first_name')
+        # Students of the section, or of the whole grade for a grade-level exam
+        students = scope_by_organization(Student.objects.all(), request)
+        if exam.section_id:
+            students = students.filter(current_section=exam.section, status='active')
+        else:
+            students = students.filter(current_section__grade_id=exam.grade_id, status='active')
+        students = students.order_by('roll_number', 'first_name')
 
         # Get existing marks
         marks = StudentMark.objects.filter(exam=exam)
@@ -1321,9 +1801,9 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
                 'student_id': str(student.id),
                 'student_name': f"{student.first_name} {student.last_name}",
                 'roll_number': student.roll_number,
-                'marks_obtained': float(mark.marks_obtained) if mark and mark.marks_obtained else None,
+                'marks_obtained': float(mark.marks_obtained) if mark and mark.marks_obtained is not None else None,
                 'is_absent': mark.is_absent if mark else False,
-                'percentage': float(mark.percentage) if mark and mark.percentage else None,
+                'percentage': float(mark.percentage) if mark and mark.percentage is not None else None,
                 'grade': mark.grade if mark else '',
                 'remarks': mark.remarks if mark else '',
                 'mark_id': str(mark.id) if mark else None
@@ -1343,7 +1823,7 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
         return Response({
             'exam_id': str(exam.id),
             'exam_name': exam.name,
-            'section_name': exam.section.full_name,
+            'section_name': exam.section.full_name if exam.section_id else (exam.grade.name if exam.grade_id else ''),
             'subject_name': exam.subject.name,
             'max_marks': float(exam.max_marks),
             'passing_marks': float(exam.passing_marks) if exam.passing_marks else None,
@@ -1363,7 +1843,8 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
             return Response({'error': 'class_id is required'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Get exams for the class
-        exams = Exam.objects.filter(section_id=section_id, is_active=True)
+        exams = scope_by_organization(
+            Exam.objects.filter(section_id=class_id, is_active=True), request, 'academic_year__organization')
         if academic_year:
             exams = exams.filter(academic_year_id=academic_year)
         if subject:
@@ -1408,11 +1889,8 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
             for g in grade_counts
         ]
 
-        try:
-            section_obj = Section.objects.get(id=class_id)
-            section_name = section_obj.full_name
-        except Section.DoesNotExist:
-            section_name = ''
+        section_obj = _scoped_section(request, class_id)
+        section_name = section_obj.full_name if section_obj else ''
 
         return Response({
             'section_id': class_id,
@@ -1436,7 +1914,8 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
         if not class_id:
             return Response({'error': 'class_id is required'}, status=status.HTTP_400_BAD_REQUEST)
 
-        exams = Exam.objects.filter(section_id=section_id, is_active=True)
+        exams = scope_by_organization(
+            Exam.objects.filter(section_id=class_id, is_active=True), request, 'academic_year__organization')
         if academic_year:
             exams = exams.filter(academic_year_id=academic_year)
         if exam_type:
@@ -1483,9 +1962,10 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
         academic_year = request.query_params.get('academic_year')
         subject = request.query_params.get('subject')
 
+        from django.core.exceptions import ValidationError as DjangoValidationError
         try:
-            student = Student.objects.get(id=student_id)
-        except Student.DoesNotExist:
+            student = scope_by_organization(Student.objects.all(), request).get(id=student_id)
+        except (Student.DoesNotExist, DjangoValidationError, ValueError):
             return Response({'error': 'Student not found'}, status=status.HTTP_404_NOT_FOUND)
 
         marks = StudentMark.objects.filter(student=student).select_related(
@@ -1507,9 +1987,9 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
                 'exam_type': mark.exam.exam_type.name,
                 'subject': mark.exam.subject.name,
                 'date': mark.exam.exam_date.isoformat() if mark.exam.exam_date else None,
-                'marks_obtained': float(mark.marks_obtained) if mark.marks_obtained else None,
+                'marks_obtained': float(mark.marks_obtained) if mark.marks_obtained is not None else None,
                 'max_marks': float(mark.exam.max_marks),
-                'percentage': float(mark.percentage) if mark.percentage else None,
+                'percentage': float(mark.percentage) if mark.percentage is not None else None,
                 'grade': mark.grade,
                 'is_absent': mark.is_absent
             })
@@ -1528,12 +2008,13 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
         class_id = request.query_params.get('class_id')
         academic_year = request.query_params.get('academic_year')
 
-        marks = StudentMark.objects.filter(marks_obtained__isnull=False)
+        marks = scope_by_organization(
+            StudentMark.objects.filter(marks_obtained__isnull=False), request, 'student__organization')
 
         if exam_id:
             marks = marks.filter(exam_id=exam_id)
         elif class_id:
-            marks = marks.filter(exam__section_id=section_id)
+            marks = marks.filter(exam__section_id=class_id)
             if academic_year:
                 marks = marks.filter(exam__academic_year_id=academic_year)
 
@@ -1557,7 +2038,7 @@ class StudentMarkViewSet(viewsets.ModelViewSet):
         })
 
 
-class MarkAuditLogViewSet(viewsets.ReadOnlyModelViewSet):
+class MarkAuditLogViewSet(TenantScopedViewSetMixin, viewsets.ReadOnlyModelViewSet):
     """ViewSet for viewing mark audit logs"""
     queryset = MarkAuditLog.objects.all()
     serializer_class = MarkAuditLogSerializer
@@ -1567,6 +2048,7 @@ class MarkAuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         queryset = MarkAuditLog.objects.select_related(
             'student_mark', 'student_mark__student', 'student_mark__exam', 'changed_by'
         ).all()
+        queryset = scope_by_organization(queryset, self.request, 'student_mark__student__organization')
 
         student_mark = self.request.query_params.get('student_mark')
         student = self.request.query_params.get('student')
@@ -1599,7 +2081,7 @@ class StudentAdmissionViewSet(viewsets.ViewSet):
     - Links parents to student via StudentParent junction
     - Returns all generated credentials for SMS notification
     """
-    permission_classes = [IsAdminOrStaff]
+    permission_classes = [IsAdminOrStaff, IsSameTenant]
 
     def create(self, request):
         """
@@ -1657,9 +2139,9 @@ class StudentAdmissionViewSet(viewsets.ViewSet):
             ]
         }
         """
-        serializer = StudentAdmissionSerializer(data=request.data)
+        serializer = StudentAdmissionSerializer(data=request.data, context={'request': request})
         serializer.is_valid(raise_exception=True)
-        student = serializer.save()
+        student = serializer.save(organization=require_organization(request))
 
         response_serializer = StudentAdmissionResponseSerializer(student)
         return Response(response_serializer.data, status=status.HTTP_201_CREATED)
@@ -1669,60 +2151,56 @@ class StudentAdmissionViewSet(viewsets.ViewSet):
 # PHASE A: ACADEMIC STRUCTURE VIEWSETS
 # =============================================================================
 
-class SchoolSettingsViewSet(viewsets.ViewSet):
+class SchoolSettingsViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
     """
-    ViewSet for SchoolSettings management (Singleton pattern).
-
-    Only one SchoolSettings instance exists per system.
+    ViewSet for SchoolSettings management (one instance per organization).
 
     Endpoints:
-    - GET /settings/ - Retrieve current settings
+    - GET /settings/ - Retrieve current org's settings
     - PATCH /settings/ - Update settings (admin only)
 
     No list, create, or delete operations.
     """
     permission_classes = [IsAuthenticated]
 
+    def get_permissions(self):
+        self.permission_classes = [IsSchoolAdmin] if self.action in ('update', 'partial_update') else [IsAuthenticated]
+        return super().get_permissions()
+
     def list(self, request):
         """
-        Get the current school settings (singleton).
-
-        Returns the single SchoolSettings instance or creates it if it doesn't exist.
+        Get the current organization's school settings, creating it if it
+        doesn't exist yet.
         """
         from .models import SchoolSettings
         from .serializers import SchoolSettingsSerializer
 
-        settings, created = SchoolSettings.objects.get_or_create(
-            pk=1,  # Singleton pattern with fixed primary key
+        settings, created = SchoolSettings.all_objects.get_or_create(
+            organization=require_organization(request),
             defaults={
                 'admission_number_prefix': 'SVP',
             }
         )
 
-        serializer = SchoolSettingsSerializer(settings)
+        serializer = SchoolSettingsSerializer(settings, context={'request': request})
         return Response(serializer.data)
 
     def partial_update(self, request, pk=None):
         """
-        Update school settings (admin only).
+        Update the current organization's school settings (admin only).
 
         Requires admin/staff permissions.
         """
         from .models import SchoolSettings
         from .serializers import SchoolSettingsSerializer
 
-        # Check admin permission
-        if not (request.user.is_staff or request.user.is_superuser):
-            return Response(
-                {'error': 'Only admin users can update school settings'},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
-        settings, created = SchoolSettings.objects.get_or_create(pk=1)
+        settings, created = SchoolSettings.all_objects.get_or_create(
+            organization=require_organization(request))
         serializer = SchoolSettingsSerializer(
             settings,
             data=request.data,
-            partial=True
+            partial=True,
+            context={'request': request},
         )
         serializer.is_valid(raise_exception=True)
         serializer.save()
@@ -1730,7 +2208,7 @@ class SchoolSettingsViewSet(viewsets.ViewSet):
         return Response(serializer.data)
 
 
-class AcademicYearViewSet(viewsets.ModelViewSet):
+class AcademicYearViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for AcademicYear management with enhanced features.
 
@@ -1758,7 +2236,7 @@ class AcademicYearViewSet(viewsets.ModelViewSet):
         """
         from .models import AcademicYear
 
-        queryset = AcademicYear.objects.all()
+        queryset = scope_by_organization(AcademicYear.objects.all(), self.request)
 
         # Apply filters
         status_filter = self.request.query_params.get('status', None)
@@ -1779,14 +2257,14 @@ class AcademicYearViewSet(viewsets.ModelViewSet):
         """
         Admin only for create/update/delete, authenticated for read.
         """
-        if self.action in ['create', 'update', 'partial_update', 'destroy']:
-            return [IsAdminOrStaff()]
-        return [IsAuthenticated()]
+        writes = ['create', 'update', 'partial_update', 'destroy', 'set_current']
+        self.permission_classes = [IsSchoolAdmin] if self.action in writes else [IsAuthenticated]
+        return super().get_permissions()
 
     @action(detail=False, methods=['get'])
     def current(self, request):
         """Get or create the current academic year"""
-        academic_year = get_current_academic_year()
+        academic_year = get_current_academic_year(require_organization(request))
         serializer = self.get_serializer_class()(academic_year)
         return Response(serializer.data)
 
@@ -1800,18 +2278,13 @@ class AcademicYearViewSet(viewsets.ModelViewSet):
         """
         from .models import AcademicYear
 
-        # Check admin permission
-        if not (request.user.is_staff or request.user.is_superuser):
-            return Response(
-                {'error': 'Only admin users can set current academic year'},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
         academic_year = self.get_object()
 
         with transaction.atomic():
-            # Unset all other academic years
-            AcademicYear.objects.filter(is_current=True).update(is_current=False)
+            # Unset all other academic years of this school
+            AcademicYear.all_objects.filter(
+                organization_id=academic_year.organization_id, is_current=True
+            ).update(is_current=False)
 
             # Set this one as current
             academic_year.is_current = True
@@ -1825,7 +2298,7 @@ class AcademicYearViewSet(viewsets.ModelViewSet):
         })
 
 
-class GradeViewSet(viewsets.ModelViewSet):
+class GradeViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for Grade management.
 
@@ -1856,6 +2329,7 @@ class GradeViewSet(viewsets.ModelViewSet):
         queryset = Grade.objects.annotate(
             section_count=Count('sections', distinct=True)
         ).all()
+        queryset = scope_by_organization(queryset, self.request, 'academic_year__organization')
 
         # Apply filters
         academic_year = self.request.query_params.get('academic_year', None)
@@ -1876,9 +2350,16 @@ class GradeViewSet(viewsets.ModelViewSet):
         """
         Admin only for create/update/delete, authenticated for read.
         """
-        if self.action in ['create', 'update', 'partial_update', 'destroy']:
-            return [IsAdminOrStaff()]
-        return [IsAuthenticated()]
+        admin_actions = ['create', 'update', 'partial_update', 'destroy', 'clone',
+                         'allocation_commit', 'create_exams']
+        staff_actions = ['pool_students', 'allocation_preview']
+        if self.action in admin_actions:
+            self.permission_classes = [IsSchoolAdmin]
+        elif self.action in staff_actions:
+            self.permission_classes = [IsAdminOrStaff]
+        else:
+            self.permission_classes = [IsAuthenticated]
+        return super().get_permissions()
 
     @action(detail=True, methods=['post'], url_path='clone')
     def clone(self, request, pk=None):
@@ -1899,13 +2380,6 @@ class GradeViewSet(viewsets.ModelViewSet):
         """
         from .models import Grade, Section, AcademicYear
 
-        # Check admin permission
-        if not (request.user.is_staff or request.user.is_superuser):
-            return Response(
-                {'error': 'Only admin users can clone grades'},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
         grade = self.get_object()
         target_academic_year_id = request.data.get('target_academic_year_id')
         include_sections = request.data.get('include_sections', True)
@@ -1917,9 +2391,11 @@ class GradeViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        from django.core.exceptions import ValidationError as DjangoValidationError
         try:
-            target_academic_year = AcademicYear.objects.get(id=target_academic_year_id)
-        except AcademicYear.DoesNotExist:
+            target_academic_year = scope_by_organization(
+                AcademicYear.objects.all(), request).get(id=target_academic_year_id)
+        except (AcademicYear.DoesNotExist, DjangoValidationError, ValueError):
             return Response(
                 {'error': 'Target academic year not found'},
                 status=status.HTTP_404_NOT_FOUND
@@ -1958,8 +2434,365 @@ class GradeViewSet(viewsets.ModelViewSet):
             'sections_created': sections_created
         }, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=['get'], url_path='pool-students')
+    def pool_students(self, request, pk=None):
+        """
+        Get students enrolled in this grade but not yet assigned to a section.
 
-class SectionViewSet(viewsets.ModelViewSet):
+        Returns list of pool students (enrollment.section = null).
+        """
+        grade = self.get_object()
+        enrollments = StudentEnrollment.objects.filter(
+            grade=grade,
+            section__isnull=True,
+            is_current=True,
+        ).select_related('student')
+
+        students = []
+        for enrollment in enrollments:
+            s = enrollment.student
+            students.append({
+                'id': str(s.id),
+                'enrollment_id': str(enrollment.id),
+                'first_name': s.first_name,
+                'last_name': s.last_name,
+                'gender': s.gender or 'other',
+                'roll_number': enrollment.roll_number or '',
+            })
+
+        return Response({
+            'count': len(students),
+            'students': students,
+        })
+
+    @action(detail=True, methods=['post'], url_path='allocation-preview')
+    def allocation_preview(self, request, pk=None):
+        """
+        Preview student allocation across sections without committing.
+
+        Request body:
+        {
+            "constraints": {
+                "gender_mode": "none" | "balanced",
+                "sort_by": "roll_number" | "alphabetical" | "random"
+            },
+            "student_ids": null | ["uuid1", "uuid2"]
+        }
+
+        student_ids: null = batch mode (all pool students)
+        student_ids: ["uuid"] = single-student or subset mode
+        """
+        from .allocation_engine import AllocationEngine, PoolStudent, SectionSlot
+
+        grade = self.get_object()
+        constraints = request.data.get('constraints') or {}
+        student_ids = request.data.get('student_ids')
+
+        # Get pool students
+        pool_qs = StudentEnrollment.objects.filter(
+            grade=grade,
+            section__isnull=True,
+            is_current=True,
+        ).select_related('student')
+
+        if student_ids:
+            pool_qs = pool_qs.filter(student_id__in=student_ids)
+
+        pool_students = [
+            PoolStudent(
+                id=str(e.student.id),
+                enrollment_id=str(e.id),
+                gender=e.student.gender or 'other',
+                first_name=e.student.first_name,
+                last_name=e.student.last_name,
+                roll_number=e.roll_number or '',
+            )
+            for e in pool_qs
+        ]
+
+        # Get sections with capacity
+        sections_qs = grade.sections.filter(is_active=True).select_related('room_layout')
+        section_slots = []
+        for s in sections_qs:
+            cap = s.capacity or 0
+            strength = s.current_strength
+            section_slots.append(SectionSlot(
+                id=str(s.id),
+                name=s.name,
+                capacity=cap,
+                current_strength=strength,
+                available=max(0, cap - strength),
+            ))
+
+        # Run engine
+        engine = AllocationEngine(pool_students, section_slots, constraints)
+        errors = engine.validate()
+        if errors:
+            return Response(
+                {'error': 'Validation failed', 'details': errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if student_ids and len(student_ids) == 1 and len(pool_students) == 1:
+            result = engine.run_single(pool_students[0])
+        else:
+            result = engine.run()
+
+        # Format response
+        return Response({
+            'assignments': [
+                {
+                    'enrollment_id': a.enrollment_id,
+                    'student_id': a.student_id,
+                    'section_id': a.section_id,
+                    'section_name': a.section_name,
+                }
+                for a in result.assignments
+            ],
+            'unassigned': [
+                {
+                    'student_id': s.id,
+                    'student_name': f"{s.first_name} {s.last_name}",
+                    'reason': 'No capacity',
+                }
+                for s in result.unassigned
+            ],
+            'statistics': {
+                'sections': [
+                    {
+                        'section_id': stat.section_id,
+                        'section_name': stat.section_name,
+                        'current_strength': stat.current_strength,
+                        'new_assignments': stat.new_assignments,
+                        'total_after': stat.total_after,
+                        'capacity': stat.capacity,
+                        'fill_pct': stat.fill_pct,
+                        'male': stat.male,
+                        'female': stat.female,
+                        'other': stat.other,
+                    }
+                    for stat in result.statistics
+                ],
+                'total_assigned': len(result.assignments),
+                'total_unassigned': len(result.unassigned),
+            },
+            'warnings': result.warnings,
+            'constraints_applied': result.constraints_applied,
+        })
+
+    @action(detail=True, methods=['post'], url_path='allocation-commit')
+    def allocation_commit(self, request, pk=None):
+        """
+        Commit allocation assignments — updates enrollment sections.
+
+        Request body:
+        {
+            "assignments": [
+                {"enrollment_id": "...", "section_id": "..."}
+            ]
+        }
+        """
+        grade = self.get_object()
+        assignments = request.data.get('assignments', [])
+
+        if not assignments:
+            return Response(
+                {'error': 'No assignments provided'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Validate the payload shape, then all enrollment IDs and section IDs upfront
+        if not isinstance(assignments, list) or not all(
+            isinstance(a, dict) and a.get('enrollment_id') and a.get('section_id') for a in assignments
+        ):
+            return Response(
+                {'error': 'Each assignment needs enrollment_id and section_id'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        enrollment_ids = [str(a['enrollment_id']) for a in assignments]
+        section_ids = list(set(str(a['section_id']) for a in assignments))
+
+        enrollments = {
+            str(e.id): e
+            for e in StudentEnrollment.objects.filter(
+                id__in=enrollment_ids, grade=grade, is_current=True
+            ).select_related('student')
+        }
+        sections = {
+            str(s.id): s
+            for s in Section.objects.filter(id__in=section_ids, grade=grade, is_active=True)
+        }
+
+        errors = []
+        for a in assignments:
+            if a['enrollment_id'] not in enrollments:
+                errors.append(f"Enrollment {a['enrollment_id']} not found or not in this grade.")
+            if a['section_id'] not in sections:
+                errors.append(f"Section {a['section_id']} not found or not in this grade.")
+
+        if errors:
+            return Response(
+                {'error': 'Validation failed', 'details': errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Capacity: don't push a section past its free seats
+        per_section = defaultdict(int)
+        for a in assignments:
+            if enrollments[str(a['enrollment_id'])].section_id != sections[str(a['section_id'])].id:
+                per_section[str(a['section_id'])] += 1
+        for sid, count in per_section.items():
+            section = sections[sid]
+            if section.capacity is not None and count > max(0, section.capacity - section.current_strength):
+                errors.append(f"Section {section.name} does not have room for {count} more students.")
+        if errors:
+            return Response(
+                {'error': 'Validation failed', 'details': errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        updated = 0
+        with transaction.atomic():
+            for a in assignments:
+                enrollment = enrollments[a['enrollment_id']]
+                section = sections[a['section_id']]
+                enrollment.section = section
+                enrollment.save(update_fields=['section', 'updated_at'])
+
+                # Also update Student.current_section
+                student = enrollment.student
+                student.current_section = section
+                student.save(update_fields=['current_section'])
+                updated += 1
+
+        return Response({
+            'updated': updated,
+            'errors': [],
+        })
+
+    @action(detail=True, methods=['post'], url_path='create-exams')
+    def create_exams(self, request, pk=None):
+        """
+        Bulk create grade-level exams for all grade subjects.
+
+        Request body (simplified — auto-create for all subjects):
+        {
+            "exam_type_id": "uuid",
+            "default_max_marks": 100
+        }
+
+        Request body (detailed — per-subject config):
+        {
+            "exam_type_id": "uuid",
+            "exams": [
+                {"subject_id": "uuid", "exam_date": "2026-03-15", "max_marks": 100},
+                {"subject_id": "uuid", "exam_date": "2026-03-16", "max_marks": 100}
+            ]
+        }
+        """
+        grade = self.get_object()
+        exam_type_id = request.data.get('exam_type_id')
+
+        if not exam_type_id:
+            return Response(
+                {'error': 'exam_type_id is required'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            exam_type = scope_by_organization(ExamType.objects.all(), request).get(id=exam_type_id)
+        except (ExamType.DoesNotExist, DjangoValidationError, ValueError):
+            return Response(
+                {'error': 'Exam type not found'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        exams_data = request.data.get('exams')
+        default_max_marks = request.data.get('default_max_marks', exam_type.default_max_marks or 100)
+
+        created_exams = []
+        skipped = []
+
+        with transaction.atomic():
+            if exams_data:
+                # Detailed mode: create per-subject exams
+                for exam_entry in exams_data:
+                    subject_id = exam_entry.get('subject_id')
+                    try:
+                        subject = scope_by_organization(Subject.objects.all(), request).get(id=subject_id)
+                    except (Subject.DoesNotExist, DjangoValidationError, ValueError):
+                        skipped.append({'subject_id': subject_id, 'reason': 'Subject not found'})
+                        continue
+
+                    # Check for duplicate
+                    if Exam.objects.filter(
+                        exam_type=exam_type,
+                        academic_year=grade.academic_year,
+                        grade=grade,
+                        subject=subject,
+                        section__isnull=True,
+                    ).exists():
+                        skipped.append({
+                            'subject_id': str(subject_id),
+                            'reason': f'Exam already exists for {subject.name}',
+                        })
+                        continue
+
+                    exam = Exam.objects.create(
+                        exam_type=exam_type,
+                        academic_year=grade.academic_year,
+                        grade=grade,
+                        section=None,
+                        subject=subject,
+                        max_marks=exam_entry.get('max_marks', default_max_marks),
+                        exam_date=exam_entry.get('exam_date'),
+                    )
+                    created_exams.append(exam)
+            else:
+                # Simplified mode: create for all grade subjects
+                for subject in grade.subjects.all():
+                    if Exam.objects.filter(
+                        exam_type=exam_type,
+                        academic_year=grade.academic_year,
+                        grade=grade,
+                        subject=subject,
+                        section__isnull=True,
+                    ).exists():
+                        skipped.append({
+                            'subject_id': str(subject.id),
+                            'reason': f'Exam already exists for {subject.name}',
+                        })
+                        continue
+
+                    exam = Exam.objects.create(
+                        exam_type=exam_type,
+                        academic_year=grade.academic_year,
+                        grade=grade,
+                        section=None,
+                        subject=subject,
+                        max_marks=default_max_marks,
+                    )
+                    created_exams.append(exam)
+
+        return Response({
+            'created': len(created_exams),
+            'skipped': len(skipped),
+            'exams': [
+                {
+                    'id': str(e.id),
+                    'subject': e.subject.name,
+                    'exam_date': e.exam_date,
+                    'max_marks': float(e.max_marks),
+                    'name': e.name,
+                }
+                for e in created_exams
+            ],
+            'skipped_details': skipped,
+        }, status=status.HTTP_201_CREATED)
+
+
+class SectionViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for Section management.
 
@@ -1996,6 +2829,7 @@ class SectionViewSet(viewsets.ModelViewSet):
         ).annotate(
             student_count=Count('students', distinct=True, filter=Q(students__status='active'))
         ).all()
+        queryset = scope_by_organization(queryset, self.request, 'academic_year__organization')
 
         # Apply filters
         grade_id = self.request.query_params.get('grade', None)
@@ -2019,9 +2853,15 @@ class SectionViewSet(viewsets.ModelViewSet):
         """
         Admin only for create/update/delete, authenticated for read.
         """
-        if self.action in ['create', 'update', 'partial_update', 'destroy']:
-            return [IsAdminOrStaff()]
-        return [IsAuthenticated()]
+        admin_actions = ['create', 'update', 'partial_update', 'destroy',
+                         'assign_class_teacher', 'remove_subject_override']
+        if self.action in admin_actions or (
+            self.action == 'subject_overrides' and self.request.method == 'POST'
+        ):
+            self.permission_classes = [IsSchoolAdmin]
+        else:
+            self.permission_classes = [IsAuthenticated]
+        return super().get_permissions()
 
     @action(detail=True, methods=['post'], url_path='assign-class-teacher')
     def assign_class_teacher(self, request, pk=None):
@@ -2039,36 +2879,38 @@ class SectionViewSet(viewsets.ModelViewSet):
         from .models import Section
         from accounts.models import UserProfile
 
-        # Check admin permission
-        if not (request.user.is_staff or request.user.is_superuser):
-            return Response(
-                {'error': 'Only admin users can assign class teachers'},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
         section = self.get_object()
         class_teacher_id = request.data.get('class_teacher_id')
 
         if class_teacher_id:
+            from django.core.exceptions import ValidationError as DjangoValidationError
+            teachers = UserProfile.objects.filter(organization=request.organization)
             try:
-                class_teacher = UserProfile.objects.get(id=class_teacher_id)
-
-                # Validate teacher role
-                if class_teacher.role not in ['school_staff', 'school_admin', 'teacher']:
+                class_teacher = teachers.get(id=class_teacher_id)
+            except (UserProfile.DoesNotExist, DjangoValidationError, ValueError):
+                # Frontend may send EmployeeProfile ID — resolve via User FK
+                try:
+                    from hr.models import EmployeeProfile
+                    emp = EmployeeProfile.objects.select_related('user').get(id=class_teacher_id)
+                    class_teacher = teachers.get(user=emp.user)
+                except (EmployeeProfile.DoesNotExist, UserProfile.DoesNotExist,
+                        DjangoValidationError, ValueError):
                     return Response(
-                        {'error': 'Selected user does not have a teacher role'},
-                        status=status.HTTP_400_BAD_REQUEST
+                        {'error': 'Class teacher not found'},
+                        status=status.HTTP_404_NOT_FOUND
                     )
 
-                section.class_teacher = class_teacher
-                section.save()
-
-                message = f'Class teacher {class_teacher.full_name} assigned to {section.grade.name}-{section.name}'
-            except UserProfile.DoesNotExist:
+            # Validate teacher role
+            if class_teacher.role not in ['school_staff', 'school_admin', 'teacher']:
                 return Response(
-                    {'error': 'Class teacher not found'},
-                    status=status.HTTP_404_NOT_FOUND
+                    {'error': 'Selected user does not have a teacher role'},
+                    status=status.HTTP_400_BAD_REQUEST
                 )
+
+            section.class_teacher = class_teacher
+            section.save()
+
+            message = f'Class teacher {class_teacher.full_name} assigned to {section.grade.name}-{section.name}'
         else:
             # Remove class teacher
             section.class_teacher = None
@@ -2133,6 +2975,122 @@ class SectionViewSet(viewsets.ModelViewSet):
             'unassigned_students': unassigned_data,
         })
 
+    @action(detail=True, methods=['get', 'post'], url_path='subject-overrides')
+    def subject_overrides(self, request, pk=None):
+        """
+        GET: List subject overrides for this section.
+        POST: Add a subject override (add or exclude a subject).
+
+        POST body:
+        {
+            "subject_id": "uuid",
+            "override_type": "add" | "exclude",
+            "reason": "Optional reason"
+        }
+        """
+        section = self.get_object()
+
+        if request.method == 'GET':
+            overrides = SectionSubjectOverride.objects.filter(
+                section=section
+            ).select_related('subject', 'created_by')
+
+            return Response({
+                'section_id': str(section.id),
+                'section_name': section.full_name,
+                'has_overrides': overrides.exists(),
+                'overrides': [
+                    {
+                        'id': str(o.id),
+                        'subject_id': str(o.subject_id),
+                        'subject_name': o.subject.name,
+                        'override_type': o.override_type,
+                        'reason': o.reason,
+                        'created_by': str(o.created_by) if o.created_by else None,
+                        'created_at': o.created_at.isoformat(),
+                    }
+                    for o in overrides
+                ],
+                'effective_subjects': [
+                    {
+                        'id': str(s.id),
+                        'name': s.name,
+                        'code': s.code if hasattr(s, 'code') else '',
+                    }
+                    for s in section.effective_subjects
+                ],
+            })
+
+        # POST — add override (admin only: enforced in get_permissions)
+        subject_id = request.data.get('subject_id')
+        override_type = request.data.get('override_type')
+        reason = request.data.get('reason', '')
+
+        if not subject_id or override_type not in ('add', 'exclude'):
+            return Response(
+                {'error': 'subject_id and override_type (add/exclude) are required'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            subject = scope_by_organization(Subject.objects.all(), request).get(id=subject_id)
+        except (Subject.DoesNotExist, DjangoValidationError, ValueError):
+            return Response(
+                {'error': 'Subject not found'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        # Check for duplicate
+        if SectionSubjectOverride.objects.filter(
+            section=section, subject=subject
+        ).exists():
+            return Response(
+                {'error': f'Override already exists for {subject.name} in this section'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        # Get created_by profile
+        from accounts.models import UserProfile
+        created_by = UserProfile.objects.filter(user=request.user).first()
+
+        override = SectionSubjectOverride.objects.create(
+            section=section,
+            subject=subject,
+            override_type=override_type,
+            reason=reason,
+            created_by=created_by,
+        )
+
+        return Response({
+            'id': str(override.id),
+            'subject_name': subject.name,
+            'override_type': override_type,
+            'message': f"Subject '{subject.name}' {override.get_override_type_display().lower()} for {section.full_name}",
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['delete'], url_path='subject-overrides/(?P<override_id>[^/.]+)')
+    def remove_subject_override(self, request, pk=None, override_id=None):
+        """Remove a subject override from this section."""
+        section = self.get_object()
+
+        try:
+            override = SectionSubjectOverride.objects.get(
+                id=override_id, section=section
+            )
+        except SectionSubjectOverride.DoesNotExist:
+            return Response(
+                {'error': 'Override not found'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        subject_name = override.subject.name
+        override.delete()
+
+        return Response({
+            'message': f"Subject override for '{subject_name}' removed from {section.full_name}",
+        })
+
 # This file contains Phase B ViewSets to be merged into views.py
 # Append this content to the end of academics/views.py
 
@@ -2140,7 +3098,17 @@ class SectionViewSet(viewsets.ModelViewSet):
 # PHASE B: STUDENT CORE VIEWSETS (Enrollment & Photo Management)
 # =============================================================================
 
-class StudentEnrollmentViewSet(viewsets.ModelViewSet):
+def _restrict_to_own_students(queryset, request, student_path):
+    """Students see only themselves, parents only their linked children; staff/admin see all."""
+    role = get_role(request.user)
+    if role == 'student':
+        return queryset.filter(**{f'{student_path}user_profile__user': request.user})
+    if role == 'parent':
+        return queryset.filter(**{f'{student_path}studentparent__parent__user_profile__user': request.user})
+    return queryset
+
+
+class StudentEnrollmentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for StudentEnrollment management.
 
@@ -2161,6 +3129,8 @@ class StudentEnrollmentViewSet(viewsets.ModelViewSet):
     - Write: Admin only
     """
     permission_classes = [IsAuthenticated]
+    tenant_lookup = 'student__organization'
+    queryset = StudentEnrollment.objects.all()
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['student__first_name', 'student__last_name', 'student__admission_number']
     ordering_fields = ['enrolled_date', 'roll_number', 'created_at']
@@ -2174,9 +3144,10 @@ class StudentEnrollmentViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         from .models import StudentEnrollment
 
-        queryset = StudentEnrollment.objects.select_related(
+        queryset = scope_by_organization(StudentEnrollment.objects.select_related(
             'student', 'section', 'section__grade', 'academic_year', 'enrolled_by'
-        ).all()
+        ).all(), self.request, self.tenant_lookup)
+        queryset = _restrict_to_own_students(queryset, self.request, 'student__')
 
         # Apply filters
         student_id = self.request.query_params.get('student', None)
@@ -2201,8 +3172,10 @@ class StudentEnrollmentViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         """Admin only for create/update/delete, authenticated for read"""
         if self.action in ['create', 'update', 'partial_update', 'destroy', 'promote', 'transfer_section', 'withdraw']:
-            return [IsAdminOrStaff()]
-        return [IsAuthenticated()]
+            self.permission_classes = [IsSchoolAdmin]
+        else:
+            self.permission_classes = [IsAuthenticated]
+        return super().get_permissions()
 
     def destroy(self, request, *args, **kwargs):
         """Prevent direct deletion - use withdraw action instead"""
@@ -2242,17 +3215,35 @@ class StudentEnrollmentViewSet(viewsets.ModelViewSet):
             )
 
         try:
-            target_section = Section.objects.get(id=target_section_id)
-            target_academic_year = AcademicYear.objects.get(id=target_academic_year_id)
-        except (Section.DoesNotExist, AcademicYear.DoesNotExist) as e:
+            target_section = _org_sections(request).get(id=target_section_id)
+            target_academic_year = scope_by_organization(AcademicYear.objects.all(), request).get(
+                id=target_academic_year_id)
+        except (Section.DoesNotExist, AcademicYear.DoesNotExist, ValueError, ValidationError) as e:
             return Response(
-                {'error': str(e)},
+                {'error': 'Target section or academic year not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
+
+        if target_section.academic_year_id != target_academic_year.id:
+            return Response(
+                {'error': 'Target section does not belong to the target academic year'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        if (target_academic_year.id == enrollment.academic_year_id or
+                StudentEnrollment.objects.filter(
+                    student=enrollment.student, academic_year=target_academic_year).exists()):
+            return Response(
+                {'error': 'Student is already enrolled in the target academic year. '
+                          'Use transfer-section to change sections within a year.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        if roll_number is None or str(roll_number).strip() == '':
+            roll_number = enrollment.student.roll_number or ''
 
         with transaction.atomic():
             # Mark current enrollment as promoted
             enrollment.status = 'promoted'
+            enrollment.exit_reason = 'promoted'
             enrollment.is_current = False
             enrollment.exit_date = date.today()
             enrollment.save()
@@ -2260,9 +3251,10 @@ class StudentEnrollmentViewSet(viewsets.ModelViewSet):
             # Create new enrollment
             new_enrollment = StudentEnrollment.objects.create(
                 student=enrollment.student,
+                grade=target_section.grade,
                 section=target_section,
                 academic_year=target_academic_year,
-                roll_number=roll_number,
+                roll_number=str(roll_number),
                 enrolled_date=enrolled_date,
                 status='active',
                 is_current=True,
@@ -2310,44 +3302,44 @@ class StudentEnrollmentViewSet(viewsets.ModelViewSet):
             )
 
         try:
-            target_section = Section.objects.get(id=target_section_id)
-        except Section.DoesNotExist:
+            target_section = _org_sections(request).get(id=target_section_id)
+        except (Section.DoesNotExist, ValueError, ValidationError):
             return Response(
                 {'error': 'Target section not found'},
                 status=status.HTTP_404_NOT_FOUND
             )
 
+        # A student still in the class pool has no section to transfer from
+        if enrollment.section is None:
+            return Response(
+                {'error': 'Student is in the class pool and has no section yet. Assign a section instead.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         # Validate same grade
-        if target_section.grade != enrollment.section.grade:
+        if target_section.grade_id != enrollment.section.grade_id:
             return Response(
                 {'error': 'Target section must be in the same grade. Use promote action for different grades.'},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        # One enrollment per student per academic year: the enrollment moves to
+        # the new section (the move is kept in its notes).
         with transaction.atomic():
-            # Mark current enrollment as transferred
-            enrollment.status = 'transferred'
-            enrollment.is_current = False
-            enrollment.exit_date = date.today()
-            enrollment.notes = f"{enrollment.notes}\nTransferred to {target_section.full_name}. Reason: {reason}".strip()
+            old_section_name = enrollment.section.full_name
+            enrollment.section = target_section
+            if roll_number is not None and str(roll_number).strip() != '':
+                enrollment.roll_number = str(roll_number)
+            note = f"Transferred from {old_section_name} to {target_section.full_name} on {date.today().isoformat()}. Reason: {reason}"
+            enrollment.notes = f"{enrollment.notes}\n{note}".strip()
             enrollment.save()
-
-            # Create new enrollment
-            new_enrollment = StudentEnrollment.objects.create(
-                student=enrollment.student,
-                section=target_section,
-                academic_year=enrollment.academic_year,
-                roll_number=roll_number,
-                enrolled_date=date.today(),
-                status='active',
-                is_current=True,
-                enrolled_by=request.user.profile if hasattr(request.user, 'profile') else None,
-                notes=f"Transferred from {enrollment.section.full_name}. Reason: {reason}"
-            )
+            new_enrollment = enrollment
 
             # Update student's current_section
             enrollment.student.current_section = target_section
-            enrollment.student.save(update_fields=['current_section'])
+            if enrollment.roll_number:
+                enrollment.student.roll_number = enrollment.roll_number
+            enrollment.student.save(update_fields=['current_section', 'roll_number'])
 
         from .serializers import StudentEnrollmentSerializer
         serializer = StudentEnrollmentSerializer(new_enrollment)
@@ -2388,6 +3380,7 @@ class StudentEnrollmentViewSet(viewsets.ModelViewSet):
 
         with transaction.atomic():
             enrollment.status = 'withdrawn'
+            enrollment.exit_reason = 'dropped'
             enrollment.is_current = False
             enrollment.exit_date = exit_date
             enrollment.notes = f"{enrollment.notes}\nWithdrawn. Reason: {reason}".strip()
@@ -2406,7 +3399,7 @@ class StudentEnrollmentViewSet(viewsets.ModelViewSet):
         })
 
 
-class StudentPhotoViewSet(viewsets.ModelViewSet):
+class StudentPhotoViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for StudentPhoto management with approval workflow.
 
@@ -2428,6 +3421,8 @@ class StudentPhotoViewSet(viewsets.ModelViewSet):
     - Approve/Reject: Admin only
     """
     permission_classes = [IsAuthenticated]
+    tenant_lookup = 'student__organization'
+    queryset = StudentPhoto.objects.all()
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['student__first_name', 'student__last_name', 'student__admission_number']
     ordering_fields = ['uploaded_at', 'approved_at']
@@ -2441,9 +3436,10 @@ class StudentPhotoViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         from .models import StudentPhoto
 
-        queryset = StudentPhoto.objects.select_related(
+        queryset = scope_by_organization(StudentPhoto.objects.select_related(
             'student', 'academic_year', 'uploaded_by', 'approved_by'
-        ).all()
+        ).all(), self.request, self.tenant_lookup)
+        queryset = _restrict_to_own_students(queryset, self.request, 'student__')
 
         # Apply filters
         student_id = self.request.query_params.get('student', None)
@@ -2470,10 +3466,12 @@ class StudentPhotoViewSet(viewsets.ModelViewSet):
         - Approve/Reject/Expire: Admin only
         """
         if self.action in ['approve', 'reject', 'expire_old', 'pending_approval']:
-            return [IsAdminOrStaff()]
+            self.permission_classes = [IsSchoolAdmin]
         elif self.action in ['create', 'update', 'partial_update', 'destroy']:
-            return [IsAdminOrStaff()]  # Can be refined later for teachers
-        return [IsAuthenticated()]
+            self.permission_classes = [IsAdminOrStaff]  # teachers may upload; approval stays admin-only
+        else:
+            self.permission_classes = [IsAuthenticated]
+        return super().get_permissions()
 
     @action(detail=True, methods=['post'], url_path='approve')
     def approve(self, request, pk=None):
@@ -2571,19 +3569,19 @@ class StudentPhotoViewSet(viewsets.ModelViewSet):
         academic_year_id = request.data.get('academic_year_id')
         exclude_current = request.data.get('exclude_current', True)
 
-        queryset = StudentPhoto.objects.filter(status='approved')
+        queryset = self.get_queryset().filter(status='approved')
 
         if exclude_current:
             queryset = queryset.filter(is_current=False)
 
         if academic_year_id:
             try:
-                academic_year = AcademicYear.objects.get(id=academic_year_id)
+                academic_year = scope_by_organization(AcademicYear.objects.all(), request).get(id=academic_year_id)
                 # Expire all photos from years before the specified year
                 queryset = queryset.filter(
                     academic_year__start_date__lt=academic_year.start_date
                 )
-            except AcademicYear.DoesNotExist:
+            except (AcademicYear.DoesNotExist, ValueError, ValidationError):
                 return Response(
                     {'error': 'Academic year not found'},
                     status=status.HTTP_404_NOT_FOUND
@@ -2607,7 +3605,7 @@ class StudentPhotoViewSet(viewsets.ModelViewSet):
         """
         from .models import StudentPhoto
 
-        pending_photos = StudentPhoto.objects.filter(
+        pending_photos = self.get_queryset().filter(
             status='pending'
         ).select_related(
             'student', 'academic_year', 'uploaded_by'
@@ -2652,7 +3650,7 @@ class StudentPhotoMixin:
         academic_year_id = request.data.get('academic_year_id')
 
         if not academic_year_id:
-            academic_year = get_current_academic_year()
+            academic_year = get_current_academic_year(getattr(request, 'organization', None))
             academic_year_id = academic_year.id
 
         # Prepare data for serializer
@@ -2759,7 +3757,7 @@ class StudentPhotoMixin:
 # PHASE C: TEACHER ASSIGNMENT VIEWSETS
 # =============================================================================
 
-class ClassTeacherViewSet(viewsets.ModelViewSet):
+class ClassTeacherViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for ClassTeacher assignment management.
 
@@ -2778,8 +3776,16 @@ class ClassTeacherViewSet(viewsets.ModelViewSet):
     - Authenticated users for all operations
     """
     permission_classes = [IsAuthenticated]
+    tenant_lookup = 'academic_year__organization'
+    queryset = ClassTeacher.objects.all()
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
-    search_fields = ['teacher__first_name', 'teacher__last_name', 'section__name']
+    search_fields = ['teacher__user__first_name', 'teacher__user__last_name', 'section__name']
+
+    def get_permissions(self):
+        # Everyone in the school may look; only school admins assign teachers
+        write = self.action in ('create', 'update', 'partial_update', 'destroy')
+        self.permission_classes = [IsSchoolAdmin] if write else [IsAuthenticated]
+        return super().get_permissions()
     ordering_fields = ['section__grade__display_order', 'section__name', 'assigned_at']
 
     def get_serializer_class(self):
@@ -2799,10 +3805,10 @@ class ClassTeacherViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         from .models import ClassTeacher
 
-        queryset = ClassTeacher.objects.select_related(
+        queryset = scope_by_organization(ClassTeacher.objects.select_related(
             'section', 'section__grade', 'teacher', 'teacher__user',
             'academic_year', 'assigned_by'
-        ).all()
+        ).all(), self.request, self.tenant_lookup)
 
         # Apply filters
         academic_year_id = self.request.query_params.get('academic_year', None)
@@ -2853,7 +3859,7 @@ class ClassTeacherViewSet(viewsets.ModelViewSet):
         academic_year_id = request.query_params.get('academic_year')
 
         if not academic_year_id:
-            academic_year = get_current_academic_year()
+            academic_year = get_current_academic_year(getattr(request, 'organization', None))
             academic_year_id = academic_year.id
         else:
             try:
@@ -2949,7 +3955,7 @@ class ClassTeacherViewSet(viewsets.ModelViewSet):
         academic_year_id = request.query_params.get('academic_year')
 
         if not academic_year_id:
-            academic_year = get_current_academic_year()
+            academic_year = get_current_academic_year(getattr(request, 'organization', None))
             academic_year_id = academic_year.id
         else:
             try:
@@ -3003,7 +4009,7 @@ class ClassTeacherViewSet(viewsets.ModelViewSet):
         })
 
 
-class SubjectTeacherViewSet(viewsets.ModelViewSet):
+class SubjectTeacherViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for SubjectTeacher assignment management.
 
@@ -3024,13 +4030,21 @@ class SubjectTeacherViewSet(viewsets.ModelViewSet):
     - Authenticated users for all operations
     """
     permission_classes = [IsAuthenticated]
+    tenant_lookup = 'academic_year__organization'
+    queryset = SubjectTeacher.objects.all()
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = [
-        'teacher__first_name', 'teacher__last_name',
+        'teacher__user__first_name', 'teacher__user__last_name',
         'subject__name', 'subject__code',
         'section__name'
     ]
     ordering_fields = ['section__grade__display_order', 'section__name', 'subject__name', 'assigned_at']
+
+    def get_permissions(self):
+        # Everyone in the school may look; only school admins assign teachers
+        write = self.action in ('create', 'update', 'partial_update', 'destroy', 'toggle_active')
+        self.permission_classes = [IsSchoolAdmin] if write else [IsAuthenticated]
+        return super().get_permissions()
 
     def get_serializer_class(self):
         from .serializers import (
@@ -3049,10 +4063,10 @@ class SubjectTeacherViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         from .models import SubjectTeacher
 
-        queryset = SubjectTeacher.objects.select_related(
+        queryset = scope_by_organization(SubjectTeacher.objects.select_related(
             'section', 'section__grade', 'subject', 'teacher', 'teacher__user',
             'academic_year', 'assigned_by'
-        ).all()
+        ).all(), self.request, self.tenant_lookup)
 
         # Apply filters
         academic_year_id = self.request.query_params.get('academic_year', None)
@@ -3117,7 +4131,7 @@ class SubjectTeacherViewSet(viewsets.ModelViewSet):
         teacher_id = request.query_params.get('teacher')
 
         if not academic_year_id:
-            academic_year = get_current_academic_year()
+            academic_year = get_current_academic_year(getattr(request, 'organization', None))
             academic_year_id = academic_year.id
         else:
             try:
@@ -3221,7 +4235,7 @@ class SubjectTeacherViewSet(viewsets.ModelViewSet):
         subject_id = request.query_params.get('subject')
 
         if not academic_year_id:
-            academic_year = get_current_academic_year()
+            academic_year = get_current_academic_year(getattr(request, 'organization', None))
             academic_year_id = academic_year.id
         else:
             try:
@@ -3310,7 +4324,7 @@ class SubjectTeacherViewSet(viewsets.ModelViewSet):
 # ROOM LAYOUT & SEATING ARRANGEMENT VIEWSETS
 # =============================================================================
 
-class RoomLayoutViewSet(viewsets.ModelViewSet):
+class RoomLayoutViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for managing room layout templates.
 
@@ -3324,7 +4338,7 @@ class RoomLayoutViewSet(viewsets.ModelViewSet):
     ordering_fields = ['name', 'rows', 'columns', 'created_at']
 
     def get_queryset(self):
-        queryset = RoomLayout.objects.all()
+        queryset = scope_by_organization(RoomLayout.objects.all(), self.request)
         is_active = self.request.query_params.get('is_active')
         if is_active is not None:
             queryset = queryset.filter(is_active=is_active.lower() == 'true')
@@ -3336,9 +4350,9 @@ class RoomLayoutViewSet(viewsets.ModelViewSet):
         return RoomLayoutDetailSerializer
 
     def get_permissions(self):
-        if self.action in ['create', 'update', 'partial_update', 'destroy', 'duplicate']:
-            return [IsAdminOrStaff()]
-        return [IsAuthenticated()]
+        writes = ['create', 'update', 'partial_update', 'destroy', 'duplicate']
+        self.permission_classes = [IsAdminOrStaff] if self.action in writes else [IsAuthenticated]
+        return super().get_permissions()
 
     def destroy(self, request, *args, **kwargs):
         """Prevent deletion if layout is assigned to any section."""
@@ -3364,7 +4378,8 @@ class RoomLayoutViewSet(viewsets.ModelViewSet):
         new_name = request.data.get('name', f"{original.name} (Copy)")
 
         with transaction.atomic():
-            new_layout = RoomLayout.objects.create(
+            new_layout = RoomLayout.all_objects.create(
+                organization=original.organization,
                 name=new_name,
                 rows=original.rows,
                 columns=original.columns,
@@ -3387,7 +4402,7 @@ class RoomLayoutViewSet(viewsets.ModelViewSet):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
-class SeatingAssignmentViewSet(viewsets.ModelViewSet):
+class SeatingAssignmentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for managing seating assignments.
 
@@ -3399,11 +4414,51 @@ class SeatingAssignmentViewSet(viewsets.ModelViewSet):
     serializer_class = SeatingAssignmentSerializer
     filter_backends = [filters.OrderingFilter]
     ordering_fields = ['desk__row', 'desk__column', 'position']
+    tenant_lookup = 'section__academic_year__organization'
+    permission_classes = [IsAuthenticated]
+
+    def _scoped_desk(self, desk_id):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            return scope_by_organization(
+                Desk.objects.select_related('room_layout'), self.request, 'room_layout__organization'
+            ).filter(id=desk_id).first()
+        except (DjangoValidationError, ValueError):
+            return None
+
+    def _scoped_assignment(self, assignment_id):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            return self.get_queryset().filter(id=assignment_id).first()
+        except (DjangoValidationError, ValueError):
+            return None
+
+    @staticmethod
+    def _parse_position(raw):
+        try:
+            return int(raw), None
+        except (TypeError, ValueError):
+            return None, Response({'error': 'position must be an integer'}, status=status.HTTP_400_BAD_REQUEST)
+
+    def _check_payload_school(self, serializer):
+        data = serializer.validated_data
+        ensure_same_organization(self.request, data.get('section'), attr='academic_year.organization_id')
+        ensure_same_organization(self.request, data.get('student'))
+        ensure_same_organization(self.request, data.get('desk'), attr='room_layout.organization_id')
+
+    def perform_create(self, serializer):
+        self._check_payload_school(serializer)
+        super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        self._check_payload_school(serializer)
+        super().perform_update(serializer)
 
     def get_queryset(self):
         queryset = SeatingAssignment.objects.select_related(
             'student', 'desk', 'section'
         ).all()
+        queryset = scope_by_organization(queryset, self.request, self.tenant_lookup)
 
         section_id = self.request.query_params.get('section')
         if section_id:
@@ -3412,11 +4467,10 @@ class SeatingAssignmentViewSet(viewsets.ModelViewSet):
         return queryset.order_by('desk__row', 'desk__column', 'position')
 
     def get_permissions(self):
-        if self.action in ['create', 'update', 'partial_update', 'destroy',
-                           'auto_assign', 'swap', 'clear', 'assign', 'unassign',
-                           'move']:
-            return [IsAdminOrStaff()]
-        return [IsAuthenticated()]
+        writes = ['create', 'update', 'partial_update', 'destroy',
+                  'auto_assign', 'swap', 'clear', 'assign', 'unassign', 'move']
+        self.permission_classes = [IsAdminOrStaff] if self.action in writes else [IsAuthenticated]
+        return super().get_permissions()
 
     @action(detail=False, methods=['post'], url_path='auto-assign')
     def auto_assign(self, request):
@@ -3442,9 +4496,8 @@ class SeatingAssignmentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        try:
-            section = Section.objects.get(id=section_id)
-        except Section.DoesNotExist:
+        section = _scoped_section(request, section_id)
+        if section is None:
             return Response(
                 {'error': 'Section not found'},
                 status=status.HTTP_404_NOT_FOUND
@@ -3563,10 +4616,9 @@ class SeatingAssignmentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        try:
-            a1 = SeatingAssignment.objects.get(id=id1)
-            a2 = SeatingAssignment.objects.get(id=id2)
-        except SeatingAssignment.DoesNotExist:
+        a1 = self._scoped_assignment(id1)
+        a2 = self._scoped_assignment(id2)
+        if a1 is None or a2 is None:
             return Response(
                 {'error': 'One or both assignments not found'},
                 status=status.HTTP_404_NOT_FOUND
@@ -3619,9 +4671,8 @@ class SeatingAssignmentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        try:
-            section = Section.objects.get(id=section_id)
-        except Section.DoesNotExist:
+        section = _scoped_section(request, section_id)
+        if section is None:
             return Response(
                 {'error': 'Section not found'},
                 status=status.HTTP_404_NOT_FOUND
@@ -3657,20 +4708,31 @@ class SeatingAssignmentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        try:
-            section = Section.objects.get(id=section_id)
-        except Section.DoesNotExist:
+        section = _scoped_section(request, section_id)
+        if section is None:
             return Response({'error': 'Section not found'}, status=status.HTTP_404_NOT_FOUND)
 
-        try:
-            desk = Desk.objects.get(id=desk_id)
-        except Desk.DoesNotExist:
+        desk = self._scoped_desk(desk_id)
+        if desk is None:
             return Response({'error': 'Desk not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        if section.room_layout_id != desk.room_layout_id:
+            return Response({'error': "Desk does not belong to this section's room layout"},
+                            status=status.HTTP_400_BAD_REQUEST)
 
         if not desk.is_active:
             return Response({'error': 'Cannot assign to an inactive desk (aisle)'}, status=status.HTTP_400_BAD_REQUEST)
 
-        position = int(position)
+        student = scope_by_organization(Student.objects.all(), request).filter(id=student_id).first()
+        if student is None:
+            return Response({'error': 'Student not found'}, status=status.HTTP_404_NOT_FOUND)
+        if student.current_section_id != section.id:
+            return Response({'error': 'Student does not belong to this section'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        position, error = self._parse_position(position)
+        if error:
+            return error
         if position < 1 or position > desk.capacity:
             return Response(
                 {'error': f'Position must be between 1 and {desk.capacity}'},
@@ -3700,7 +4762,7 @@ class SeatingAssignmentViewSet(viewsets.ModelViewSet):
         assignment = SeatingAssignment.objects.create(
             section=section,
             desk=desk,
-            student_id=student_id,
+            student=student,
             position=position,
         )
 
@@ -3723,9 +4785,8 @@ class SeatingAssignmentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        try:
-            assignment = SeatingAssignment.objects.get(id=assignment_id)
-        except SeatingAssignment.DoesNotExist:
+        assignment = self._scoped_assignment(assignment_id)
+        if assignment is None:
             return Response(
                 {'error': 'Assignment not found'},
                 status=status.HTTP_404_NOT_FOUND
@@ -3759,20 +4820,24 @@ class SeatingAssignmentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        try:
-            assignment = SeatingAssignment.objects.get(id=assignment_id)
-        except SeatingAssignment.DoesNotExist:
+        assignment = self._scoped_assignment(assignment_id)
+        if assignment is None:
             return Response({'error': 'Assignment not found'}, status=status.HTTP_404_NOT_FOUND)
 
-        try:
-            desk = Desk.objects.get(id=desk_id)
-        except Desk.DoesNotExist:
+        desk = self._scoped_desk(desk_id)
+        if desk is None:
             return Response({'error': 'Desk not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        if assignment.section.room_layout_id != desk.room_layout_id:
+            return Response({'error': "Desk does not belong to this section's room layout"},
+                            status=status.HTTP_400_BAD_REQUEST)
 
         if not desk.is_active:
             return Response({'error': 'Cannot move to an inactive desk'}, status=status.HTTP_400_BAD_REQUEST)
 
-        position = int(position)
+        position, error = self._parse_position(position)
+        if error:
+            return error
         if position < 1 or position > desk.capacity:
             return Response(
                 {'error': f'Position must be between 1 and {desk.capacity}'},
@@ -3797,4 +4862,473 @@ class SeatingAssignmentViewSet(viewsets.ModelViewSet):
         return Response({
             'message': 'Student moved successfully',
             'assignment': SeatingAssignmentSerializer(assignment, context={'request': request}).data,
+        })
+
+
+# =============================================================================
+# PARENT DASHBOARD ANALYTICS
+# =============================================================================
+
+class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
+    """
+    Parent Dashboard Analytics ViewSet
+
+    Provides endpoints for parents to view their children's academic performance,
+    attendance, and other relevant information.
+
+    Requirements (FR49-FR52):
+    - FR49: Parents view child attendance trends
+    - FR50: Parents view academic performance (marks, grades)
+    - FR51: Compare performance across subjects
+    - FR52: View fee payment status and history
+
+    Only parents may use it, and only for children linked to their own Parent record.
+    """
+    permission_classes = [IsParent]
+
+    def _get_parent_children(self, user):
+        """Get all active children linked to the parent user (same school only)"""
+        organization = getattr(self.request, 'organization', None)
+        if organization is None:
+            return Student.objects.none()
+        try:
+            profile = user.profile
+        except Exception:
+            return Student.objects.none()
+
+        parent = Parent.all_objects.filter(user_profile=profile, organization=organization).first()
+        if parent is None:
+            # Fallback for a Parent row that has no login yet: match on the account's
+            # e-mail / phone, but never on blank values and never another login's row.
+            match = Q()
+            if user.email:
+                match |= Q(email__iexact=user.email)
+            if profile.phone:
+                match |= Q(phone=profile.phone)
+            if not match:
+                return Student.objects.none()
+            candidates = Parent.all_objects.filter(
+                match, organization=organization, user_profile__isnull=True, is_active=True
+            )
+            student_ids = candidates.values_list('students__id', flat=True)
+            return Student.all_objects.filter(
+                id__in=[s for s in student_ids if s], status='active', organization=organization
+            )
+        return parent.students.filter(status='active', organization=organization)
+
+    @action(detail=False, methods=['get'])
+    def my_children(self, request):
+        """
+        Get list of children associated with the parent
+
+        GET /api/academics/parent-dashboard/my_children/
+        """
+        children = self._get_parent_children(request.user)
+
+        children_data = []
+        for child in children:
+            children_data.append({
+                'id': str(child.id),
+                'name': f"{child.first_name} {child.last_name}",
+                'admission_number': child.admission_number,
+                'section': child.current_section.full_name if child.current_section else None,
+                'grade': child.current_section.grade.name if child.current_section and child.current_section.grade else None,
+                'photo_url': child.photo.url if child.photo else None,
+                'status': child.status,
+            })
+
+        return Response({
+            'children': children_data,
+            'count': len(children_data)
+        })
+
+    @action(detail=False, methods=['get'], url_path='attendance/(?P<student_id>[^/.]+)')
+    def attendance_summary(self, request, student_id=None):
+        """
+        Get attendance summary for a child
+
+        GET /api/academics/parent-dashboard/attendance/<student_id>/
+        Query params: ?academic_year=<uuid>&month=<1-12>
+        """
+        children = self._get_parent_children(request.user)
+        if not children.filter(id=student_id).exists():
+            return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
+
+        try:
+            student = Student.objects.get(id=student_id)
+        except Student.DoesNotExist:
+            return Response({'error': 'Student not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        academic_year_id = request.query_params.get('academic_year')
+        month = request.query_params.get('month')
+
+        # Get current academic year if not provided
+        if not academic_year_id:
+            current_year = AcademicYear.objects.filter(is_current=True).first()
+            if current_year:
+                academic_year_id = str(current_year.id)
+
+        attendance_qs = Attendance.objects.filter(student=student)
+        if academic_year_id:
+            attendance_qs = attendance_qs.filter(academic_year_id=academic_year_id)
+        if month:
+            attendance_qs = attendance_qs.filter(date__month=int(month))
+
+        # Calculate statistics
+        total = attendance_qs.count()
+        present = attendance_qs.filter(status='present').count()
+        absent = attendance_qs.filter(status='absent').count()
+        late = attendance_qs.filter(status='late').count()
+        excused = attendance_qs.filter(status='excused').count()
+
+        attendance_percentage = (present / total * 100) if total > 0 else 0
+
+        # Monthly trend
+        monthly_trend = []
+        attendance_by_month = attendance_qs.values('date__month').annotate(
+            total=Count('id'),
+            present=Count('id', filter=Q(status='present')),
+            absent=Count('id', filter=Q(status='absent'))
+        ).order_by('date__month')
+
+        for item in attendance_by_month:
+            monthly_trend.append({
+                'month': item['date__month'],
+                'total': item['total'],
+                'present': item['present'],
+                'absent': item['absent'],
+                'percentage': round(item['present'] / item['total'] * 100, 2) if item['total'] > 0 else 0
+            })
+
+        # Recent absences
+        recent_absences = attendance_qs.filter(status='absent').select_related('session').order_by('-date')[:10]
+        absences_list = [
+            {
+                'date': a.date.isoformat(),
+                'session_type': (a.session.code if a.session else ""),
+                'remarks': a.remarks or ''
+            }
+            for a in recent_absences
+        ]
+
+        # Per-day records (used by the parent attendance calendar)
+        year = request.query_params.get('year')
+        records_qs = attendance_qs.select_related('session')
+        if year:
+            records_qs = records_qs.filter(date__year=int(year))
+        daily_records = [
+            {'date': r.date.isoformat(), 'status': r.status}
+            for r in records_qs.order_by('date')[:400]
+        ] if month else []
+
+        return Response({
+            'student_id': str(student.id),
+            'student_name': f"{student.first_name} {student.last_name}",
+            'records': daily_records,
+            'summary': {
+                'total_days': total,
+                'present': present,
+                'absent': absent,
+                'late': late,
+                'excused': excused,
+                'attendance_percentage': round(attendance_percentage, 2)
+            },
+            'monthly_trend': monthly_trend,
+            'recent_absences': absences_list
+        })
+
+    @action(detail=False, methods=['get'], url_path='library/(?P<student_id>[^/.]+)')
+    def library_issues(self, request, student_id=None):
+        """
+        Active library issues for a child
+
+        GET /api/academics/parent-dashboard/library/<student_id>/
+        """
+        children = self._get_parent_children(request.user)
+        student = children.filter(id=student_id).select_related('user_profile__user').first()
+        if student is None:
+            return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
+
+        from library.models import BookIssue
+        from library.serializers import BookIssueSerializer
+
+        borrower = student.user_profile.user if student.user_profile else None
+        issues = BookIssue.objects.none()
+        if borrower:
+            issues = BookIssue.objects.filter(
+                borrower=borrower, returned_date__isnull=True
+            ).select_related('book_copy__book', 'borrower', 'issued_by').order_by('due_date')
+        return Response({
+            'results': BookIssueSerializer(issues, many=True, context={'request': request}).data,
+            'has_library_account': borrower is not None,
+        })
+
+    @action(detail=False, methods=['get'], url_path='academics/(?P<student_id>[^/.]+)')
+    def academic_performance(self, request, student_id=None):
+        """
+        Get academic performance for a child
+
+        GET /api/academics/parent-dashboard/academics/<student_id>/
+        Query params: ?academic_year=<uuid>&exam_type=<uuid>
+        """
+        children = self._get_parent_children(request.user)
+        if not children.filter(id=student_id).exists():
+            return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
+
+        try:
+            student = Student.objects.get(id=student_id)
+        except Student.DoesNotExist:
+            return Response({'error': 'Student not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        academic_year_id = request.query_params.get('academic_year')
+        exam_type_id = request.query_params.get('exam_type')
+
+        # Parents only see marks of exams that have been published
+        marks_qs = StudentMark.objects.filter(student=student, exam__is_published=True).select_related(
+            'exam', 'exam__subject', 'exam__exam_type'
+        )
+
+        if academic_year_id:
+            marks_qs = marks_qs.filter(exam__academic_year_id=academic_year_id)
+        if exam_type_id:
+            marks_qs = marks_qs.filter(exam__exam_type_id=exam_type_id)
+
+        # Overall statistics
+        overall_stats = marks_qs.filter(marks_obtained__isnull=False).aggregate(
+            average=Avg('percentage'),
+            highest=Max('percentage'),
+            lowest=Min('percentage'),
+            total_exams=Count('id')
+        )
+
+        # Subject-wise performance
+        subject_performance = []
+        subject_stats = marks_qs.filter(marks_obtained__isnull=False).values(
+            'exam__subject__id', 'exam__subject__name'
+        ).annotate(
+            average=Avg('percentage'),
+            highest=Max('percentage'),
+            lowest=Min('percentage'),
+            total=Count('id')
+        ).order_by('-average')
+
+        for stat in subject_stats:
+            subject_performance.append({
+                'subject_id': str(stat['exam__subject__id']),
+                'subject_name': stat['exam__subject__name'],
+                'average': round(stat['average'] or 0, 2),
+                'highest': round(stat['highest'] or 0, 2),
+                'lowest': round(stat['lowest'] or 0, 2),
+                'exams_taken': stat['total']
+            })
+
+        # Exam-wise results
+        exam_results = []
+        for mark in marks_qs.order_by('-exam__exam_date', 'exam__subject__name'):
+            exam_results.append({
+                'exam_id': str(mark.exam.id),
+                'exam_name': mark.exam.name,
+                'exam_type': mark.exam.exam_type.name,
+                'subject': mark.exam.subject.name,
+                'date': mark.exam.exam_date.isoformat() if mark.exam.exam_date else None,
+                'marks_obtained': float(mark.marks_obtained) if mark.marks_obtained else None,
+                'max_marks': float(mark.exam.max_marks),
+                'percentage': float(mark.percentage) if mark.percentage else None,
+                'grade': mark.grade,
+                'is_absent': mark.is_absent,
+                'remarks': mark.remarks or ''
+            })
+
+        # Grade distribution
+        grade_distribution = marks_qs.filter(grade__isnull=False).values('grade').annotate(
+            count=Count('id')
+        ).order_by('grade')
+
+        return Response({
+            'student_id': str(student.id),
+            'student_name': f"{student.first_name} {student.last_name}",
+            'overall': {
+                'average_percentage': round(overall_stats['average'] or 0, 2),
+                'highest_percentage': round(overall_stats['highest'] or 0, 2),
+                'lowest_percentage': round(overall_stats['lowest'] or 0, 2),
+                'total_exams': overall_stats['total_exams']
+            },
+            'subject_performance': subject_performance,
+            'exam_results': exam_results,
+            'grade_distribution': list(grade_distribution)
+        })
+
+    @action(detail=False, methods=['get'], url_path='fees/(?P<student_id>[^/.]+)')
+    def fee_summary(self, request, student_id=None):
+        """
+        Get fee payment summary for a child
+
+        GET /api/academics/parent-dashboard/fees/<student_id>/
+        Query params: ?academic_year=<uuid>
+        """
+        children = self._get_parent_children(request.user)
+        if not children.filter(id=student_id).exists():
+            return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
+
+        try:
+            student = Student.objects.get(id=student_id)
+        except Student.DoesNotExist:
+            return Response({'error': 'Student not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        academic_year_id = request.query_params.get('academic_year')
+
+        # Import fees models dynamically to avoid circular imports
+        try:
+            from fees.models import StudentFee, FeePayment
+
+            fees_qs = StudentFee.objects.filter(student=student)
+            if academic_year_id:
+                fees_qs = fees_qs.filter(academic_year_id=academic_year_id)
+
+            # Calculate totals
+            total_fees = sum(f.final_amount for f in fees_qs)
+            total_paid = sum(f.paid_amount for f in fees_qs)
+            total_pending = total_fees - total_paid
+
+            # Fee breakdown
+            fee_breakdown = []
+            for fee in fees_qs.select_related('fee_structure__fee_type'):
+                fee_breakdown.append({
+                    'id': str(fee.id),
+                    'fee_type': fee.fee_structure.fee_type.name if fee.fee_structure else 'Unknown',
+                    'amount_due': float(fee.final_amount),
+                    'amount_paid': float(fee.paid_amount),
+                    'balance': float(fee.final_amount - fee.paid_amount),
+                    'status': fee.status,
+                    'due_date': fee.due_date.isoformat() if fee.due_date else None
+                })
+
+            # Recent payments
+            payments = FeePayment.objects.filter(student_fee__student=student).order_by('-payment_date')[:10]
+            recent_payments = [
+                {
+                    'id': str(p.id),
+                    'amount': float(p.amount),
+                    'payment_date': p.payment_date.isoformat(),
+                    'payment_method': p.payment_method,
+                    'receipt_number': p.receipt_number
+                }
+                for p in payments
+            ]
+
+            return Response({
+                'student_id': str(student.id),
+                'student_name': f"{student.first_name} {student.last_name}",
+                'summary': {
+                    'total_fees': float(total_fees),
+                    'total_paid': float(total_paid),
+                    'total_pending': float(total_pending),
+                    'payment_percentage': round(total_paid / total_fees * 100, 2) if total_fees > 0 else 100
+                },
+                'fee_breakdown': fee_breakdown,
+                'recent_payments': recent_payments
+            })
+
+        except ImportError:
+            return Response({
+                'student_id': str(student.id),
+                'student_name': f"{student.first_name} {student.last_name}",
+                'summary': {
+                    'total_fees': 0,
+                    'total_paid': 0,
+                    'total_pending': 0,
+                    'payment_percentage': 100
+                },
+                'fee_breakdown': [],
+                'recent_payments': [],
+                'message': 'Fee module not available'
+            })
+
+    @action(detail=False, methods=['get'], url_path='dashboard/(?P<student_id>[^/.]+)')
+    def child_dashboard(self, request, student_id=None):
+        """
+        Get comprehensive dashboard data for a child
+
+        GET /api/academics/parent-dashboard/dashboard/<student_id>/
+        """
+        children = self._get_parent_children(request.user)
+        if not children.filter(id=student_id).exists():
+            return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
+
+        try:
+            student = Student.objects.get(id=student_id)
+        except Student.DoesNotExist:
+            return Response({'error': 'Student not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        # Get current academic year
+        current_year = AcademicYear.objects.filter(is_current=True).first()
+
+        # Attendance summary (current month)
+        from datetime import date
+        current_month = date.today().month
+        attendance_qs = Attendance.objects.filter(
+            student=student,
+            date__month=current_month
+        )
+        if current_year:
+            attendance_qs = attendance_qs.filter(academic_year=current_year)
+
+        attendance_total = attendance_qs.count()
+        attendance_present = attendance_qs.filter(status='present').count()
+        attendance_percentage = (attendance_present / attendance_total * 100) if attendance_total > 0 else 0
+
+        # Recent marks
+        marks_qs = StudentMark.objects.filter(student=student, exam__is_published=True)
+        if current_year:
+            marks_qs = marks_qs.filter(exam__academic_year=current_year)
+
+        recent_marks = marks_qs.select_related('exam', 'exam__subject').order_by('-exam__exam_date')[:5]
+        recent_results = [
+            {
+                'exam_name': m.exam.name,
+                'subject': m.exam.subject.name,
+                'marks': float(m.marks_obtained) if m.marks_obtained else None,
+                'max_marks': float(m.exam.max_marks),
+                'percentage': float(m.percentage) if m.percentage else None,
+                'grade': m.grade,
+                'date': m.exam.exam_date.isoformat() if m.exam.exam_date else None
+            }
+            for m in recent_marks
+        ]
+
+        # Overall academic average
+        overall_avg = marks_qs.filter(marks_obtained__isnull=False).aggregate(avg=Avg('percentage'))
+
+        # Pending fee amount
+        pending_fees = 0
+        try:
+            from fees.models import StudentFee
+            fees = StudentFee.objects.filter(student=student, status__in=['pending', 'partial', 'overdue'])
+            if current_year:
+                fees = fees.filter(academic_year=current_year)
+            pending_fees = sum(f.final_amount - f.paid_amount for f in fees)
+        except ImportError:
+            pass
+
+        return Response({
+            'student': {
+                'id': str(student.id),
+                'name': f"{student.first_name} {student.last_name}",
+                'admission_number': student.admission_number,
+                'section': student.current_section.full_name if student.current_section else None,
+                'grade': student.current_section.grade.name if student.current_section and student.current_section.grade else None,
+                'photo_url': student.photo.url if student.photo else None,
+            },
+            'attendance': {
+                'current_month_percentage': round(attendance_percentage, 2),
+                'present_days': attendance_present,
+                'total_days': attendance_total
+            },
+            'academics': {
+                'overall_average': round(overall_avg['avg'] or 0, 2),
+                'recent_results': recent_results
+            },
+            'fees': {
+                'pending_amount': float(pending_fees)
+            }
         })

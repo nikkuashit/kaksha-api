@@ -48,3 +48,9 @@ Thumbs.db
 
 # Pipenv
 Pipfile.lock
+
+# Database backups (may contain real student/parent data)
+db.sqlite3.*
+*.sqlite3.bak*
+*.sqlite3.backup
+*.backup

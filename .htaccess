@@ -2,12 +2,11 @@
 
 # Enable Passenger
 PassengerEnabled On
-PassengerAppRoot /home/rmoktvux3m8e/public_html/pallottischoolkorba.edu.in/stvincentpallottischoolkorba-api
-PassengerPython /home/rmoktvux3m8e/virtualenv/pallottischoolkorba.edu.in/stvincentpallottischoolkorba-api/3.11/bin/python3.11
+PassengerAppRoot /home/rmoktvux3m8e/public_html/kaksha.curiositydesk.com/kaksha-api
+PassengerPython /home/rmoktvux3m8e/virtualenv/kaksha.curiositydesk.com/kaksha-api/3.13/bin/python3.13
 
 # CORS headers for API
 <IfModule mod_headers.c>
-    Header set Access-Control-Allow-Origin "*"
     Header set Access-Control-Allow-Methods "GET, POST, PUT, DELETE, PATCH, OPTIONS"
     Header set Access-Control-Allow-Headers "Content-Type, Authorization"
 </IfModule>

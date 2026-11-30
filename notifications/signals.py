@@ -1,0 +1,171 @@
+"""
+Notification Signals
+
+Django signals for triggering automatic push notifications based on events.
+
+Requirements (FR53-FR58):
+- FR53: Send push notifications for critical events
+- FR54: Notify parents when child is marked absent
+- FR55: Send fee payment reminders
+- FR57: Notify parents of new circulars and notices
+"""
+
+import logging
+from django.db.models.signals import post_save
+from django.dispatch import receiver
+from django.conf import settings
+
+from .models import DeviceToken
+from .fcm_service import (
+    FCMService,
+    send_absence_notification,
+    send_circular_notification,
+    send_grade_published_notification,
+)
+
+logger = logging.getLogger(__name__)
+
+
+# ==============================================================================
+# ATTENDANCE SIGNALS (FR54)
+# ==============================================================================
+
+@receiver(post_save, sender='academics.Attendance')
+def notify_parent_of_absence(sender, instance, created, **kwargs):
+    """
+    FR54: Notify parents when child is marked absent
+
+    Triggered when an attendance record is created with status 'absent'
+    """
+    if not created:
+        return
+
+    if instance.status != 'absent':
+        return
+
+    if not FCMService.is_available():
+        logger.debug("FCM not available, skipping absence notification")
+        return
+
+    try:
+        student = instance.student
+        attendance_date = instance.date.strftime('%B %d, %Y')
+
+        # Get parent device tokens
+        parent_tokens = get_parent_device_tokens(student)
+
+        if parent_tokens:
+            result = send_absence_notification(
+                student_name=student.full_name,
+                parent_tokens=parent_tokens,
+                date=attendance_date
+            )
+            logger.info(
+                f"Sent absence notification for {student.full_name}: "
+                f"{result.get('success_count', 0)} succeeded"
+            )
+
+    except Exception as e:
+        logger.error(f"Failed to send absence notification: {e}")
+
+
+# ==============================================================================
+# GRADE PUBLICATION SIGNALS
+# ==============================================================================
+
+@receiver(post_save, sender='academics.StudentMark')
+def notify_grade_published(sender, instance, created, **kwargs):
+    """
+    Notify parents when exam grades are published
+
+    Triggered when a student mark is created
+    """
+    if not created:
+        # Only notify on creation, not updates
+        return
+
+    if not FCMService.is_available():
+        logger.debug("FCM not available, skipping grade notification")
+        return
+
+    try:
+        # Get student from enrollment
+        student = instance.enrollment.student if hasattr(instance, 'enrollment') else None
+        if not student:
+            return
+
+        exam_name = instance.exam.name if hasattr(instance, 'exam') else "Exam"
+
+        # Get parent device tokens
+        parent_tokens = get_parent_device_tokens(student)
+
+        if parent_tokens:
+            result = send_grade_published_notification(
+                student_name=f"{student.first_name} {student.last_name}",
+                exam_name=exam_name,
+                parent_tokens=parent_tokens
+            )
+            logger.info(
+                f"Sent grade notification for {student.first_name}: "
+                f"{result.get('success_count', 0)} succeeded"
+            )
+
+    except Exception as e:
+        logger.error(f"Failed to send grade notification: {e}")
+
+
+# ==============================================================================
+# HELPER FUNCTIONS
+# ==============================================================================
+
+def _tokens_for_users(user_ids):
+    return list(
+        DeviceToken.objects.filter(
+            user_id__in=user_ids,
+            is_active=True
+        ).values_list('token', flat=True)
+    )
+
+
+def get_parent_device_tokens(student):
+    """
+    Get active FCM device tokens for all parents linked to a student
+    """
+    try:
+        from .targets import parent_user_ids_of_students
+        from academics.models import Student
+        return _tokens_for_users(
+            parent_user_ids_of_students(Student.all_objects.filter(pk=student.pk))
+        )
+    except Exception as e:
+        logger.error(f"Error getting parent device tokens: {e}")
+        return []
+
+
+def get_all_parent_device_tokens(organization):
+    """
+    Get active FCM device tokens for all parent users of ONE school
+    """
+    try:
+        from .targets import parent_user_ids
+        return _tokens_for_users(parent_user_ids(organization))
+    except Exception as e:
+        logger.error(f"Error getting all parent device tokens: {e}")
+        return []
+
+
+def get_class_parent_device_tokens(class_id, organization=None):
+    """
+    Get active FCM device tokens for parents of students in a section.
+    """
+    try:
+        from academics.models import Student
+        from .targets import parent_user_ids_of_students
+
+        students = Student.all_objects.filter(current_section_id=class_id)
+        if organization is not None:
+            students = students.filter(organization=organization)
+        return _tokens_for_users(parent_user_ids_of_students(students))
+    except Exception as e:
+        logger.error(f"Error getting class parent device tokens: {e}")
+        return []

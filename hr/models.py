@@ -15,12 +15,15 @@ from decimal import Decimal
 from datetime import date
 from dateutil.relativedelta import relativedelta
 from django.db import models
+from django.db.models import Q
 from django.contrib.auth.models import User
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.core.exceptions import ValidationError
 
+from tenants.models import TenantScopedModel
 
-class Department(models.Model):
+
+class Department(TenantScopedModel):
     """
     Organizational departments.
     Examples: Chemistry Department, Mathematics Department, Administration, etc.
@@ -32,8 +35,8 @@ class Department(models.Model):
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    name = models.CharField(max_length=100, unique=True)
-    code = models.CharField(max_length=20, unique=True, help_text="Short code e.g., CHEM, MATH, ADMIN")
+    name = models.CharField(max_length=100)
+    code = models.CharField(max_length=20, help_text="Short code e.g., CHEM, MATH, ADMIN")
     department_type = models.CharField(max_length=20, choices=DEPARTMENT_TYPES, default='academic')
     description = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
@@ -43,12 +46,13 @@ class Department(models.Model):
 
     class Meta:
         ordering = ['name']
+        unique_together = [('organization', 'name'), ('organization', 'code')]
 
     def __str__(self):
         return self.name
 
 
-class Designation(models.Model):
+class Designation(TenantScopedModel):
     """
     Job designations/titles with hierarchical levels.
     Examples: Teacher, Senior Teacher, Department Head, Vice Principal, Principal
@@ -61,8 +65,8 @@ class Designation(models.Model):
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    name = models.CharField(max_length=100, unique=True)
-    code = models.CharField(max_length=20, unique=True)
+    name = models.CharField(max_length=100)
+    code = models.CharField(max_length=20)
     category = models.CharField(max_length=20, choices=DESIGNATION_CATEGORIES, default='teaching')
     level = models.PositiveIntegerField(
         default=1,
@@ -80,12 +84,13 @@ class Designation(models.Model):
 
     class Meta:
         ordering = ['-level', 'name']
+        unique_together = [('organization', 'name'), ('organization', 'code')]
 
     def __str__(self):
         return f"{self.name} (Level {self.level})"
 
 
-class EmployeeProfile(models.Model):
+class EmployeeProfile(TenantScopedModel):
     """
     Extended employee profile linking UserProfile with HR data.
     Manages reporting structure, department assignments, and employment details.
@@ -145,7 +150,7 @@ class EmployeeProfile(models.Model):
     )
 
     # Employment Details
-    employee_code = models.CharField(max_length=50, unique=True)
+    employee_code = models.CharField(max_length=50)
     joining_date = models.DateField()
     confirmation_date = models.DateField(null=True, blank=True)
     employment_status = models.CharField(max_length=20, choices=EMPLOYMENT_STATUS, default='active')
@@ -167,6 +172,7 @@ class EmployeeProfile(models.Model):
 
     class Meta:
         ordering = ['user__first_name', 'user__last_name']
+        unique_together = [('organization', 'employee_code')]
         indexes = [
             models.Index(fields=['department']),
             models.Index(fields=['designation']),
@@ -228,14 +234,14 @@ class EmployeeProfile(models.Model):
         return self in reporting_chain
 
 
-class LeaveType(models.Model):
+class LeaveType(TenantScopedModel):
     """
     Types of leave available in the organization.
     Examples: Casual Leave, Sick Leave, Earned Leave, Maternity Leave, etc.
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    name = models.CharField(max_length=100, unique=True)
-    code = models.CharField(max_length=20, unique=True, help_text="Short code e.g., CL, SL, EL")
+    name = models.CharField(max_length=100)
+    code = models.CharField(max_length=20, help_text="Short code e.g., CL, SL, EL")
     description = models.TextField(blank=True)
 
     # Leave Characteristics
@@ -283,6 +289,7 @@ class LeaveType(models.Model):
 
     class Meta:
         ordering = ['display_order', 'name']
+        unique_together = [('organization', 'name'), ('organization', 'code')]
 
     def __str__(self):
         return f"{self.name} ({self.code})"
@@ -761,31 +768,72 @@ class LeaveRequest(models.Model):
         """
         Get the complete approval chain for this request.
         Returns list of employees who need to approve in order.
+
+        Falls back (when no reports_to chain with can_approve_leave exists) to
+        the employee's department head, then to any active school/super admin.
         """
         chain = []
         current = self.employee.reports_to
+        seen = set()
 
-        while current:
+        while current and current.pk not in seen:
+            seen.add(current.pk)
             if current.designation and current.designation.can_approve_leave:
                 chain.append(current)
             current = current.reports_to
 
+        if not chain:
+            fallback = self._get_fallback_approver()
+            if fallback:
+                chain.append(fallback)
+
         return chain
 
+    def _get_fallback_approver(self):
+        """Department head, else any active school_admin/super_admin employee."""
+        # Only ever pick an approver from the SAME school as the employee.
+        active = EmployeeProfile.all_objects.filter(
+            employment_status='active',
+            organization_id=self.employee.organization_id,
+        ).exclude(pk=self.employee_id).select_related('user')
+
+        if self.employee.department_id:
+            head = active.filter(
+                department_id=self.employee.department_id,
+                is_department_head=True
+            ).first()
+            if head:
+                return head
+
+        return active.filter(
+            Q(user__profile__role__in=['school_admin', 'super_admin']) |
+            Q(user__is_superuser=True)
+        ).filter(user__is_active=True).order_by('created_at').first()
+
     def submit(self, user=None):
-        """Submit the leave request for approval."""
+        """Submit the leave request for approval (creates approval records, notifies once)."""
         from django.utils import timezone
+        from .signals import send_leave_request_notification
+
+        approval_chain = self.get_approval_chain()
+        if not approval_chain:
+            raise ValidationError(
+                "No approver available for this request. Please contact HR."
+            )
 
         self.status = 'pending'
         self.submitted_at = timezone.now()
         self.submitted_by = user
-
-        # Set first approver
-        approval_chain = self.get_approval_chain()
-        if approval_chain:
-            self.current_approver = approval_chain[0]
-
+        self.current_approver = approval_chain[0]
         self.save()
+
+        # Create approval records
+        for i, approver in enumerate(approval_chain):
+            LeaveApproval.objects.get_or_create(
+                leave_request=self,
+                approver=approver,
+                defaults={'sequence': i + 1}
+            )
 
         # Update leave balance (mark as pending)
         balance, _ = LeaveBalance.objects.get_or_create(
@@ -796,6 +844,9 @@ class LeaveRequest(models.Model):
         )
         balance.pending += self.total_days
         balance.save()
+
+        # Send notification to approver
+        send_leave_request_notification(self, 'submitted')
 
 
 class LeaveApproval(models.Model):
@@ -841,6 +892,7 @@ class LeaveApproval(models.Model):
     def approve(self, comments=''):
         """Approve this step and move to next approver if any."""
         from django.utils import timezone
+        from .signals import send_leave_approval_notification
 
         self.status = 'approved'
         self.comments = comments
@@ -861,9 +913,18 @@ class LeaveApproval(models.Model):
             # All approved - finalize
             self._finalize_approval()
 
+        # Send notification to employee
+        send_leave_approval_notification(
+            leave_request=self.leave_request,
+            action='approved',
+            approver=self.approver,
+            rejection_reason=''
+        )
+
     def reject(self, comments=''):
         """Reject the leave request."""
         from django.utils import timezone
+        from .signals import send_leave_approval_notification
 
         self.status = 'rejected'
         self.comments = comments
@@ -886,6 +947,14 @@ class LeaveApproval(models.Model):
             balance.save()
         except LeaveBalance.DoesNotExist:
             pass
+
+        # Send notification to employee
+        send_leave_approval_notification(
+            leave_request=self.leave_request,
+            action='rejected',
+            approver=self.approver,
+            rejection_reason=comments
+        )
 
     def _finalize_approval(self):
         """Finalize the approval process when all approvers have approved."""
@@ -963,7 +1032,7 @@ class LeaveBalanceAuditLog(models.Model):
         return f"{self.leave_balance} - {self.action} ({self.days_change:+.1f})"
 
 
-class Holiday(models.Model):
+class Holiday(TenantScopedModel):
     """
     Organization holidays.
     Used for leave calculation and attendance.
@@ -999,7 +1068,7 @@ class Holiday(models.Model):
 
     class Meta:
         ordering = ['date']
-        unique_together = ['name', 'date']
+        unique_together = [('organization', 'name', 'date')]
 
     def __str__(self):
         return f"{self.name} ({self.date})"
@@ -1124,11 +1193,16 @@ class StaffAttendance(models.Model):
 
     def save(self, *args, **kwargs):
         """Calculate hours worked before saving."""
+        # Only auto-manage the check-in/out states. An explicit admin status
+        # (absent / on_leave / half_day) must survive a save even when the row
+        # still carries check-in times.
+        auto_managed = self.status in ('checked_in', 'checked_out')
         if self.check_in_time and self.check_out_time:
             delta = self.check_out_time - self.check_in_time
             self.hours_worked = Decimal(str(delta.total_seconds() / 3600)).quantize(Decimal('0.01'))
-            self.status = 'checked_out'
-        elif self.check_in_time:
+            if auto_managed:
+                self.status = 'checked_out'
+        elif self.check_in_time and auto_managed:
             self.status = 'checked_in'
         super().save(*args, **kwargs)
 
@@ -1160,3 +1234,50 @@ class StaffAttendance(models.Model):
                 'lng': float(self.check_out_longitude)
             }
         return None
+
+
+class AttendanceOverrideRequest(models.Model):
+    """
+    Manual attendance override request for when staff is outside geofence.
+    Staff can request admin approval to mark attendance as valid.
+    """
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    attendance = models.ForeignKey(
+        StaffAttendance,
+        on_delete=models.CASCADE,
+        related_name='override_requests'
+    )
+    reason = models.TextField(help_text="Reason for requesting override")
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+
+    # Admin response
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='attendance_override_reviews'
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    admin_comments = models.TextField(blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['attendance', 'status']),
+            models.Index(fields=['status', 'created_at']),
+        ]
+        verbose_name = 'Attendance Override Request'
+        verbose_name_plural = 'Attendance Override Requests'
+
+    def __str__(self):
+        return f"Override Request - {self.attendance.employee.full_name} ({self.status})"
