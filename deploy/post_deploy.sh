@@ -61,6 +61,9 @@ say "Django system check"
 say "Applying migrations"
 "$PY" manage.py migrate --noinput
 
+# The database holds student and parent data: owner-only access.
+[ -f db.sqlite3 ] && chmod 600 db.sqlite3
+
 say "Collecting static files"
 "$PY" manage.py collectstatic --noinput
 
