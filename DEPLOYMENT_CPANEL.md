@@ -130,12 +130,12 @@ If the live site never reports the new commit within 10 minutes, the run goes re
 ssh-keygen -t ed25519 -N "" -f ~/.ssh/kaksha_api_deploy
 ssh-keygen -t ed25519 -N "" -f ~/.ssh/kaksha_web_deploy
 cat >> ~/.ssh/config <<'EOF'
-Host github-kaksha-api
+Host kaksha-api.github.com
   HostName github.com
   User git
   IdentityFile ~/.ssh/kaksha_api_deploy
   IdentitiesOnly yes
-Host github-kaksha-web
+Host kaksha-web.github.com
   HostName github.com
   User git
   IdentityFile ~/.ssh/kaksha_web_deploy
@@ -144,17 +144,17 @@ EOF
 chmod 600 ~/.ssh/config
 cat ~/.ssh/kaksha_api_deploy.pub      # copy into GitHub: kaksha-api > Settings > Deploy keys (read-only)
 cat ~/.ssh/kaksha_web_deploy.pub      # copy into GitHub: kaksha-web > Settings > Deploy keys (read-only)
-ssh -T git@github-kaksha-api          # expect: "Hi nikkuashit/kaksha-api! You've successfully authenticated"
-ssh -T git@github-kaksha-web          # expect the same for kaksha-web
+ssh -T git@kaksha-api.github.com          # expect: "Hi nikkuashit/kaksha-api! You've successfully authenticated"
+ssh -T git@kaksha-web.github.com          # expect the same for kaksha-web
 ```
 
-GitHub does not allow one key on two repos, which is why there are two keys and two host aliases.
+GitHub does not allow one key on two repos, which is why there are two keys and two host aliases. The aliases contain dots on purpose: cPanel's Git screen rejects a clone URL whose host does not look like a domain name. They are only labels in `~/.ssh/config`; the real connection goes to `github.com`.
 
 **C. Put the repos on cPanel** (**Git Version Control > Create**):
 
 | | API | Web |
 |---|---|---|
-| Clone URL | `git@github-kaksha-api:nikkuashit/kaksha-api.git` | `git@github-kaksha-web:nikkuashit/kaksha-web.git` |
+| Clone URL | `git@kaksha-api.github.com:nikkuashit/kaksha-api.git` | `git@kaksha-web.github.com:nikkuashit/kaksha-web.git` |
 | Repository path | `/home/YOURUSER/repositories/kaksha-api` | `/home/YOURUSER/repositories/kaksha-web` |
 | Branch to use | `main` (default) | **`cpanel-dist`**: see the note below |
 
