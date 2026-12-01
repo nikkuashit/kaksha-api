@@ -10,6 +10,8 @@ returning unscoped data.
 """
 from rest_framework.permissions import BasePermission
 
+from accounts.permissions import get_role, SUPER_ADMIN
+
 from .features import organization_has_feature
 
 
@@ -24,13 +26,16 @@ class IsSameTenant(BasePermission):
         if organization is None:
             return False
 
-        # Platform-level roles (managing multiple orgs) bypass tenant scoping
+        # Platform super admins (managing many schools) may act inside any
+        # school they select. get_role() also recognises a Django superuser who
+        # has no UserProfile, which is exactly what `createsuperuser` makes.
+        role = get_role(request.user)
+        if role == SUPER_ADMIN:
+            return True
+
         profile = getattr(request.user, 'profile', None)
         if profile is None:
             return False
-        if profile.role == 'super_admin':
-            return True
-
         return profile.organization_id == organization.id
 
 
@@ -41,8 +46,7 @@ class IsSuperAdmin(BasePermission):
     def has_permission(self, request, view):
         if not request.user or not request.user.is_authenticated:
             return False
-        profile = getattr(request.user, 'profile', None)
-        return bool(profile and profile.role == 'super_admin')
+        return get_role(request.user) == SUPER_ADMIN
 
 
 class HasFeature(BasePermission):
@@ -77,8 +81,7 @@ class HasFeature(BasePermission):
         if not request.user or not request.user.is_authenticated:
             return False
 
-        profile = getattr(request.user, 'profile', None)
-        if profile and profile.role == 'super_admin':
+        if get_role(request.user) == SUPER_ADMIN:
             return True
 
         organization = getattr(request, 'organization', None)
