@@ -766,10 +766,10 @@ class FeeReportViewSet(ReportsViewSet):
                 'fee_category': fee.fee_structure.fee_type.name,
                 'base_amount': float(fee.amount),
                 'discount_amount': float(fee.discount),
-                'late_fee_amount': float(Decimal('0.00')),
+                'late_fee_amount': float(fee.late_fee_amount),
                 'final_amount': float(fee.final_amount),
                 'paid_amount': float(fee.paid_amount),
-                'balance_due': float((fee.final_amount - fee.paid_amount)),
+                'balance_due': float(fee.amount_due),
                 'status': fee.status,
                 'due_date': fee.due_date,
             })
@@ -852,10 +852,10 @@ class FeeReportViewSet(ReportsViewSet):
                 'fee_category': fee.fee_structure.fee_type.name,
                 'base_amount': float(fee.amount),
                 'discount_amount': float(fee.discount),
-                'late_fee_amount': float(Decimal('0.00')),
+                'late_fee_amount': float(fee.late_fee_amount),
                 'final_amount': float(fee.final_amount),
                 'paid_amount': float(fee.paid_amount),
-                'balance_due': float((fee.final_amount - fee.paid_amount)),
+                'balance_due': float(fee.amount_due),
                 'status': fee.status,
                 'due_date': fee.due_date,
                 'days_overdue': days_overdue_count,
@@ -897,7 +897,7 @@ class AcademicReportViewSet(ReportsViewSet):
             queryset = queryset.filter(student__current_section_id=section_id)
 
         data = []
-        for mark in queryset.select_related('student', 'student__current_section', 'exam', 'exam__subject'):
+        for mark in queryset.select_related('student', 'student__current_section', 'exam', 'exam__subject', 'exam__exam_type'):
             data.append({
                 'student_name': mark.student.full_name,
                 'admission_number': mark.student.admission_number,
@@ -910,6 +910,12 @@ class AcademicReportViewSet(ReportsViewSet):
                 'grade': mark.grade,
                 'is_absent': mark.is_absent,
             })
+
+        # Competition rank by percentage (ties share a rank: 1, 2, 2, 4), within the
+        # filtered result set (so a section filter ranks within that section).
+        scored = sorted((d['percentage'] for d in data if d['percentage'] is not None), reverse=True)
+        for d in data:
+            d['rank'] = scored.index(d['percentage']) + 1 if d['percentage'] is not None else None
 
         serializer = AcademicReportSerializer(data, many=True)
         return Response({
@@ -976,6 +982,9 @@ class AcademicReportViewSet(ReportsViewSet):
         if subject_id:
             queryset = queryset.filter(exam__subject_id=subject_id)
 
+        # Published results only
+        queryset = queryset.filter(exam__is_published=True)
+
         # Group by subject and calculate statistics
         stats = queryset.values('exam__subject__name').annotate(
             total_students=Count('id'),
@@ -984,9 +993,77 @@ class AcademicReportViewSet(ReportsViewSet):
             lowest_marks=Min('marks_obtained'),
         )
 
+        scored = queryset.filter(percentage__isnull=False)
+        passed_q = (Q(exam__passing_marks__isnull=False, marks_obtained__gte=F('exam__passing_marks'))
+                    | Q(exam__passing_marks__isnull=True, percentage__gte=40))
+
+        def r2(v):
+            return round(float(v), 2) if v is not None else None
+
+        trend = []
+        for t in scored.values('exam_id', 'exam__name', 'exam__exam_date', 'exam__exam_type__name').annotate(
+            n=Count('id'), avg_pct=Avg('percentage'), avg_marks=Avg('marks_obtained'),
+            hi=Max('marks_obtained'), lo=Min('marks_obtained'), ok=Count('id', filter=passed_q),
+        ).order_by('exam__exam_date', 'exam__name'):
+            trend.append({
+                'exam_id': str(t['exam_id']), 'exam_name': t['exam__name'],
+                'exam_type': t['exam__exam_type__name'],
+                'exam_date': t['exam__exam_date'].isoformat() if t['exam__exam_date'] else None,
+                'total_students': t['n'], 'average_percentage': r2(t['avg_pct']),
+                'average_marks': r2(t['avg_marks']), 'highest_marks': r2(t['hi']), 'lowest_marks': r2(t['lo']),
+                'pass_percentage': round(t['ok'] / t['n'] * 100, 2) if t['n'] else 0,
+            })
+
+        per_student = list(scored.values('student_id').annotate(avg=Avg('percentage'), n=Count('id')))
+        per_student.sort(key=lambda x: (-x['avg'], str(x['student_id'])))
+        # top: best 10 students averaging >= 50%; weak: lowest 10 averaging below 50%
+        # (needs_attention = below the 40% pass mark). The two lists never overlap.
+        top_rows = [x for x in per_student if x['avg'] >= 50][:10]
+        weak_rows = [x for x in reversed(per_student) if x['avg'] < 50][:10]
+        students = {st.id: st for st in scoped(request, Student).filter(
+            id__in={x['student_id'] for x in top_rows + weak_rows}).select_related('current_section__grade')}
+
+        def performer(x, weak=False):
+            st = students.get(x['student_id'])
+            row = {
+                'student_id': str(x['student_id']),
+                'student_name': st.full_name if st else '',
+                'admission_number': st.admission_number if st else '',
+                'class_name': st.current_section.full_name if st and st.current_section else '',
+                'average_percentage': r2(x['avg']),
+                'exams_count': x['n'],
+            }
+            if weak:
+                row['needs_attention'] = x['avg'] < 40
+            return row
+
+        grade_wise = []
+        for g in scored.values('student__current_section__grade__number', 'student__current_section__grade__name').annotate(
+            n=Count('student', distinct=True), avg=Avg('percentage'), results=Count('id'), ok=Count('id', filter=passed_q),
+        ).order_by('student__current_section__grade__number'):
+            grade_wise.append({
+                'grade_name': g['student__current_section__grade__name'] or 'Unassigned',
+                'student_count': g['n'], 'average_percentage': r2(g['avg']),
+                'pass_percentage': round(g['ok'] / g['results'] * 100, 2) if g['results'] else 0,
+            })
+
+        letter_total = queryset.count()
+        letters = [{
+            'grade': d['grade'] or 'Ungraded', 'count': d['n'],
+            'percentage': round(d['n'] / letter_total * 100, 2) if letter_total else 0,
+        } for d in queryset.values('grade').annotate(n=Count('id')).order_by('grade')]
+
+        years = sorted(set(queryset.values_list('exam__academic_year__name', flat=True)))
         return Response({
             'count': len(stats),
-            'results': list(stats)
+            'results': list(stats),
+            'total_exams': len(trend),
+            'academic_year': ', '.join(years),
+            'exam_wise_trend': trend,
+            'top_performers': [performer(x) for x in top_rows],
+            'weak_performers': [performer(x, True) for x in weak_rows],
+            'grade_wise_performance': grade_wise,
+            'grade_distribution': letters,
         })
 
     @action(detail=False, methods=['get'])
@@ -1070,7 +1147,7 @@ class DashboardViewSet(ReportsViewSet):
 
         # Pending fees
         pending_fees = scoped(request, StudentFee).exclude(status__in=['paid', 'waived', 'cancelled'])
-        pending_amount = sum((fee.final_amount - fee.paid_amount) for fee in pending_fees)
+        pending_amount = sum((fee.amount_due for fee in pending_fees), Decimal('0.00'))
 
         # Low attendance students
         if current_year:
@@ -1167,35 +1244,69 @@ class DashboardViewSet(ReportsViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        # Get sections where user is class teacher
-        class_teacher_sections = scoped(request, Section).filter(
-            class_teacher=user_profile,
-            is_active=True
-        )
-
-        # Get sections where user teaches subjects
-        from academics.models import SubjectTeacher
-        subject_teacher_sections = scoped(request, Section).filter(
-            subject_teacher_assignments__teacher=user_profile,
-            subject_teacher_assignments__is_active=True
+        # Sections where the user is class teacher or teaches a subject
+        class_teacher_sections = scoped(request, Section).filter(class_teacher=user_profile, is_active=True)
+        all_sections = scoped(request, Section).filter(
+            Q(class_teacher=user_profile)
+            | Q(subject_teacher_assignments__teacher=user_profile, subject_teacher_assignments__is_active=True),
+            is_active=True,
         ).distinct()
+        class_teacher_ids = set(class_teacher_sections.values_list('id', flat=True))
 
-        all_sections = (class_teacher_sections | subject_teacher_sections).distinct()
+        from . import teacher_dashboard as td
+        today = timezone.localdate()
+        from hr.models import EmployeeProfile
+        employee = scope_by_organization(
+            EmployeeProfile.objects.filter(user=request.user), request).first()
+        template = td.default_template(request)
+        pairs = td.teacher_pairs(request, user_profile, employee, template)
+        schedule = td.todays_schedule(request, employee, template, today)
+        exam_rows = td._exam_rows(request, pairs, today)
+        upcoming_exams, recent_exams = td.exam_lists(exam_rows, today)
+
+        section_list = list(all_sections.select_related('grade'))
+        attendance = td.attendance_by_section(request, [s.id for s in section_list], today)
+        subjects_by_section = {}
+        for (sec_id, _sub_id), (_sec, subject) in pairs.items():
+            subjects_by_section.setdefault(sec_id, []).append(subject)
 
         sections_data = []
-        for section in all_sections:
+        assignments = []
+        for section in section_list:
+            subjects = sorted(subjects_by_section.get(section.id, []), key=lambda x: x.name)
+            strength = section.current_strength
             sections_data.append({
                 'id': str(section.id),
                 'name': section.full_name,
                 'grade': str(section.grade),
-                'total_students': section.current_strength,
-                'is_class_teacher': section in class_teacher_sections,
+                'total_students': strength,
+                'is_class_teacher': section.id in class_teacher_ids,
+                'subject_names': [x.name for x in subjects],
             })
+            # One row per (section, subject); a class-teacher-only section has an empty subject
+            for subject in subjects or [None]:
+                assignments.append({
+                    'section_id': str(section.id),
+                    'class_name': section.full_name,
+                    'subject_id': str(subject.id) if subject else None,
+                    'subject_name': subject.name if subject else '',
+                    'total_students': strength,
+                    'is_class_teacher': section.id in class_teacher_ids,
+                    'average_attendance': attendance.get(section.id),
+                })
 
         return Response({
+            'teacher_id': str(employee.id) if employee else None,
             'teacher_name': user_profile.full_name,
+            'date': today.isoformat(),
             'sections': sections_data,
             'total_sections': len(sections_data),
+            'assignments': assignments,
+            'schedule': schedule,
+            'tasks': td.pending_tasks(request, employee, schedule, exam_rows, today),
+            'upcoming_exams': upcoming_exams,
+            'recent_exams': recent_exams,
+            'performance_summary': td.performance_summary(request, pairs, exam_rows),
         })
 
     @action(detail=False, methods=['get'])

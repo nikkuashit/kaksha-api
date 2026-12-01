@@ -136,6 +136,7 @@ class AcademicReportSerializer(serializers.Serializer):
     percentage = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
     grade = serializers.CharField(required=False)
     is_absent = serializers.BooleanField(required=False)
+    rank = serializers.IntegerField(required=False, allow_null=True)
 
 
 class DashboardStatsSerializer(serializers.Serializer):

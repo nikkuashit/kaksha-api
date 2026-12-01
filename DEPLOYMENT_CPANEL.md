@@ -194,6 +194,16 @@ Make a new commit that reverts the bad one (`git revert <sha>`, push). The pipel
 
 If your host blocks the cPanel API from outside, the manual route in section 4 and 5 keeps working unchanged.
 
+## Push notifications (optional)
+
+Phones get a push whenever an announcement or circular is published, exam results are published with "notify parents", or a direct message arrives. It needs a Firebase project:
+
+1. Firebase console > Project settings > Service accounts > Generate new private key.
+2. Upload the JSON outside the code folder (for example `~/kaksha-data/firebase-adminsdk.json`, permissions 600).
+3. In the server `.env` add `FIREBASE_CREDENTIALS_FILE=/home/YOURUSER/kaksha-data/firebase-adminsdk.json` (or put the JSON on one line in `FIREBASE_CREDENTIALS_JSON`), then restart the app.
+
+Without these variables push is skipped and nothing else changes. Failed or expired device tokens are switched off automatically. A push failure never fails the request that triggered it; look for `notifications.push` lines in the Passenger log.
+
 ## 6. Media files (student photos, certificates)
 
 Uploads are stored in `~/kaksha-api/media/` and survive deploys. Django does not serve them when `DEBUG=False`, so let the web server do it: in Terminal, link the folder into the API subdomain's document root.

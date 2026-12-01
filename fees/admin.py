@@ -40,10 +40,10 @@ class FeeStructureAdmin(admin.ModelAdmin):
             'fields': ('fee_type', 'academic_year', 'grade')
         }),
         ('Fee Details', {
-            'fields': ('amount', 'due_day')
+            'fields': ('amount', 'due_day', 'description', 'frequency', 'is_refundable')
         }),
         ('Late Fee Configuration', {
-            'fields': ('late_fee_per_day', 'max_late_fee')
+            'fields': ('late_fee_type', 'late_fee_per_day', 'grace_days', 'max_late_fee')
         }),
         ('Status', {
             'fields': ('is_active',)
@@ -64,13 +64,13 @@ class FeeDiscountAdmin(admin.ModelAdmin):
     ordering = ['name']
     fieldsets = (
         (None, {
-            'fields': ('name', 'description', 'criteria')
+            'fields': ('name', 'code', 'description', 'criteria')
         }),
         ('Discount Configuration', {
-            'fields': ('discount_type', 'value')
+            'fields': ('discount_type', 'value', 'max_amount', 'is_combinable')
         }),
         ('Applicability', {
-            'fields': ('applicable_fee_types',)
+            'fields': ('applicable_fee_types', 'academic_year', 'valid_from', 'valid_to')
         }),
         ('Status', {
             'fields': ('is_active',)

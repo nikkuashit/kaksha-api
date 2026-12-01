@@ -9,6 +9,7 @@ This module handles:
 """
 
 import uuid
+from datetime import date
 from decimal import Decimal
 from django.db import models
 from django.core.validators import MinValueValidator, MaxValueValidator
@@ -70,6 +71,13 @@ class FeeStructure(models.Model):
     Fee structure defining amount for a specific academic year and grade.
     This is the master fee definition that gets applied to students.
     """
+    FREQUENCY_CHOICES = [
+        ('monthly', 'Monthly'),
+        ('quarterly', 'Quarterly'),
+        ('half_yearly', 'Half Yearly'),
+        ('yearly', 'Yearly'),
+        ('one_time', 'One Time'),
+    ]
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     # Core relationships
@@ -105,13 +113,40 @@ class FeeStructure(models.Model):
         help_text="Day of month when fee is due (1-28)"
     )
 
+    description = models.TextField(blank=True, default='')
+    frequency = models.CharField(
+        max_length=20,
+        choices=FREQUENCY_CHOICES,
+        default='yearly',
+        help_text="How often this fee is billed"
+    )
+    is_refundable = models.BooleanField(default=False)
+
     # Late fee settings
+    LATE_FEE_TYPE_CHOICES = [
+        ('none', 'None'),
+        ('daily_fixed', 'Fixed amount per day'),
+        ('one_time_fixed', 'One-time fixed amount'),
+        ('percentage_per_month', 'Percentage of fee per month'),
+    ]
+    late_fee_type = models.CharField(
+        max_length=24,
+        choices=LATE_FEE_TYPE_CHOICES,
+        default='daily_fixed',
+        help_text="How the late fee accrues. late_fee_per_day holds the value "
+                  "(amount per day / one-time amount / percent per month)."
+    )
+    grace_days = models.PositiveIntegerField(
+        default=0,
+        help_text="Days after the due date before any late fee accrues"
+    )
     late_fee_per_day = models.DecimalField(
         max_digits=10,
         decimal_places=2,
         default=Decimal('0.00'),
         validators=[MinValueValidator(Decimal('0.00'))],
-        help_text="Late fee charged per day after grace period"
+        help_text="Late fee value: amount per day (daily_fixed), flat amount "
+                  "(one_time_fixed) or percent per month (percentage_per_month)"
     )
     max_late_fee = models.DecimalField(
         max_digits=10,
@@ -136,12 +171,30 @@ class FeeStructure(models.Model):
     def __str__(self):
         return f"{self.fee_type.name} - {self.grade.name} ({self.academic_year.name})"
 
-    def calculate_late_fee(self, days_overdue):
-        """Calculate late fee based on days overdue."""
-        if days_overdue <= 0:
+    def calculate_late_fee(self, days_overdue, base_amount=None):
+        """
+        Late fee for ``days_overdue`` EFFECTIVE days (i.e. days past the due
+        date AFTER the grace days were subtracted). This is the single
+        computation behind StudentFee.late_fee_amount.
+
+        - none: 0
+        - daily_fixed: value * days
+        - one_time_fixed: value once any effective day exists
+        - percentage_per_month: value% of ``base_amount`` for every started
+          30-day block (1-30 days = 1 month, 31-60 = 2, ...)
+        The result is capped at max_late_fee when set.
+        """
+        if days_overdue <= 0 or self.late_fee_type == 'none':
             return Decimal('0.00')
 
-        late_fee = self.late_fee_per_day * Decimal(days_overdue)
+        value = self.late_fee_per_day
+        if self.late_fee_type == 'one_time_fixed':
+            late_fee = value
+        elif self.late_fee_type == 'percentage_per_month':
+            months = -(-int(days_overdue) // 30)
+            late_fee = (Decimal(base_amount or 0) * value / Decimal(100)) * months
+        else:  # daily_fixed
+            late_fee = value * Decimal(days_overdue)
 
         if self.max_late_fee is not None:
             late_fee = min(late_fee, self.max_late_fee)
@@ -203,6 +256,30 @@ class FeeDiscount(TenantScopedModel):
         help_text="Leave empty to apply to all fee types"
     )
 
+    code = models.CharField(max_length=30, blank=True, default='')
+    academic_year = models.ForeignKey(
+        'academics.AcademicYear',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='fee_discounts',
+        help_text="Restrict to one academic year (empty = any)"
+    )
+    valid_from = models.DateField(null=True, blank=True)
+    valid_to = models.DateField(null=True, blank=True)
+    is_combinable = models.BooleanField(
+        default=True,
+        help_text="If false, this discount cannot be stacked with any other on one fee"
+    )
+    max_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))],
+        help_text="Cap on the discount amount given on a single fee"
+    )
+
     is_active = models.BooleanField(default=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -216,12 +293,26 @@ class FeeDiscount(TenantScopedModel):
     def __str__(self):
         return f"{self.name} ({self.get_criteria_display()})"
 
+    def is_valid_on(self, on_date=None):
+        """Active and inside its validity window on ``on_date`` (default today)."""
+        on_date = on_date or timezone.now().date()
+        if not self.is_active:
+            return False
+        if self.valid_from and on_date < self.valid_from:
+            return False
+        if self.valid_to and on_date > self.valid_to:
+            return False
+        return True
+
     def calculate_discount(self, base_amount):
-        """Calculate discount amount based on type and value."""
+        """Discount amount for ``base_amount``: type/value, then max_amount cap."""
         if self.discount_type == 'percentage':
             discount = (base_amount * self.value / 100).quantize(Decimal('0.01'))
         else:
             discount = min(self.value, base_amount)
+
+        if self.max_amount is not None:
+            discount = min(discount, self.max_amount)
 
         return discount
 
@@ -295,6 +386,18 @@ class StudentFee(models.Model):
         help_text="Remaining balance (final_amount - paid_amount)"
     )
 
+    late_fee_charged = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text="Late fee frozen at the moment the fee was fully settled"
+    )
+    applied_discounts = models.ManyToManyField(
+        FeeDiscount,
+        blank=True,
+        related_name='student_fees'
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -316,14 +419,60 @@ class StudentFee(models.Model):
         """Check if fee is past due date."""
         return self.status not in ['paid'] and timezone.now().date() > self.due_date
 
+    def late_fee_as_of(self, as_of=None):
+        """
+        THE late-fee helper; every number in the API comes from here.
+
+        Settled fees (status 'paid') report the frozen ``late_fee_charged``;
+        waived/cancelled fees owe none; otherwise the fee accrues live from
+        the structure: (days past due - grace_days) fed to
+        FeeStructure.calculate_late_fee.
+        """
+        if self.status == 'paid':
+            return self.late_fee_charged
+        if self.status in ('waived', 'cancelled'):
+            return Decimal('0.00')
+        as_of = as_of or timezone.now().date()
+        due = self.due_date
+        if isinstance(due, str):
+            due = date.fromisoformat(due)
+        effective = (as_of - due).days - self.fee_structure.grace_days
+        return self.fee_structure.calculate_late_fee(effective, self.final_amount)
+
+    @property
+    def late_fee_amount(self):
+        return self.late_fee_as_of()
+
+    @property
+    def days_overdue(self):
+        if self.status == 'paid':
+            return 0
+        due = self.due_date
+        if isinstance(due, str):
+            due = date.fromisoformat(due)
+        return max(0, (timezone.now().date() - due).days)
+
+    @property
+    def total_payable(self):
+        """final_amount plus the late fee: what must be paid to settle the fee."""
+        return self.final_amount + self.late_fee_amount
+
+    @property
+    def amount_due(self):
+        """Outstanding amount including late fee (never negative)."""
+        return max(Decimal('0.00'), self.total_payable - self.paid_amount)
+
     def update_status(self):
         """Update status based on payments and due date."""
-        if self.paid_amount >= self.final_amount:
+        late_fee = self.late_fee_as_of()
+        if self.paid_amount >= self.final_amount + late_fee:
+            if self.status != 'paid':
+                self.late_fee_charged = late_fee
             self.status = 'paid'
             self.balance = Decimal('0.00')
         elif self.paid_amount > 0:
             self.status = 'partial'
-            self.balance = self.final_amount - self.paid_amount
+            self.balance = self.final_amount + late_fee - self.paid_amount
         elif self.is_overdue:
             self.status = 'overdue'
             self.balance = self.final_amount - self.paid_amount
@@ -331,7 +480,7 @@ class StudentFee(models.Model):
             self.status = 'pending'
             self.balance = self.final_amount - self.paid_amount
 
-        self.save(update_fields=['paid_amount', 'status', 'balance', 'updated_at'])
+        self.save(update_fields=['paid_amount', 'status', 'balance', 'late_fee_charged', 'updated_at'])
 
     def save(self, *args, **kwargs):
         """Calculate final amount and balance before saving."""
@@ -341,6 +490,48 @@ class StudentFee(models.Model):
         self.balance = self.final_amount - self.paid_amount
 
         super().save(*args, **kwargs)
+
+    def apply_discount(self, discount, on_date=None):
+        """
+        Apply a FeeDiscount to this fee (only before any payment).
+
+        Enforces validity window/academic year/fee-type applicability and that
+        a non-combinable discount is never stacked with another. The total
+        discount is recomputed from the original ``amount`` and never
+        exceeds it. Raises django ValidationError.
+        """
+        from django.core.exceptions import ValidationError
+        on_date = on_date or timezone.now().date()
+        if self.paid_amount > 0:
+            raise ValidationError('Discounts cannot be changed once payment has started.')
+        if not discount.is_active:
+            raise ValidationError('This discount is not active.')
+        if discount.valid_from and on_date < discount.valid_from:
+            raise ValidationError('This discount is not valid yet.')
+        if discount.valid_to and on_date > discount.valid_to:
+            raise ValidationError('This discount has expired.')
+        if discount.academic_year_id and discount.academic_year_id != self.academic_year_id:
+            raise ValidationError('This discount is for a different academic year.')
+        fee_type_ids = set(discount.applicable_fee_types.values_list('id', flat=True))
+        if fee_type_ids and self.fee_structure.fee_type_id not in fee_type_ids:
+            raise ValidationError('This discount does not apply to this fee type.')
+        existing = list(self.applied_discounts.all())
+        if any(d.pk == discount.pk for d in existing):
+            raise ValidationError('This discount is already applied.')
+        if existing and (not discount.is_combinable or any(not d.is_combinable for d in existing)):
+            raise ValidationError('A non-combinable discount cannot be combined with another discount.')
+        self.applied_discounts.add(discount)
+        self.recalculate_discount()
+
+    def recalculate_discount(self):
+        total = sum(
+            (d.calculate_discount(self.amount) for d in self.applied_discounts.all()),
+            Decimal('0.00'),
+        )
+        self.discount = min(total, self.amount)
+        self.final_amount = self.amount - self.discount
+        self.balance = self.final_amount - self.paid_amount
+        self.save(update_fields=['discount', 'final_amount', 'balance', 'updated_at'])
 
 
 class FeePayment(models.Model):
@@ -432,7 +623,8 @@ class FeePayment(models.Model):
             if is_new:
                 # Lock the fee row so concurrent payments can't overpay it.
                 fee = StudentFee.objects.select_for_update().get(pk=self.student_fee_id)
-                if fee.paid_amount + self.amount > fee.final_amount:
+                # Late fee is payable: the ceiling is final_amount + late fee.
+                if fee.paid_amount + self.amount > fee.total_payable:
                     raise ValidationError('Payment exceeds the balance due.')
                 self.student_fee = fee
             super().save(*args, **kwargs)

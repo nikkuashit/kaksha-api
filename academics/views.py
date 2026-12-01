@@ -1556,6 +1556,14 @@ class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                 related_object_id=exam.id, status='sent',
             ) for uid in user_ids
         ])
+        try:  # push to the same parents; a push failure never breaks publishing
+            from notifications.push import send_push
+            send_push(user_ids, 'Exam results published', f'Results for {exam.name} are now available.',
+                      {'event_type': 'exam_results_published', 'related_model': 'academics.Exam',
+                       'related_object_id': exam.id},
+                      organization=exam.academic_year.organization)
+        except Exception:
+            pass
         return len(user_ids)
 
     @action(detail=False, methods=['post'], url_path='bulk_publish')
@@ -5214,7 +5222,7 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
             # Calculate totals
             total_fees = sum(f.final_amount for f in fees_qs)
             total_paid = sum(f.paid_amount for f in fees_qs)
-            total_pending = total_fees - total_paid
+            total_pending = sum(f.amount_due for f in fees_qs)  # includes any late fee
 
             # Fee breakdown
             fee_breakdown = []
@@ -5224,7 +5232,8 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
                     'fee_type': fee.fee_structure.fee_type.name if fee.fee_structure else 'Unknown',
                     'amount_due': float(fee.final_amount),
                     'amount_paid': float(fee.paid_amount),
-                    'balance': float(fee.final_amount - fee.paid_amount),
+                    'late_fee_amount': float(fee.late_fee_amount),
+                    'balance': float(fee.amount_due),
                     'status': fee.status,
                     'due_date': fee.due_date.isoformat() if fee.due_date else None
                 })

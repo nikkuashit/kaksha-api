@@ -271,6 +271,11 @@ class FeeStructureViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                     'due_day': data['due_day'],
                     'late_fee_per_day': data['late_fee_per_day'],
                     'max_late_fee': data.get('max_late_fee'),
+                    'frequency': data['frequency'],
+                    'late_fee_type': data['late_fee_type'],
+                    'grace_days': data['grace_days'],
+                    'is_refundable': data['is_refundable'],
+                    'description': data.get('description', ''),
                 }
             )
             if created:
@@ -281,6 +286,15 @@ class FeeStructureViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             'created_count': len(created_structures),
             'structures': output_serializer.data
         }, status=status.HTTP_201_CREATED)
+
+
+def _is_uuid(value):
+    import uuid
+    try:
+        uuid.UUID(str(value))
+        return True
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 
 def _due_date(year, month, day):
@@ -466,7 +480,7 @@ class StudentFeeViewSet(OwnStudentScopeMixin, viewsets.ModelViewSet):
         except DjangoValidationError:
             student_fee.refresh_from_db()
             return Response(
-                {'error': f'Payment amount exceeds balance due of ₹{student_fee.balance}'},
+                {'error': f'Payment amount exceeds balance due of ₹{student_fee.amount_due}'},
                 status=status.HTTP_400_BAD_REQUEST
             )
         student_fee.refresh_from_db()
@@ -474,8 +488,48 @@ class StudentFeeViewSet(OwnStudentScopeMixin, viewsets.ModelViewSet):
         payment_serializer = FeePaymentSerializer(payment)
         return Response({
             'payment': payment_serializer.data,
-            'updated_balance': str(student_fee.balance)
+            'updated_balance': str(student_fee.amount_due)
         }, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], permission_classes=[IsSchoolAdmin])
+    def apply_discount(self, request, pk=None):
+        """
+        Apply a FeeDiscount to this fee: {"discount": "<uuid>"}.
+
+        Enforces validity dates, academic year, applicable fee types, the
+        discount's max_amount cap and that non-combinable discounts are never
+        stacked. Only allowed before any payment on the fee.
+        """
+        student_fee = self.get_object()
+        discount = scope_by_organization(
+            FeeDiscount.objects.all(), request
+        ).filter(pk=request.data.get('discount')).first() if _is_uuid(request.data.get('discount')) else None
+        if discount is None:
+            return Response({'error': 'Discount not found'}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            with db_transaction.atomic():
+                student_fee.apply_discount(discount)
+        except DjangoValidationError as exc:
+            return Response({'error': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+        student_fee.refresh_from_db()
+        return Response(StudentFeeSerializer(student_fee).data)
+
+    @action(detail=True, methods=['post'], permission_classes=[IsSchoolAdmin])
+    def remove_discount(self, request, pk=None):
+        """Remove an applied discount: {"discount": "<uuid>"}. Only before any payment."""
+        student_fee = self.get_object()
+        if student_fee.paid_amount > 0:
+            return Response(
+                {'error': 'Discounts cannot be changed once payment has started.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        discount_id = request.data.get('discount')
+        if not _is_uuid(discount_id) or not student_fee.applied_discounts.filter(pk=discount_id).exists():
+            return Response({'error': 'Discount not applied to this fee'}, status=status.HTTP_404_NOT_FOUND)
+        student_fee.applied_discounts.remove(discount_id)
+        student_fee.recalculate_discount()
+        student_fee.refresh_from_db()
+        return Response(StudentFeeSerializer(student_fee).data)
 
 
 class FeePaymentViewSet(OwnStudentScopeMixin, viewsets.ModelViewSet):
@@ -555,7 +609,9 @@ class FeePaymentViewSet(OwnStudentScopeMixin, viewsets.ModelViewSet):
             'amount_paid': str(payment.amount),
             'payment_method': payment.get_payment_method_display(),
             'transaction_id': payment.transaction_id,
-            'balance_due': str(payment.student_fee.balance),
+            'late_fee_amount': str(payment.student_fee.late_fee_amount),
+            'total_payable': str(payment.student_fee.total_payable),
+            'balance_due': str(payment.student_fee.amount_due),
             'remarks': payment.remarks,
         }
 
@@ -598,6 +654,17 @@ class FeeDiscountViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         if discount_type:
             queryset = queryset.filter(discount_type=discount_type)
 
+        academic_year = self.request.query_params.get('academic_year')
+        if academic_year:
+            queryset = queryset.filter(academic_year_id=academic_year)
+
+        if self.request.query_params.get('valid_only') in ('1', 'true', 'True'):
+            today = timezone.now().date()
+            queryset = queryset.filter(is_active=True).filter(
+                Q(valid_from__isnull=True) | Q(valid_from__lte=today),
+                Q(valid_to__isnull=True) | Q(valid_to__gte=today),
+            )
+
         return queryset
 
 
@@ -621,6 +688,15 @@ class FeeReportsViewSet(viewsets.ViewSet):
         if academic_year_id:
             fees = fees.filter(academic_year_id=academic_year_id)
 
+        # Late fees are time-dependent so they are summed through the single
+        # StudentFee.late_fee_as_of helper (frozen once a fee is settled).
+        total_late_fees = Decimal('0.00')
+        overdue_due = Decimal('0.00')
+        for fee in fees.select_related('fee_structure'):
+            total_late_fees += fee.late_fee_amount
+            if fee.status == 'overdue':
+                overdue_due += fee.amount_due
+
         summary = fees.aggregate(
             total_fees=Sum('final_amount'),
             total_collected=Sum('paid_amount'),
@@ -630,7 +706,7 @@ class FeeReportsViewSet(viewsets.ViewSet):
             overdue_count=Count('id', filter=Q(status='overdue')),
         )
 
-        total_fees = summary['total_fees'] or Decimal('0.00')
+        total_fees = (summary['total_fees'] or Decimal('0.00')) + total_late_fees
         total_collected = summary['total_collected'] or Decimal('0.00')
         total_pending = total_fees - total_collected
 
@@ -640,9 +716,8 @@ class FeeReportsViewSet(viewsets.ViewSet):
             'total_fees': total_fees,
             'total_collected': total_collected,
             'total_pending': total_pending,
-            'total_overdue': fees.filter(status='overdue').aggregate(
-                total=Sum(F('final_amount') - F('paid_amount'))
-            )['total'] or Decimal('0.00'),
+            'total_late_fees': total_late_fees,
+            'total_overdue': overdue_due,
             'pending_count': summary['pending_count'],
             'partial_count': summary['partial_count'],
             'paid_count': summary['paid_count'],
@@ -753,7 +828,7 @@ class PaymentGatewayViewSet(viewsets.ViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        if student_fee.balance <= 0:
+        if student_fee.amount_due <= 0:
             return Response(
                 {'error': 'Nothing is due on this fee'},
                 status=status.HTTP_400_BAD_REQUEST
@@ -761,15 +836,15 @@ class PaymentGatewayViewSet(viewsets.ViewSet):
 
         # Validate amount
         if amount is None:
-            amount = student_fee.balance
+            amount = student_fee.amount_due
         else:
             try:
                 amount = _parse_amount(amount)
             except ValueError as e:
                 return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
-            if amount > student_fee.balance:
+            if amount > student_fee.amount_due:
                 return Response(
-                    {'error': f'Amount exceeds balance due of ₹{student_fee.balance}'},
+                    {'error': f'Amount exceeds balance due of ₹{student_fee.amount_due}'},
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
@@ -809,7 +884,7 @@ class PaymentGatewayViewSet(viewsets.ViewSet):
                         'due_date': student_fee.due_date.isoformat(),
                         'total_amount': str(student_fee.final_amount),
                         'paid_amount': str(student_fee.paid_amount),
-                        'balance': str(student_fee.balance),
+                        'balance': str(student_fee.amount_due),
                     }
                 }
 
@@ -880,7 +955,7 @@ class PaymentGatewayViewSet(viewsets.ViewSet):
             'message': result['message'],
             'receipt_number': fee_payment.receipt_number,
             'amount_paid': str(fee_payment.amount),
-            'balance_due': str(student_fee.balance),
+            'balance_due': str(student_fee.amount_due),
             'payment_id': str(fee_payment.id),
             'transaction_id': str(result['transaction'].id),
         })

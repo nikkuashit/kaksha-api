@@ -78,12 +78,13 @@ class Announcement(TenantScopedModel):
         help_text='Specific grades if target_audience is specific_grades'
     )
 
-    # Attachments
+    # DEPRECATED: single legacy attachment. Superseded by AnnouncementAttachment
+    # (see `files` related name); kept so the data migration stays reversible.
     attachments = models.FileField(
         upload_to='announcements/attachments/%Y/%m/',
         null=True,
         blank=True,
-        help_text='Supporting documents or images'
+        help_text='DEPRECATED: use AnnouncementAttachment'
     )
 
     # Publishing
@@ -123,6 +124,25 @@ class Announcement(TenantScopedModel):
 
     def __str__(self):
         return f"{self.title} ({self.get_priority_display()})"
+
+
+class AnnouncementAttachment(TenantScopedModel):
+    """One file attached to an announcement (many per announcement)."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    announcement = models.ForeignKey(
+        Announcement, on_delete=models.CASCADE, related_name='files'
+    )
+    file = models.FileField(upload_to='announcements/attachments/%Y/%m/')
+    original_name = models.CharField(max_length=255, blank=True)
+    size = models.PositiveBigIntegerField(default=0)
+    content_type = models.CharField(max_length=100, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+
+    def __str__(self):
+        return self.original_name or self.file.name
 
 
 # ==============================================================================

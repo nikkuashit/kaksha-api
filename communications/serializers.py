@@ -4,6 +4,8 @@ Communications Serializers
 Serializers for announcements, circulars, messages, SMS logs, email logs, and PTM system.
 """
 
+import os
+
 from rest_framework import serializers
 from django.contrib.auth.models import User
 
@@ -65,6 +67,17 @@ def parent_student_ids(user):
 # ANNOUNCEMENT SERIALIZERS
 # ==============================================================================
 
+def _attachment_list(obj, request):
+    out = []
+    for a in obj.files.all():
+        url = a.file.url if a.file else None
+        if url and request is not None:
+            url = request.build_absolute_uri(url)
+        out.append({'id': str(a.id), 'name': a.original_name or os.path.basename(a.file.name),
+                    'url': url, 'size': a.size})
+    return out
+
+
 class AnnouncementSerializer(serializers.ModelSerializer):
     """
     Full serializer for Announcement with all fields
@@ -83,6 +96,7 @@ class AnnouncementSerializer(serializers.ModelSerializer):
         read_only=True
     )
     target_grade_names = serializers.SerializerMethodField()
+    attachments = serializers.SerializerMethodField()
 
     class Meta:
         model = Announcement
@@ -110,8 +124,8 @@ class AnnouncementSerializer(serializers.ModelSerializer):
         """Get list of target grade names"""
         return [grade.name for grade in obj.target_grades.all()]
 
-    def validate_attachments(self, value):
-        return validate_upload(value, DOCUMENT_EXTENSIONS)
+    def get_attachments(self, obj):
+        return _attachment_list(obj, _request(self))
 
     def validate_target_grades(self, value):
         request = _request(self)
@@ -130,6 +144,7 @@ class AnnouncementListSerializer(serializers.ModelSerializer):
         source='get_announcement_type_display', read_only=True)
     target_audience_display = serializers.CharField(
         source='get_target_audience_display', read_only=True)
+    attachments = serializers.SerializerMethodField()
 
     class Meta:
         model = Announcement
@@ -137,9 +152,13 @@ class AnnouncementListSerializer(serializers.ModelSerializer):
             'id', 'title', 'content', 'announcement_type', 'announcement_type_display',
             'priority', 'priority_display',
             'target_audience', 'target_audience_display',
+            'attachments',
             'is_published', 'publish_date', 'expiry_date', 'view_count',
             'created_by_name', 'created_at'
         ]
+
+    def get_attachments(self, obj):
+        return _attachment_list(obj, self.context.get('request'))
 
     def get_created_by_name(self, obj):
         if obj.created_by:

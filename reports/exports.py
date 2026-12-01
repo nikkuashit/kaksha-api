@@ -1,15 +1,16 @@
 """
 Server-side report export (PDF / Excel / CSV).
 
-POST /reports/export/  {"report_type": "student|attendance|fee|academic",
+POST /reports/export/  {"report_type": "student|attendance|fee|academic|staff",
                         "format": "pdf|excel|csv", "filters": {...}}
 
-Staff/admin only (fee reports: school admin only), same school only. Rows come
+Staff/admin only (fee and staff reports: school admin only), same school only. Rows come
 from the same report endpoints the pages use, so the data is already
 tenant-scoped.
 """
 import csv
 import io
+import uuid
 from datetime import datetime
 
 from django.http import HttpResponse
@@ -40,6 +41,72 @@ class _ExportRequest:
         self.data = {}
 
 
+def staff_rows(request, filters):
+    """
+    Staff directory + attendance summary, one row per employee of the school.
+
+    filters: department (id), status (employment_status), date_from / date_to (YYYY-MM-DD;
+    default: first of this month .. today), search (name / employee code).
+    Columns: employee_code, name, email, department, designation, employment_status,
+    employment_type, joining_date, working_days_recorded, days_present (checked in/out),
+    days_half, days_absent, days_on_leave, hours_worked (sum over the period).
+    """
+    from django.db.models import Count, Q, Sum
+    from django.utils import timezone
+    from hr.models import EmployeeProfile
+    from tenants.mixins import scope_by_organization
+
+    today = timezone.localdate()
+    try:
+        start = datetime.strptime(filters.get('date_from') or '', '%Y-%m-%d').date()
+    except ValueError:
+        start = today.replace(day=1)
+    try:
+        end = datetime.strptime(filters.get('date_to') or '', '%Y-%m-%d').date()
+    except ValueError:
+        end = today
+    qs = scope_by_organization(EmployeeProfile.objects.all(), request).select_related(
+        'user', 'department', 'designation')
+    if filters.get('department'):
+        try:
+            qs = qs.filter(department_id=uuid.UUID(str(filters['department'])))
+        except ValueError:
+            return Response({'error': 'Invalid department'}, status=status.HTTP_400_BAD_REQUEST)
+    if filters.get('status'):
+        qs = qs.filter(employment_status=filters['status'])
+    if filters.get('search'):
+        term = filters['search']
+        qs = qs.filter(Q(user__first_name__icontains=term) | Q(user__last_name__icontains=term)
+                       | Q(employee_code__icontains=term))
+    window = Q(attendance_records__date__gte=start, attendance_records__date__lte=end)
+    qs = qs.annotate(
+        n_rec=Count('attendance_records', filter=window),
+        n_present=Count('attendance_records', filter=window & Q(
+            attendance_records__status__in=['checked_in', 'checked_out'])),
+        n_half=Count('attendance_records', filter=window & Q(attendance_records__status='half_day')),
+        n_absent=Count('attendance_records', filter=window & Q(attendance_records__status='absent')),
+        n_leave=Count('attendance_records', filter=window & Q(attendance_records__status='on_leave')),
+        hours=Sum('attendance_records__hours_worked', filter=window),
+    ).order_by('employee_code')
+    rows = [{
+        'employee_code': e.employee_code,
+        'name': e.full_name,
+        'email': e.user.email,
+        'department': e.department.name if e.department else '',
+        'designation': e.designation.name if e.designation else '',
+        'employment_status': e.employment_status,
+        'employment_type': e.employment_type,
+        'joining_date': e.joining_date.isoformat() if e.joining_date else '',
+        'working_days_recorded': e.n_rec,
+        'days_present': e.n_present,
+        'days_half': e.n_half,
+        'days_absent': e.n_absent,
+        'days_on_leave': e.n_leave,
+        'hours_worked': float(e.hours or 0),
+    } for e in qs]
+    return f'Staff Report ({start} to {end})', rows
+
+
 def _rows(request, report_type, filters):
     """(title, rows) for a report type, or a Response with an error."""
     if report_type == 'student':
@@ -60,6 +127,10 @@ def _rows(request, report_type, filters):
         params = {'exam': filters.get('exam_id') or filters.get('exam'), 'section': filters.get('section')}
         res = AcademicReportViewSet().exam_results(_ExportRequest(request, params))
         title = 'Exam Results Report'
+    elif report_type == 'staff':
+        if not is_school_admin(request.user):
+            return Response({'error': 'Only school admins can export staff reports'}, status=status.HTTP_403_FORBIDDEN)
+        return staff_rows(request, filters)
     else:
         return Response({'error': f'Unsupported report_type: {report_type}'}, status=status.HTTP_400_BAD_REQUEST)
     if res.status_code != 200:

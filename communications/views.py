@@ -16,6 +16,7 @@ from django.utils import timezone
 from django.contrib.auth.models import User
 from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
@@ -23,6 +24,7 @@ from django.db.models import Count, F
 
 from tenants.permissions import HasFeature
 
+from . import attachments
 from .models import (
     Announcement, Circular, CircularAcknowledgment, Message, SMSLog, EmailLog,
     PTMEvent, PTMSlot, PTMBooking
@@ -45,6 +47,46 @@ _AUDIENCE_FOR_ROLE = {
     'parent': 'parents', 'student': 'students',
     'school_staff': 'staff', 'school_admin': 'staff',
 }
+
+
+def _audience_user_ids(organization, target_audience, grades=None):
+    """User ids of ONE school's users covered by a target_audience."""
+    from accounts.models import UserProfile
+    if organization is None:
+        return []
+    qs = UserProfile.objects.filter(organization=organization)
+    if target_audience == 'specific_grades':
+        from academics.models import Student
+        from notifications.targets import parent_user_ids_of_students
+        students = Student.all_objects.filter(
+            organization=organization, current_section__grade__in=list(grades or []))
+        ids = set(parent_user_ids_of_students(students))
+        ids.update(qs.filter(student_record__in=students).values_list('user_id', flat=True))
+        return list(ids)
+    roles = {'staff': ['school_admin', 'school_staff'], 'parents': ['parent'],
+             'students': ['student']}.get(target_audience)
+    if roles:
+        qs = qs.filter(role__in=roles)
+    return list(qs.values_list('user_id', flat=True))
+
+
+def _push_published(obj, kind, title, body, grades=None):
+    """In-app notification + push to the audience, once per object. Never raises."""
+    try:
+        from notifications.models import Notification
+        from notifications.push import notify_and_push
+        model = f'communications.{kind}'
+        if Notification.objects.filter(related_model=model, related_object_id=obj.pk).exists():
+            return
+        ids = _audience_user_ids(obj.organization, obj.target_audience, grades)
+        if obj.created_by_id:
+            ids = [i for i in ids if i != obj.created_by_id]
+        notify_and_push(ids, obj.organization, title, body,
+                        event_type=f'{kind.lower()}_published',
+                        related_model=model, related_object_id=obj.pk)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception('publish push failed')
 
 
 # ==============================================================================
@@ -92,7 +134,7 @@ class AnnouncementViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vi
 
     def get_queryset(self):
         """Filter announcements based on user role and query params"""
-        queryset = super().get_queryset()
+        queryset = super().get_queryset().prefetch_related('files')
 
         # Admins see all
         if is_school_admin(self.request.user):
@@ -128,8 +170,57 @@ class AnnouncementViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vi
         return queryset
 
     def perform_create(self, serializer):
-        """Set created_by to current user (and the school)"""
-        serializer.save(created_by=self.request.user, organization=require_organization(self.request))
+        """Set created_by to current user (and the school); accept `files` too"""
+        files = self.request.FILES.getlist('files')
+        if files:
+            attachments.validate_files(None, files)
+        announcement = serializer.save(
+            created_by=self.request.user, organization=require_organization(self.request))
+        if files:
+            attachments.create_attachments(announcement, files)
+        if announcement.is_published:
+            _push_published(announcement, 'Announcement', announcement.title,
+                            announcement.content[:200], announcement.target_grades.all())
+
+    def perform_update(self, serializer):
+        files = self.request.FILES.getlist('files')
+        if files:
+            attachments.validate_files(serializer.instance, files)
+        announcement = serializer.save()
+        if files:
+            attachments.create_attachments(announcement, files)
+
+    @staticmethod
+    def _can_manage_attachments(user, announcement):
+        return is_school_admin(user) or announcement.created_by_id == user.id
+
+    @action(detail=True, methods=['post'], url_path='attachments',
+            parser_classes=[MultiPartParser, FormParser])
+    def add_attachments(self, request, pk=None):
+        """Add one or more files (multipart field `files`). Author or school admin."""
+        announcement = self.get_object()
+        if not self._can_manage_attachments(request.user, announcement):
+            return Response({'error': 'Only the author or a school admin can add attachments'},
+                            status=status.HTTP_403_FORBIDDEN)
+        files = request.FILES.getlist('files')
+        attachments.validate_files(announcement, files)
+        attachments.create_attachments(announcement, files)
+        announcement = Announcement.all_objects.prefetch_related('files').get(pk=announcement.pk)
+        return Response(self.get_serializer(announcement).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['delete'], url_path=r'attachments/(?P<attachment_id>[0-9a-f-]+)')
+    def remove_attachment(self, request, pk=None, attachment_id=None):
+        """Remove one attachment. Author or school admin."""
+        announcement = self.get_object()
+        if not self._can_manage_attachments(request.user, announcement):
+            return Response({'error': 'Only the author or a school admin can remove attachments'},
+                            status=status.HTTP_403_FORBIDDEN)
+        att = announcement.files.filter(pk=attachment_id).first()
+        if att is None:
+            return Response({'error': 'Attachment not found'}, status=status.HTTP_404_NOT_FOUND)
+        att.file.delete(save=False)
+        att.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=['post'])
     def publish(self, request, pk=None):
@@ -139,6 +230,8 @@ class AnnouncementViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vi
         if not announcement.publish_date:
             announcement.publish_date = timezone.now()
         announcement.save()
+        _push_published(announcement, 'Announcement', announcement.title,
+                        announcement.content[:200], announcement.target_grades.all())
         serializer = self.get_serializer(announcement)
         return Response(serializer.data)
 
@@ -274,6 +367,7 @@ class CircularViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewse
         if not circular.publish_date:
             circular.publish_date = timezone.now()
         circular.save()
+        _push_published(circular, 'Circular', circular.title, (circular.description or circular.content)[:200])
         serializer = self.get_serializer(circular)
         return Response(serializer.data)
 
@@ -366,7 +460,19 @@ class MessageViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
 
     def perform_create(self, serializer):
         """Set sender to current user"""
-        serializer.save(sender=self.request.user, organization=require_organization(self.request))
+        message = serializer.save(sender=self.request.user, organization=require_organization(self.request))
+        try:
+            from notifications.push import notify_and_push
+            if message.recipient_id:
+                notify_and_push(
+                    [message.recipient_id], message.organization,
+                    f'New message from {self.request.user.get_full_name() or self.request.user.username}',
+                    (message.subject or message.content or '')[:200],
+                    event_type='message_received', related_model='communications.Message',
+                    related_object_id=message.pk,
+                )
+        except Exception:
+            pass
 
     @action(detail=True, methods=['post'])
     def mark_read(self, request, pk=None):

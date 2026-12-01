@@ -629,6 +629,18 @@ def create_notification(
         notification.status = 'sent'
         notification.sent_at = timezone.now()
         notification.save(update_fields=['status', 'sent_at'])
+        # Mirror to the user's phone (no-op if push is not configured; never raises)
+        try:
+            from .push import send_push
+            profile = getattr(user, 'profile', None)
+            send_push(
+                [user], title, body,
+                {'event_type': event_type, 'related_model': related_model,
+                 'related_object_id': related_object_id or ''},
+                organization=getattr(profile, 'organization', None),
+            )
+        except Exception:
+            pass
 
     return notification
 

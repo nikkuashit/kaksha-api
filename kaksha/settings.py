@@ -201,6 +201,19 @@ STATICFILES_FINDERS = [
 MEDIA_URL = "/media/"
 MEDIA_ROOT = Path(config("MEDIA_ROOT", default=str(BASE_DIR / "media")))
 
+# Announcement attachments (multiple files per announcement)
+ANNOUNCEMENT_ATTACHMENT_MAX_MB = config("ANNOUNCEMENT_ATTACHMENT_MAX_MB", default=10, cast=int)
+ANNOUNCEMENT_ATTACHMENT_MAX_COUNT = config("ANNOUNCEMENT_ATTACHMENT_MAX_COUNT", default=10, cast=int)
+
+# Push notifications (Firebase Cloud Messaging). Leave both empty to disable
+# push: sending is then a safe no-op. FILE wins over JSON.
+FIREBASE_CREDENTIALS_FILE = config("FIREBASE_CREDENTIALS_FILE", default="")
+FIREBASE_CREDENTIALS_JSON = config("FIREBASE_CREDENTIALS_JSON", default="")
+# Legacy name read by notifications.fcm_service
+FIREBASE_SERVICE_ACCOUNT_KEY_PATH = (
+    FIREBASE_CREDENTIALS_FILE or config("FIREBASE_SERVICE_ACCOUNT_KEY_PATH", default="")
+)
+
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
