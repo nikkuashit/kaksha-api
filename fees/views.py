@@ -599,6 +599,18 @@ class FeePaymentViewSet(OwnStudentScopeMixin, viewsets.ModelViewSet):
             from rest_framework.exceptions import ValidationError
             raise ValidationError({'amount': 'Payment exceeds the balance due.'})
 
+    @action(detail=True, methods=['get'], url_path='receipt_pdf')
+    def receipt_pdf(self, request, pk=None):
+        """Receipt PDF. Admins/staff of this school and the linked parent only
+        (get_object is tenant- and own-child-scoped, so others get 404)."""
+        from django.http import HttpResponse
+        from .pdf_generator import generate_receipt_pdf
+        payment = self.get_object()
+        response = HttpResponse(generate_receipt_pdf(payment), content_type='application/pdf')
+        filename = ''.join(c for c in payment.receipt_number if c.isalnum() or c in '-_') or str(payment.pk)
+        response['Content-Disposition'] = f'attachment; filename="receipt_{filename}.pdf"'
+        return response
+
     @action(detail=True, methods=['get'])
     def generate_receipt(self, request, pk=None):
         """Generate a receipt PDF/JSON for the payment."""

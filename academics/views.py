@@ -5279,6 +5279,150 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
                 'message': 'Fee module not available'
             })
 
+    # ------------------------------------------------------------------
+    # Documents (PDF downloads for parents)
+    # ------------------------------------------------------------------
+    def _linked_child_or_none(self, request, student_id):
+        """The requester's own linked child, or None (never another parent's)."""
+        import uuid as _uuid
+        try:
+            _uuid.UUID(str(student_id))
+        except ValueError:
+            return None
+        return self._get_parent_children(request.user).filter(id=student_id).select_related(
+            'current_section__grade').first()
+
+    @staticmethod
+    def _pdf_response(content, filename):
+        response = HttpResponse(content, content_type='application/pdf')
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
+    @action(detail=False, methods=['get'], url_path='documents/(?P<student_id>[^/.]+)')
+    def documents(self, request, student_id=None):
+        """
+        List a child's downloadable PDFs.
+
+        GET /api/academics/parent-dashboard/documents/<student_id>/
+        """
+        student = self._linked_child_or_none(request, student_id)
+        if student is None:
+            return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
+
+        from reports.models import ReportCard
+        from student_certificates.models import Certificate
+        from id_cards.models import IDCard
+        from fees.models import FeePayment
+
+        base = f'/academics/parent-dashboard/documents/{student.id}'
+        report_cards = ReportCard.objects.filter(
+            student=student, is_published=True
+        ).select_related('academic_year').order_by('-generated_at')
+        certificates = Certificate.objects.filter(
+            student=student, is_valid=True
+        ).select_related('template').order_by('-issued_date')
+        card = IDCard.all_objects.filter(
+            student=student, organization=student.organization, status__in=IDCard.ACTIVE_STATUSES
+        ).first()
+        payments = FeePayment.objects.filter(student_fee__student=student).order_by('-payment_date', '-created_at')
+
+        return Response({
+            'report_cards': [{
+                'id': str(rc.id),
+                'term': rc.term,
+                'academic_year': rc.academic_year.name if rc.academic_year else None,
+                'download_path': f'{base}/report-card/{rc.id}/pdf/',
+            } for rc in report_cards],
+            'certificates': [{
+                'id': str(c.id),
+                'title': c.template.name if c.template else c.certificate_number,
+                'issued_date': c.issued_date.isoformat() if c.issued_date else None,
+                'download_path': f'{base}/certificate/{c.id}/pdf/',
+            } for c in certificates],
+            'id_card': {
+                'card_number': card.card_number,
+                'status': card.status,
+                'download_path': f'{base}/id-card/pdf/',
+            } if card else None,
+            'receipts': [{
+                'payment_id': str(p.id),
+                'receipt_number': p.receipt_number,
+                'amount': str(p.amount),
+                'payment_date': p.payment_date.isoformat(),
+                'download_path': f'/fees/payments/{p.id}/receipt_pdf/',
+            } for p in payments],
+        })
+
+    @action(detail=False, methods=['get'],
+            url_path='documents/(?P<student_id>[^/.]+)/report-card/(?P<document_id>[^/.]+)/pdf')
+    def document_report_card_pdf(self, request, student_id=None, document_id=None):
+        student = self._linked_child_or_none(request, student_id)
+        if student is None:
+            return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
+        from reports.models import ReportCard
+        from reports.pdf_generator import ReportCardPDFGenerator
+        import uuid as _uuid
+        try:
+            _uuid.UUID(str(document_id))
+        except ValueError:
+            return Response({'error': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+        report_card = ReportCard.objects.filter(id=document_id, student=student, is_published=True).first()
+        if report_card is None:
+            return Response({'error': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+        if not report_card.pdf_file:
+            report_card.pdf_file = ReportCardPDFGenerator(report_card, report_card.template).generate()
+            report_card.save()
+        report_card.pdf_file.open('rb')
+        try:
+            pdf_bytes = report_card.pdf_file.read()
+        finally:
+            report_card.pdf_file.close()
+        filename = f"report_card_{student.admission_number}_{report_card.term}.pdf".replace(' ', '_').replace('/', '_')
+        return self._pdf_response(pdf_bytes, filename)
+
+    @action(detail=False, methods=['get'],
+            url_path='documents/(?P<student_id>[^/.]+)/certificate/(?P<document_id>[^/.]+)/pdf')
+    def document_certificate_pdf(self, request, student_id=None, document_id=None):
+        student = self._linked_child_or_none(request, student_id)
+        if student is None:
+            return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
+        from student_certificates.models import Certificate
+        from student_certificates.pdf_generator import generate_certificate_pdf
+        from django.core.files.base import ContentFile
+        import uuid as _uuid
+        try:
+            _uuid.UUID(str(document_id))
+        except ValueError:
+            return Response({'error': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+        certificate = Certificate.objects.filter(id=document_id, student=student, is_valid=True).first()
+        if certificate is None:
+            return Response({'error': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+        if not certificate.pdf_file:
+            certificate.pdf_file.save(
+                f"{certificate.certificate_number}.pdf",
+                ContentFile(generate_certificate_pdf(certificate)), save=True)
+        certificate.pdf_file.open('rb')
+        try:
+            pdf_bytes = certificate.pdf_file.read()
+        finally:
+            certificate.pdf_file.close()
+        return self._pdf_response(pdf_bytes, f"{certificate.certificate_number}.pdf")
+
+    @action(detail=False, methods=['get'], url_path='documents/(?P<student_id>[^/.]+)/id-card/pdf')
+    def document_id_card_pdf(self, request, student_id=None):
+        student = self._linked_child_or_none(request, student_id)
+        if student is None:
+            return Response({'error': 'Unauthorized access'}, status=status.HTTP_403_FORBIDDEN)
+        from id_cards.models import IDCard
+        from id_cards.pdf_generator import IDCardPDFGenerator
+        has_card = IDCard.all_objects.filter(
+            student=student, organization=student.organization, status__in=IDCard.ACTIVE_STATUSES
+        ).exists()
+        if not has_card:
+            return Response({'error': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+        buffer = IDCardPDFGenerator(organization=student.organization).generate_single(student)
+        return self._pdf_response(buffer.getvalue(), f"id_card_{student.admission_number}.pdf")
+
     @action(detail=False, methods=['get'], url_path='dashboard/(?P<student_id>[^/.]+)')
     def child_dashboard(self, request, student_id=None):
         """
