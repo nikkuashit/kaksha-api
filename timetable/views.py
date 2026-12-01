@@ -396,7 +396,7 @@ class TimetableEntryViewSet(TimetableAccessMixin, viewsets.ModelViewSet):
 
         try:
             # Get employee profile for logged-in user
-            employee = EmployeeProfile.objects.get(user__user=user)
+            employee = EmployeeProfile.objects.get(user=user)
         except EmployeeProfile.DoesNotExist:
             return Response(
                 {'error': 'No employee profile found for this user'},

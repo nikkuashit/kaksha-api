@@ -459,12 +459,19 @@ class CertificateVerifyView(APIView):
     """
     permission_classes = [AllowAny]
 
-    def get(self, request, verification_code):
+    def get(self, request, verification_code=None):
         """
         Verify a certificate by its verification code
 
-        GET /api/certificates/verify/{verification_code}/
+        GET /certificates/verify/{verification_code}/
         """
+        if not verification_code:
+            # GET /certificates/verify/ (no code) used to crash with a 500.
+            return Response(
+                {'detail': 'A verification code is required: GET /certificates/verify/<code>/ '
+                           'or POST the code to /certificates/verify/.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return self._verify_certificate(request, verification_code)
 
     def post(self, request):

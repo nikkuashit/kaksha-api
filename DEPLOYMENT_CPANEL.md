@@ -216,6 +216,18 @@ curl -sI http://kaksha.curiositydesk.com/                           # 301 to htt
 
 Then sign in on the web app. Log in as the super admin, create a school, and try one school user.
 
+## Smoke test after a deploy (read-only)
+
+`deploy/smoke_sweep.py` signs in as a super admin and calls **every GET endpoint** listed in the API's own schema, then reports any that fail. It is safe on production: it sends only GET requests (plus the one sign-in), skips endpoints whose names suggest side effects (send, webhook, clear, mark, approve, emergency...), and never prints or saves response data or the password.
+
+Run it from your own computer (Python 3.8+, nothing to install), from the `kaksha-api` folder:
+
+```bash
+python3 deploy/smoke_sweep.py https://api.kaksha.curiositydesk.com --user YOUR_SUPERADMIN
+```
+
+It asks for the password with hidden typing. **Use your real super admin password, never the documentation default `admin123`**, which anyone can find in this project. Read the result like this: `5xx` is a real server error to fix; `404` means the route is in the schema but not served; `403` just means that account has no school selected. On a brand-new server with no schools, most school data endpoints will answer 403 until a school exists.
+
 ## Backups, rollback, and the database
 
 - `~/kaksha-api/backups/` holds a copy of the database from before each deploy (permissions are owner-only; these files contain student data). Download a copy regularly. **A backup that lives only on the server is not a disaster-recovery plan.**
