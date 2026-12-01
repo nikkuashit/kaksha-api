@@ -16,6 +16,8 @@ from .views import (
     ReportCardViewSet,
 )
 
+from .exports import ReportExportViewSet
+
 router = DefaultRouter()
 
 # Report template and generated report management
@@ -27,6 +29,7 @@ router.register(r'student-reports', StudentReportViewSet, basename='student-repo
 router.register(r'attendance-reports', AttendanceReportViewSet, basename='attendance-report')
 router.register(r'fee-reports', FeeReportViewSet, basename='fee-report')
 router.register(r'academic-reports', AcademicReportViewSet, basename='academic-report')
+router.register(r'export', ReportExportViewSet, basename='report-export')
 router.register(r'dashboard', DashboardViewSet, basename='dashboard')
 
 # Report card endpoints (FR86-FR99)

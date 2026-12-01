@@ -85,6 +85,24 @@ def _attendance_stats(request, students, **filters):
     return {r['student_id']: (r['total'], r['present'], r['absent']) for r in rows}
 
 
+def _primary_parents(students):
+    """{student_id: Parent} - the primary (else any) parent of each student."""
+    from academics.models import StudentParent
+    out = {}
+    links = StudentParent.objects.filter(student__in=students).select_related('parent').order_by('is_primary')
+    for link in links:  # primary last so it wins
+        out[link.student_id] = link.parent
+    return out
+
+
+def _parent_contact(parent):
+    return (parent.phone or None) if parent else None
+
+
+def _parent_name(parent):
+    return f'{parent.first_name} {parent.last_name}'.strip() if parent else ''
+
+
 class IsSchoolUser(BasePermission):
     """Staff, admins, parents and students (not drivers or anonymous)."""
 
@@ -303,12 +321,37 @@ class StudentReportViewSet(ReportsViewSet):
             paid=Sum('paid_amount')
         )
 
+        overdue_amount = sum(
+            ((fee.final_amount - fee.paid_amount) for fee in student_fees.filter(status='overdue')), Decimal('0.00'))
         profile_data['fee_summary'] = {
             'total_fee': float(total_fees['total'] or 0),
             'paid_amount': float(total_fees['paid'] or 0),
             'balance_due': float((total_fees['total'] or 0) - (total_fees['paid'] or 0)),
-            'pending_fees': student_fees.exclude(status__in=['paid', 'waived', 'cancelled']).count()
+            'pending_fees': student_fees.exclude(status__in=['paid', 'waived', 'cancelled']).count(),
+            'overdue_amount': float(overdue_amount),
         }
+
+        # Additive: late days, overall percentage and class rank
+        if academic_year:
+            profile_data['attendance_summary']['late_days'] = scoped(request, Attendance).filter(
+                student=student, academic_year=academic_year, status='late').count()
+        pcts = [float(m.percentage) for m in recent_marks if m.percentage is not None and not m.is_absent]
+        from academics.models import ExamResult
+        latest_result = ExamResult.objects.filter(
+            student=student, student__organization=student.organization, is_published=True
+        ).order_by('-created_at').first()
+        profile_data['academic_summary'].update({
+            'overall_percentage': round(sum(pcts) / len(pcts), 2) if pcts else None,
+            'current_grade': (latest_result.grade if latest_result else
+                              (recent_marks[0].grade if recent_marks else '')) or '',
+            'rank': latest_result.rank if latest_result else None,
+            'exam_count': len(recent_marks),
+        })
+        profile_data['student_info']['id'] = str(student.id)
+        profile_data['student_info']['admission_date'] = student.admission_date
+        parent = _primary_parents([student]).get(student.id)
+        profile_data['student_info']['parent_name'] = _parent_name(parent) or None
+        profile_data['student_info']['parent_contact'] = _parent_contact(parent)
 
         return Response(profile_data)
 
@@ -331,6 +374,8 @@ class StudentReportViewSet(ReportsViewSet):
                 status='active'
             ).count()
 
+            gender = {g['gender']: g['n'] for g in scoped(request, Student).filter(
+                current_section=section, status='active').values('gender').annotate(n=Count('id'))}
             data.append({
                 'grade': str(section.grade),
                 'section': section.name,
@@ -338,11 +383,47 @@ class StudentReportViewSet(ReportsViewSet):
                 'total_students': student_count,
                 'capacity': section.capacity,
                 'available_seats': section.available_capacity,
+                'male': gender.get('male', 0),
+                'female': gender.get('female', 0),
+                'other': sum(n for g, n in gender.items() if g not in ('male', 'female')),
             })
+
+        # Additive summary: gender split, new admissions, transfers, monthly trend
+        year = None
+        if academic_year_id:
+            year = scoped(request, AcademicYear).filter(id=academic_year_id).first()
+        else:
+            year = scoped(request, AcademicYear).filter(is_current=True).first()
+        students = scoped(request, Student).all()
+        in_year = students.filter(academic_year=year) if year else students
+        new_admissions = in_year.filter(
+            admission_date__gte=year.start_date, admission_date__lte=year.end_date).count() if year else 0
+        left = in_year.filter(status__in=['transferred', 'withdrawn'])
+        trend = []
+        if year:
+            cursor = year.start_date.replace(day=1)
+            running = 0
+            end = min(year.end_date, timezone.now().date())
+            while cursor <= end:
+                nxt = (cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
+                new = in_year.filter(admission_date__gte=cursor, admission_date__lt=nxt).count()
+                gone = left.filter(updated_at__date__gte=cursor, updated_at__date__lt=nxt).count()
+                running += new - gone
+                trend.append({'month': cursor.strftime('%b'), 'year': cursor.year,
+                              'total': running, 'new': new, 'left': gone})
+                cursor = nxt
+        genders = {g['gender']: g['n'] for g in in_year.filter(status='active').values('gender').annotate(n=Count('id'))}
 
         return Response({
             'count': len(data),
-            'results': data
+            'results': data,
+            'new_admissions': new_admissions,
+            'transfers_out': left.count(),
+            'gender_distribution': {
+                'male': genders.get('male', 0), 'female': genders.get('female', 0),
+                'other': sum(n for g, n in genders.items() if g not in ('male', 'female')),
+            },
+            'trend_data': trend,
         })
 
 
@@ -462,10 +543,36 @@ class AttendanceReportViewSet(ReportsViewSet):
                         'attendance_percentage': round((present_days / total_days * 100), 2)
                     })
 
+        # Additive: per-day breakdown, working days and best/worst day
+        day_rows = {}
+        for r in scoped(request, Attendance).filter(
+                section__in=sections, date__gte=start_date, date__lt=end_date
+        ).values('date', 'status').annotate(n=Count('id')):
+            day = day_rows.setdefault(r['date'], {'present': 0, 'absent': 0, 'late': 0, 'excused': 0})
+            if r['status'] in day:
+                day[r['status']] += r['n']
+        daily = []
+        for d, c in sorted(day_rows.items()):
+            total = sum(c.values())
+            daily.append({
+                'date': d.isoformat(), 'day': d.strftime('%a'), 'total': total, **c,
+                'percentage': round((c['present'] + c['late']) / total * 100, 2) if total else 0,
+            })
+        best = max(daily, key=lambda x: x['percentage'], default=None)
+        worst = min(daily, key=lambda x: x['percentage'], default=None)
+
         return Response({
             'month': month_str,
             'count': len(data),
-            'results': data
+            'results': data,
+            'working_days': len(daily),
+            'daily_breakdown': daily,
+            'trends': {
+                'best_day': best['date'] if best else '',
+                'worst_day': worst['date'] if worst else '',
+                'peak_attendance': best['percentage'] if best else 0,
+                'lowest_attendance': worst['percentage'] if worst else 0,
+            },
         })
 
     @action(detail=True, methods=['get'])
@@ -538,6 +645,7 @@ class AttendanceReportViewSet(ReportsViewSet):
         )
         stats = _attendance_stats(request, students, academic_year=academic_year)
 
+        parents = _primary_parents(students)
         low_attendance_students = []
         for student in students:
             total_days, present_days, absent_days = stats.get(student.id, (0, 0, 0))
@@ -548,6 +656,8 @@ class AttendanceReportViewSet(ReportsViewSet):
 
             if attendance_percentage < threshold:
                 low_attendance_students.append({
+                    'student_id': str(student.id),
+                    'parent_contact': _parent_contact(parents.get(student.id)),
                     'student_name': student.full_name,
                     'admission_number': student.admission_number,
                     'section': str(student.current_section) if student.current_section else 'N/A',
@@ -599,6 +709,23 @@ class FeeReportViewSet(ReportsViewSet):
             count=Count('id')
         )
 
+        # Additive: category / grade breakdown of what is billed vs collected
+        fees = scoped(request, StudentFee).exclude(status__in=['waived', 'cancelled'])
+
+        def breakdown(field):
+            out = []
+            for r in fees.values(field).annotate(
+                    expected=Sum('final_amount'), collected=Sum('paid_amount'),
+                    students=Count('student', distinct=True)):
+                expected = float(r['expected'] or 0)
+                collected = float(r['collected'] or 0)
+                out.append({
+                    'name': r[field] or 'N/A', 'students': r['students'], 'expected': expected,
+                    'collected': collected, 'pending': round(expected - collected, 2),
+                    'percentage': round(collected / expected * 100, 2) if expected else 0,
+                })
+            return out
+
         return Response({
             'period': {
                 'start_date': start_date,
@@ -608,7 +735,9 @@ class FeeReportViewSet(ReportsViewSet):
                 'total_collection': float(total_collection),
                 'payment_count': payment_count,
                 'by_payment_method': list(by_method)
-            }
+            },
+            'category_breakdown': breakdown('fee_structure__fee_type__name'),
+            'grade_breakdown': breakdown('fee_structure__grade__name'),
         })
 
     @action(detail=False, methods=['get'])
@@ -630,16 +759,17 @@ class FeeReportViewSet(ReportsViewSet):
         data = []
         for fee in queryset.select_related('student', 'student__current_section', 'fee_structure'):
             data.append({
+                'student_id': str(fee.student_id),
                 'student_name': fee.student.full_name,
                 'admission_number': fee.student.admission_number,
                 'section': str(fee.student.current_section) if fee.student.current_section else 'N/A',
-                'fee_category': fee.fee_structure.category.name,
-                'base_amount': float(fee.base_amount),
-                'discount_amount': float(fee.discount_amount),
-                'late_fee_amount': float(fee.late_fee_amount),
+                'fee_category': fee.fee_structure.fee_type.name,
+                'base_amount': float(fee.amount),
+                'discount_amount': float(fee.discount),
+                'late_fee_amount': float(Decimal('0.00')),
                 'final_amount': float(fee.final_amount),
                 'paid_amount': float(fee.paid_amount),
-                'balance_due': float(fee.balance_due),
+                'balance_due': float((fee.final_amount - fee.paid_amount)),
                 'status': fee.status,
                 'due_date': fee.due_date,
             })
@@ -679,7 +809,7 @@ class FeeReportViewSet(ReportsViewSet):
                 'payment_date': payment.payment_date,
                 'student_name': payment.student_fee.student.full_name,
                 'admission_number': payment.student_fee.student.admission_number,
-                'fee_category': payment.student_fee.fee_structure.category.name,
+                'fee_category': payment.student_fee.fee_structure.fee_type.name,
                 'amount': float(payment.amount),
                 'payment_method': payment.payment_method,
                 'transaction_id': payment.transaction_id,
@@ -706,20 +836,26 @@ class FeeReportViewSet(ReportsViewSet):
         )
 
         data = []
-        for fee in queryset.select_related('student', 'student__current_section', 'fee_structure'):
+        fees = list(queryset.select_related('student', 'student__current_section', 'fee_structure'))
+        parents = _primary_parents([f.student for f in fees])
+        for fee in fees:
             days_overdue_count = (timezone.now().date() - fee.due_date).days
+            parent = parents.get(fee.student_id)
 
             data.append({
+                'student_id': str(fee.student_id),
+                'parent_name': _parent_name(parent),
+                'parent_contact': _parent_contact(parent),
                 'student_name': fee.student.full_name,
                 'admission_number': fee.student.admission_number,
                 'section': str(fee.student.current_section) if fee.student.current_section else 'N/A',
-                'fee_category': fee.fee_structure.category.name,
-                'base_amount': float(fee.base_amount),
-                'discount_amount': float(fee.discount_amount),
-                'late_fee_amount': float(fee.late_fee_amount),
+                'fee_category': fee.fee_structure.fee_type.name,
+                'base_amount': float(fee.amount),
+                'discount_amount': float(fee.discount),
+                'late_fee_amount': float(Decimal('0.00')),
                 'final_amount': float(fee.final_amount),
                 'paid_amount': float(fee.paid_amount),
-                'balance_due': float(fee.balance_due),
+                'balance_due': float((fee.final_amount - fee.paid_amount)),
                 'status': fee.status,
                 'due_date': fee.due_date,
                 'days_overdue': days_overdue_count,
@@ -934,7 +1070,7 @@ class DashboardViewSet(ReportsViewSet):
 
         # Pending fees
         pending_fees = scoped(request, StudentFee).exclude(status__in=['paid', 'waived', 'cancelled'])
-        pending_amount = sum(fee.balance_due for fee in pending_fees)
+        pending_amount = sum((fee.final_amount - fee.paid_amount) for fee in pending_fees)
 
         # Low attendance students
         if current_year:
@@ -968,7 +1104,55 @@ class DashboardViewSet(ReportsViewSet):
         }
 
         serializer = DashboardStatsSerializer(data)
-        return Response(serializer.data)
+        payload = dict(serializer.data)
+
+        # Additive: today's present/absent/late, activity feed, upcoming events
+        today_counts = {r['status']: r['n'] for r in today_attendance.values('status').annotate(n=Count('id'))}
+        payload.update({
+            'academic_year': current_year.name if current_year else '',
+            'today_present': today_counts.get('present', 0),
+            'today_absent': today_counts.get('absent', 0),
+            'today_late': today_counts.get('late', 0),
+            'recent_activities': self._recent_activities(request),
+            'upcoming_events': self._upcoming_events(request),
+        })
+        return Response(payload)
+
+    @staticmethod
+    def _recent_activities(request):
+        items = []
+        for st in scoped(request, Student).order_by('-created_at')[:5]:
+            items.append({
+                'id': f'admission-{st.id}', 'type': 'admission',
+                'description': f'{st.full_name} admitted ({st.admission_number})',
+                'timestamp': st.created_at, 'user_name': None,
+            })
+        payments = scoped(request, FeePayment).select_related(
+            'student_fee__student', 'created_by').order_by('-created_at')[:5]
+        for pay in payments:
+            items.append({
+                'id': f'payment-{pay.id}', 'type': 'payment',
+                'description': f'Payment of {pay.amount} from {pay.student_fee.student.full_name}',
+                'timestamp': pay.created_at,
+                'user_name': pay.created_by.get_full_name() or pay.created_by.username if pay.created_by else None,
+            })
+        items.sort(key=lambda i: i['timestamp'], reverse=True)
+        return [{**i, 'timestamp': i['timestamp'].isoformat()} for i in items[:8]]
+
+    @staticmethod
+    def _upcoming_events(request):
+        from hr.models import Holiday
+        from communications.models import PTMEvent
+        today = timezone.now().date()
+        events = []
+        for h in scope_by_organization(Holiday.objects.filter(date__gte=today), request)[:5]:
+            events.append({'id': f'holiday-{h.id}', 'title': h.name, 'date': h.date.isoformat(), 'time': None,
+                           'type': 'holiday', 'description': h.description})
+        for e in scope_by_organization(PTMEvent.objects.filter(date__gte=today), request)[:5]:
+            events.append({'id': f'ptm-{e.id}', 'title': e.name, 'date': e.date.isoformat(),
+                           'time': e.start_time.strftime('%H:%M'), 'type': 'ptm', 'description': e.description})
+        events.sort(key=lambda e: e['date'])
+        return events[:8]
 
     @action(detail=False, methods=['get'])
     def teacher_dashboard(self, request):

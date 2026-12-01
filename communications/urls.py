@@ -15,6 +15,7 @@ from .views import (
     PTMEventViewSet,
     PTMSlotViewSet,
     PTMBookingViewSet,
+    CommunicationsStatsView,
 )
 
 # Create router and register viewsets
@@ -31,5 +32,6 @@ router.register(r'ptm-slots', PTMSlotViewSet, basename='ptmslot')
 router.register(r'ptm-bookings', PTMBookingViewSet, basename='ptmbooking')
 
 urlpatterns = [
+    path('stats/', CommunicationsStatsView.as_view(), name='communications-stats'),
     path('', include(router.urls)),
 ]

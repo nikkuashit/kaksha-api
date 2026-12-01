@@ -1522,15 +1522,41 @@ class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         exam.is_published = True
         exam.save()
 
-        # TODO: Trigger parent notifications via Firebase/Email
-        # This can be implemented when notification system is ready
+        notifications_sent = 0
+        notify = request.data.get('notify_parents')
+        if notify is True or str(notify).lower() == 'true':
+            notifications_sent = self._notify_parents(exam)
 
         return Response({
             'message': 'Exam results published successfully',
             'exam_id': str(exam.id),
             'exam_name': exam.name,
-            'is_published': True
+            'is_published': True,
+            'notifications_sent': notifications_sent,
         })
+
+    @staticmethod
+    def _notify_parents(exam):
+        """In-app notification to the parents of the exam's students (same school only)."""
+        from notifications.models import Notification
+        from notifications.targets import parent_user_ids_of_students
+        students = Student.all_objects.filter(organization=exam.academic_year.organization, status='active')
+        if exam.section_id:
+            students = students.filter(current_section_id=exam.section_id)
+        elif exam.grade_id:
+            students = students.filter(current_section__grade_id=exam.grade_id)
+        else:
+            return 0
+        user_ids = parent_user_ids_of_students(students)
+        Notification.objects.bulk_create([
+            Notification(
+                user_id=uid, title='Exam results published',
+                body=f'Results for {exam.name} are now available.', channel='in_app',
+                event_type='exam_results_published', related_model='academics.Exam',
+                related_object_id=exam.id, status='sent',
+            ) for uid in user_ids
+        ])
+        return len(user_ids)
 
     @action(detail=False, methods=['post'], url_path='bulk_publish')
     def bulk_publish(self, request):

@@ -18,22 +18,33 @@ from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.views import APIView
+from django.db.models import Count, F
+
+from tenants.permissions import HasFeature
 
 from .models import (
-    Announcement, Circular, Message, SMSLog, EmailLog,
+    Announcement, Circular, CircularAcknowledgment, Message, SMSLog, EmailLog,
     PTMEvent, PTMSlot, PTMBooking
 )
 from .serializers import (
     AnnouncementSerializer, AnnouncementListSerializer,
-    CircularSerializer, CircularListSerializer,
+    CircularSerializer, CircularListSerializer, CircularAcknowledgmentSerializer,
     MessageSerializer, MessageListSerializer, MessageThreadSerializer,
-    SMSLogSerializer, SMSLogListSerializer, BulkSMSSerializer,
-    EmailLogSerializer, EmailLogListSerializer, BulkEmailSerializer,
+    SMSLogSerializer, SMSLogListSerializer, BulkSMSSerializer, SendSMSSerializer,
+    EmailLogSerializer, EmailLogListSerializer, BulkEmailSerializer, SendEmailSerializer,
     PTMEventSerializer, PTMEventListSerializer,
     PTMSlotSerializer, PTMSlotListSerializer,
     PTMBookingSerializer, PTMBookingListSerializer,
     BulkSlotCreateSerializer,
 )
+
+
+# UserProfile.role -> target_audience value used by announcements/circulars
+_AUDIENCE_FOR_ROLE = {
+    'parent': 'parents', 'student': 'students',
+    'school_staff': 'staff', 'school_admin': 'staff',
+}
 
 
 # ==============================================================================
@@ -131,6 +142,14 @@ class AnnouncementViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vi
         serializer = self.get_serializer(announcement)
         return Response(serializer.data)
 
+    def retrieve(self, request, *args, **kwargs):
+        """Count a view (not the author's own)."""
+        instance = self.get_object()
+        if instance.created_by_id != request.user.id:
+            Announcement.all_objects.filter(pk=instance.pk).update(view_count=F('view_count') + 1)
+            instance.refresh_from_db(fields=['view_count'])
+        return Response(self.get_serializer(instance).data)
+
     @action(detail=True, methods=['post'])
     def unpublish(self, request, pk=None):
         """Unpublish an announcement"""
@@ -159,7 +178,7 @@ class AnnouncementViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vi
         # Filter announcements by target audience
         filtered = queryset.filter(
             Q(target_audience='all') |
-            Q(target_audience=role)
+            Q(target_audience=_AUDIENCE_FOR_ROLE.get(role, role))
         )
 
         # If user is student, also filter by grade
@@ -212,7 +231,7 @@ class CircularViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewse
         Admin/staff only for create/update/delete
         Authenticated users for read
         """
-        if self.action in ['create', 'update', 'partial_update', 'destroy', 'publish']:
+        if self.action in ['create', 'update', 'partial_update', 'destroy', 'publish', 'unpublish']:
             self.permission_classes = [IsSchoolAdmin]
         else:
             self.permission_classes = [IsAuthenticated]
@@ -257,6 +276,51 @@ class CircularViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewse
         circular.save()
         serializer = self.get_serializer(circular)
         return Response(serializer.data)
+
+    @action(detail=False, methods=['get'])
+    def my_circulars(self, request):
+        """Published circulars addressed to the current user's role."""
+        profile = getattr(request.user, 'profile', None)
+        if not profile:
+            return Response([])
+        queryset = self.get_queryset().filter(is_published=True).filter(
+            Q(target_audience='all') |
+            Q(target_audience=_AUDIENCE_FOR_ROLE.get(profile.role, profile.role))
+        )
+        return Response(CircularListSerializer(queryset, many=True, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'])
+    def unpublish(self, request, pk=None):
+        """Unpublish a circular"""
+        circular = self.get_object()
+        circular.is_published = False
+        circular.save()
+        return Response(self.get_serializer(circular).data)
+
+    @action(detail=True, methods=['post'])
+    def acknowledge(self, request, pk=None):
+        """Record the current user's acknowledgment of a published circular (idempotent)."""
+        circular = self.get_object()
+        if not circular.is_published:
+            return Response({'error': 'Circular is not published'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        ack, created = CircularAcknowledgment.all_objects.get_or_create(
+            circular=circular, user=request.user,
+            defaults={'organization': circular.organization,
+                      'comments': str(request.data.get('comments') or '')[:2000]},
+        )
+        return Response(CircularAcknowledgmentSerializer(ack).data,
+                        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+    @action(detail=True, methods=['get'])
+    def acknowledgments(self, request, pk=None):
+        """List who has acknowledged this circular (admin/staff only)."""
+        if not is_staff_or_admin(request.user):
+            return Response({'detail': 'You do not have permission to perform this action.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        circular = self.get_object()
+        acks = circular.acknowledgments.select_related('user', 'circular')
+        return Response(CircularAcknowledgmentSerializer(acks, many=True).data)
 
 
 # ==============================================================================
@@ -360,6 +424,62 @@ class MessageViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
         serializer = MessageThreadSerializer(root_message)
         return Response(serializer.data)
 
+    @action(detail=False, methods=['get'])
+    def threads(self, request):
+        """Conversation summaries: one entry per top-level message the user is part of."""
+        user = request.user
+        roots = self.get_queryset().filter(parent_message__isnull=True)
+        out = []
+        for root in roots:
+            msgs = [root] + list(
+                self.get_queryset().filter(parent_message=root).order_by('created_at')
+            )
+            last = msgs[-1]
+            people = {}
+            for m in msgs:
+                for u in (m.sender, m.recipient):
+                    people[u.id] = {'id': u.id, 'name': u.get_full_name() or u.username}
+            out.append({
+                'thread_id': str(root.id),
+                'subject': root.subject,
+                'participants': list(people.values()),
+                'last_message': MessageListSerializer(last).data,
+                'unread_count': sum(1 for m in msgs if m.recipient_id == user.id and not m.is_read),
+                'message_count': len(msgs),
+                'created_at': root.created_at,
+                'updated_at': last.created_at,
+            })
+        out.sort(key=lambda t: t['updated_at'], reverse=True)
+        return Response(out)
+
+
+# ==============================================================================
+# SEND HELPERS (single place that would call the external SMS/email provider)
+# ==============================================================================
+
+def _record_sms(organization, phone, message, template_used=''):
+    sms_log = SMSLog.objects.create(
+        organization=organization, recipient_phone=phone, message=message,
+        template_used=template_used, status='pending',
+    )
+    # TODO: Integrate with actual SMS provider; for now just mark as sent
+    sms_log.status = 'sent'
+    sms_log.sent_at = timezone.now()
+    sms_log.save()
+    return sms_log
+
+
+def _record_email(organization, address, subject, body, template_used=''):
+    email_log = EmailLog.objects.create(
+        organization=organization, recipient_email=address, subject=subject,
+        body=body, template_used=template_used, status='pending',
+    )
+    # TODO: Integrate with actual email provider; for now just mark as sent
+    email_log.status = 'sent'
+    email_log.sent_at = timezone.now()
+    email_log.save()
+    return email_log
+
 
 # ==============================================================================
 # SMS LOG VIEWSET
@@ -387,6 +507,8 @@ class SMSLogViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets
         """Use appropriate serializer based on action"""
         if self.action == 'list':
             return SMSLogListSerializer
+        elif self.action == 'send':
+            return SendSMSSerializer
         elif self.action == 'send_bulk':
             return BulkSMSSerializer
         return SMSLogSerializer
@@ -406,6 +528,22 @@ class SMSLogViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets
             queryset = queryset.filter(recipient_phone__icontains=recipient_phone)
 
         return queryset
+
+    @action(detail=False, methods=['post'])
+    def send(self, request):
+        """
+        Send one SMS (admin only).
+
+        Payload: {"recipient_phone": "+1234567890", "message": "...", "template_used": ""}
+        """
+        serializer = SendSMSSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        sms_log = _record_sms(
+            require_organization(request), data['recipient_phone'], data['message'],
+            data.get('template_used', ''),
+        )
+        return Response(SMSLogSerializer(sms_log).data, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'])
     def send_bulk(self, request):
@@ -428,21 +566,9 @@ class SMSLogViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets
 
         # Create SMS log entries
         sms_logs = []
+        organization = require_organization(request)
         for phone in phone_numbers:
-            sms_log = SMSLog.objects.create(
-                organization=require_organization(request),
-                recipient_phone=phone,
-                message=message,
-                template_used=template_used,
-                status='pending'
-            )
-            sms_logs.append(sms_log)
-
-            # TODO: Integrate with actual SMS provider
-            # For now, just mark as sent
-            sms_log.status = 'sent'
-            sms_log.sent_at = timezone.now()
-            sms_log.save()
+            sms_logs.append(_record_sms(organization, phone, message, template_used))
 
         return Response({
             'message': f'SMS sent to {len(phone_numbers)} recipients',
@@ -476,6 +602,8 @@ class EmailLogViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewse
         """Use appropriate serializer based on action"""
         if self.action == 'list':
             return EmailLogListSerializer
+        elif self.action == 'send':
+            return SendEmailSerializer
         elif self.action == 'send_bulk':
             return BulkEmailSerializer
         return EmailLogSerializer
@@ -495,6 +623,22 @@ class EmailLogViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewse
             queryset = queryset.filter(recipient_email__icontains=recipient_email)
 
         return queryset
+
+    @action(detail=False, methods=['post'])
+    def send(self, request):
+        """
+        Send one email (admin only).
+
+        Payload: {"recipient_email": "a@b.com", "subject": "...", "body": "..."}
+        """
+        serializer = SendEmailSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        email_log = _record_email(
+            require_organization(request), data['recipient_email'], data['subject'],
+            data['body'], data.get('template_used', ''),
+        )
+        return Response(EmailLogSerializer(email_log).data, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'])
     def send_bulk(self, request):
@@ -519,27 +663,72 @@ class EmailLogViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewse
 
         # Create email log entries
         email_logs = []
+        organization = require_organization(request)
         for email in email_addresses:
-            email_log = EmailLog.objects.create(
-                organization=require_organization(request),
-                recipient_email=email,
-                subject=subject,
-                body=body,
-                template_used=template_used,
-                status='pending'
-            )
-            email_logs.append(email_log)
-
-            # TODO: Integrate with actual email provider
-            # For now, just mark as sent
-            email_log.status = 'sent'
-            email_log.sent_at = timezone.now()
-            email_log.save()
+            email_logs.append(_record_email(organization, email, subject, body, template_used))
 
         return Response({
             'message': f'Email sent to {len(email_addresses)} recipients',
             'email_logs': EmailLogSerializer(email_logs, many=True).data
         }, status=status.HTTP_201_CREATED)
+
+
+# ==============================================================================
+# STATS
+# ==============================================================================
+
+class CommunicationsStatsView(APIView):
+    """GET /communications/stats/ - school-wide communication counts (admin/staff only)."""
+    required_feature = 'communications'
+    permission_classes = [IsStaffOrAdmin, HasFeature]
+
+    def get(self, request):
+        org = require_organization(request)
+
+        def by(qs, field):
+            return {r[field]: r['n'] for r in qs.values(field).annotate(n=Count('id'))}
+
+        anns = Announcement.all_objects.filter(organization=org)
+        circs = Circular.all_objects.filter(organization=org)
+        msgs = Message.all_objects.filter(organization=org).filter(
+            Q(sender=request.user) | Q(recipient=request.user))
+        sms = SMSLog.all_objects.filter(organization=org)
+        emails = EmailLog.all_objects.filter(organization=org)
+        sent_states = ['sent', 'delivered']
+        return Response({
+            'announcements': {
+                'total': anns.count(),
+                'published': anns.filter(is_published=True).count(),
+                'by_type': by(anns, 'announcement_type'),
+                'by_priority': by(anns, 'priority'),
+            },
+            'circulars': {
+                'total': circs.count(),
+                'published': circs.filter(is_published=True).count(),
+                'acknowledgments': CircularAcknowledgment.all_objects.filter(
+                    organization=org).count(),
+                'by_category': by(circs, 'category'),
+            },
+            'messages': {
+                'total': msgs.count(),
+                'unread': msgs.filter(recipient=request.user, is_read=False).count(),
+                'sent': msgs.filter(sender=request.user).count(),
+                'received': msgs.filter(recipient=request.user).count(),
+            },
+            'sms': {
+                'total': sms.count(),
+                'sent': sms.filter(status__in=sent_states).count(),
+                'delivered': sms.filter(status='delivered').count(),
+                'failed': sms.filter(status='failed').count(),
+            },
+            'email': {
+                'total': emails.count(),
+                'sent': emails.filter(status__in=sent_states).count(),
+                'delivered': emails.filter(status='delivered').count(),
+                'failed': emails.filter(status='failed').count(),
+                'bounced': emails.filter(status='bounced').count(),
+            },
+        })
 
 
 # ==============================================================================

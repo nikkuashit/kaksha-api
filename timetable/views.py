@@ -23,7 +23,7 @@ from .serializers import (
     SubstitutionEntrySerializer, WeeklyTimetableSerializer, TeacherScheduleSerializer,
     SectionWeeklyTimetableSerializer, BulkTimetableEntrySerializer
 )
-from academics.models import Section
+from academics.models import Section, Student
 from hr.models import EmployeeProfile
 
 
@@ -311,6 +311,45 @@ class TimetableEntryViewSet(TimetableAccessMixin, viewsets.ModelViewSet):
         serializer = TeacherScheduleSerializer(result)
         return Response(serializer.data)
 
+    def _weekly_payload(self, template, section):
+        """Weekly grid (days x periods) of `section` in `template`."""
+        # Get all periods in the template
+        periods = template.periods.filter(is_active=True).order_by('display_order', 'start_time')
+
+        # Get all entries for this section
+        entries = self.get_queryset().filter(
+            template=template,
+            section=section,
+            is_active=True
+        ).order_by('day_of_week', 'period__display_order')
+
+        # Build weekly grid
+        days = []
+        for day in range(7):  # 0-6 (Monday-Sunday)
+            day_entries = entries.filter(day_of_week=day)
+            if day_entries.exists():
+                # Build period map for this day
+                period_map = {}
+                for entry in day_entries:
+                    period_map[str(entry.period.id)] = TimetableEntrySerializer(entry).data
+
+                days.append({
+                    'day': day,
+                    'day_name': dict(TimetableEntry.DAY_OF_WEEK_CHOICES)[day],
+                    'periods': period_map
+                })
+
+        result = {
+            'section_id': str(section.id),
+            'section_name': section.full_name,
+            'academic_year': section.academic_year.name,
+            'template_name': template.name,
+            'days': days,
+            'periods': PeriodSerializer(periods, many=True).data
+        }
+
+        return SectionWeeklyTimetableSerializer(result).data
+
     @action(detail=False, methods=['get'])
     def section_weekly(self, request):
         """
@@ -348,43 +387,52 @@ class TimetableEntryViewSet(TimetableAccessMixin, viewsets.ModelViewSet):
                     status=status.HTTP_404_NOT_FOUND
                 )
 
-        # Get all periods in the template
-        periods = template.periods.filter(is_active=True).order_by('display_order', 'start_time')
+        return Response(self._weekly_payload(template, section))
 
-        # Get all entries for this section
-        entries = self.get_queryset().filter(
-            template=template,
-            section=section,
-            is_active=True
-        ).order_by('day_of_week', 'period__display_order')
+    @action(detail=False, methods=['get'])
+    def my_section_weekly(self, request):
+        """
+        Weekly grid for a student's own current section (read-only).
 
-        # Build weekly grid
-        days = []
-        for day in range(7):  # 0-6 (Monday-Sunday)
-            day_entries = entries.filter(day_of_week=day)
-            if day_entries.exists():
-                # Build period map for this day
-                period_map = {}
-                for entry in day_entries:
-                    period_map[str(entry.period.id)] = TimetableEntrySerializer(entry).data
+        - student: their own section (no parameters).
+        - parent: ?student=<id>, only for children linked to the parent.
+        Anyone else gets 403; unknown, other-school or unlinked students are 404.
+        """
+        profile = getattr(request.user, 'profile', None)
+        role = getattr(profile, 'role', None)
+        org_id = getattr(profile, 'organization_id', None)
+        if role not in ('student', 'parent') or org_id is None:
+            return Response({'error': 'Only students and parents can use this view'},
+                            status=status.HTTP_403_FORBIDDEN)
 
-                days.append({
-                    'day': day,
-                    'day_name': dict(TimetableEntry.DAY_OF_WEEK_CHOICES)[day],
-                    'periods': period_map
-                })
+        students = Student.all_objects.filter(organization_id=org_id)
+        if role == 'student':
+            student = students.filter(user_profile=profile).select_related('current_section').first()
+        else:
+            student_id = request.query_params.get('student')
+            if not student_id:
+                return Response({'error': 'student parameter is required'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            try:
+                student = students.filter(
+                    pk=student_id, parents_list__user_profile=profile,
+                ).select_related('current_section').first()
+            except (DjangoValidationError, ValueError):
+                student = None
+        if student is None:
+            raise Http404
+        section = student.current_section
+        if section is None:
+            return Response({'error': 'No section assigned yet'}, status=status.HTTP_404_NOT_FOUND)
 
-        result = {
-            'section_id': str(section.id),
-            'section_name': section.full_name,
-            'academic_year': section.academic_year.name,
-            'template_name': template.name,
-            'days': days,
-            'periods': PeriodSerializer(periods, many=True).data
-        }
-
-        serializer = SectionWeeklyTimetableSerializer(result)
-        return Response(serializer.data)
+        template = TimetableTemplate.objects.filter(
+            academic_year=section.academic_year, is_default=True, is_active=True,
+            academic_year__organization_id=org_id,
+        ).first()
+        if template is None:
+            return Response({'error': 'No default template found for this academic year'},
+                            status=status.HTTP_404_NOT_FOUND)
+        return Response(self._weekly_payload(template, section))
 
     @action(detail=False, methods=['get'])
     def my_schedule(self, request):

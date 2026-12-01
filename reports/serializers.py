@@ -118,6 +118,10 @@ class FeeReportSerializer(serializers.Serializer):
     balance_due = serializers.DecimalField(max_digits=10, decimal_places=2)
     status = serializers.CharField()
     due_date = serializers.DateField()
+    student_id = serializers.CharField(required=False)
+    days_overdue = serializers.IntegerField(required=False)
+    parent_name = serializers.CharField(required=False, allow_blank=True)
+    parent_contact = serializers.CharField(required=False, allow_null=True, allow_blank=True)
 
 
 class AcademicReportSerializer(serializers.Serializer):

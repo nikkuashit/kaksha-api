@@ -11,9 +11,32 @@ from accounts.permissions import get_role, is_school_admin
 from tenants.mixins import ensure_same_organization
 from visitors.validators import validate_upload, DOCUMENT_EXTENSIONS
 from .models import (
-    Announcement, Circular, Message, SMSLog, EmailLog,
+    Announcement, Circular, CircularAcknowledgment, Message, SMSLog, EmailLog,
     PTMEvent, PTMSlot, PTMBooking
 )
+
+
+_AUDIENCE_ROLES = {
+    'staff': ['school_admin', 'school_staff'],
+    'parents': ['parent'],
+    'students': ['student'],
+}
+
+
+def _ack_count(circular):
+    return circular.acknowledgments.count()
+
+
+def _recipient_count(circular):
+    """Users in the circular's school that the audience covers."""
+    from accounts.models import UserProfile
+    if circular.organization_id is None:
+        return 0
+    qs = UserProfile.objects.filter(organization_id=circular.organization_id)
+    roles = _AUDIENCE_ROLES.get(circular.target_audience)
+    if roles:
+        qs = qs.filter(role__in=roles)
+    return qs.count()
 
 
 def _request(serializer):
@@ -71,10 +94,11 @@ class AnnouncementSerializer(serializers.ModelSerializer):
             'target_grades', 'target_grade_names',
             'attachments',
             'is_published', 'publish_date', 'expiry_date',
+            'view_count',
             'created_by', 'created_by_name',
             'created_at', 'updated_at'
         ]
-        read_only_fields = ['id', 'created_by', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'created_by', 'view_count', 'created_at', 'updated_at']
 
     def get_created_by_name(self, obj):
         """Get creator's full name"""
@@ -102,12 +126,18 @@ class AnnouncementListSerializer(serializers.ModelSerializer):
     """
     created_by_name = serializers.SerializerMethodField()
     priority_display = serializers.CharField(source='get_priority_display', read_only=True)
+    announcement_type_display = serializers.CharField(
+        source='get_announcement_type_display', read_only=True)
+    target_audience_display = serializers.CharField(
+        source='get_target_audience_display', read_only=True)
 
     class Meta:
         model = Announcement
         fields = [
-            'id', 'title', 'announcement_type', 'priority', 'priority_display',
-            'target_audience', 'is_published', 'publish_date', 'expiry_date',
+            'id', 'title', 'content', 'announcement_type', 'announcement_type_display',
+            'priority', 'priority_display',
+            'target_audience', 'target_audience_display',
+            'is_published', 'publish_date', 'expiry_date', 'view_count',
             'created_by_name', 'created_at'
         ]
 
@@ -132,18 +162,29 @@ class CircularSerializer(serializers.ModelSerializer):
         read_only=True
     )
 
+    acknowledgment_count = serializers.SerializerMethodField()
+    total_recipients = serializers.SerializerMethodField()
+
     class Meta:
         model = Circular
         fields = [
-            'id', 'title', 'content', 'circular_number',
+            'id', 'title', 'content', 'description', 'circular_number',
             'category', 'category_display',
             'target_audience', 'target_audience_display',
             'pdf_attachment',
+            'issue_date', 'expiry_date', 'requires_acknowledgment',
+            'acknowledgment_count', 'total_recipients',
             'is_published', 'publish_date',
             'created_by', 'created_by_name',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'circular_number', 'created_by', 'created_at', 'updated_at']
+
+    def get_acknowledgment_count(self, obj):
+        return _ack_count(obj)
+
+    def get_total_recipients(self, obj):
+        return _recipient_count(obj)
 
     def validate_pdf_attachment(self, value):
         return validate_upload(value, ('.pdf',))
@@ -161,19 +202,46 @@ class CircularListSerializer(serializers.ModelSerializer):
     """
     created_by_name = serializers.SerializerMethodField()
     category_display = serializers.CharField(source='get_category_display', read_only=True)
+    target_audience_display = serializers.CharField(
+        source='get_target_audience_display', read_only=True)
+    acknowledgment_count = serializers.SerializerMethodField()
+    total_recipients = serializers.SerializerMethodField()
 
     class Meta:
         model = Circular
         fields = [
-            'id', 'title', 'circular_number', 'category', 'category_display',
-            'target_audience', 'is_published', 'publish_date',
+            'id', 'title', 'description', 'circular_number', 'category', 'category_display',
+            'target_audience', 'target_audience_display', 'pdf_attachment',
+            'issue_date', 'expiry_date', 'requires_acknowledgment',
+            'acknowledgment_count', 'total_recipients',
+            'is_published', 'publish_date',
             'created_by_name', 'created_at'
         ]
+
+    def get_acknowledgment_count(self, obj):
+        return _ack_count(obj)
+
+    def get_total_recipients(self, obj):
+        return _recipient_count(obj)
 
     def get_created_by_name(self, obj):
         if obj.created_by:
             return obj.created_by.get_full_name() or obj.created_by.username
         return None
+
+
+class CircularAcknowledgmentSerializer(serializers.ModelSerializer):
+    circular_title = serializers.CharField(source='circular.title', read_only=True)
+    user_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CircularAcknowledgment
+        fields = ['id', 'circular', 'circular_title', 'user', 'user_name',
+                  'comments', 'acknowledged_at']
+        read_only_fields = fields
+
+    def get_user_name(self, obj):
+        return obj.user.get_full_name() or obj.user.username
 
 
 # ==============================================================================
@@ -236,7 +304,7 @@ class MessageListSerializer(serializers.ModelSerializer):
         model = Message
         fields = [
             'id', 'sender', 'sender_name', 'recipient', 'recipient_name',
-            'subject', 'is_read', 'created_at'
+            'subject', 'content', 'is_read', 'created_at'
         ]
 
     def get_sender_name(self, obj):
@@ -306,9 +374,16 @@ class SMSLogListSerializer(serializers.ModelSerializer):
     class Meta:
         model = SMSLog
         fields = [
-            'id', 'recipient_phone', 'status', 'status_display',
+            'id', 'recipient_phone', 'message', 'status', 'status_display',
             'sent_at', 'created_at'
         ]
+
+
+class SendSMSSerializer(serializers.Serializer):
+    """Serializer for sending one SMS"""
+    recipient_phone = serializers.CharField(max_length=20)
+    message = serializers.CharField(max_length=1000)
+    template_used = serializers.CharField(max_length=100, required=False, allow_blank=True)
 
 
 class BulkSMSSerializer(serializers.Serializer):
@@ -365,10 +440,18 @@ class EmailLogListSerializer(serializers.ModelSerializer):
     class Meta:
         model = EmailLog
         fields = [
-            'id', 'recipient_email', 'subject',
+            'id', 'recipient_email', 'subject', 'body',
             'status', 'status_display',
             'sent_at', 'opened_at', 'created_at'
         ]
+
+
+class SendEmailSerializer(serializers.Serializer):
+    """Serializer for sending one email"""
+    recipient_email = serializers.EmailField()
+    subject = serializers.CharField(max_length=255)
+    body = serializers.CharField()
+    template_used = serializers.CharField(max_length=100, required=False, allow_blank=True)
 
 
 class BulkEmailSerializer(serializers.Serializer):

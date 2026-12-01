@@ -533,6 +533,74 @@ class AnalyticsViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
             'top_performers': top_performers_data
         })
 
+    @action(detail=False, methods=['get'], url_path='at-risk-students')
+    def at_risk_students(self, request):
+        """
+        GET /academics/analytics/at-risk-students/?class_id=<section>&threshold=40&academic_year_id=<id>
+
+        Students of a section whose average percentage is below `threshold`
+        (status critical/warning), or who fail a subject while averaging
+        above it (status attention). Staff/admin only, own school only.
+        """
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        class_id = request.query_params.get('class_id')
+        if not class_id:
+            return Response({'error': 'class_id is required'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            threshold = float(request.query_params.get('threshold', 40))
+        except (TypeError, ValueError):
+            return Response({'error': 'threshold must be a number'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            section = _scoped(
+                request, Section.objects.select_related('grade', 'academic_year'), 'academic_year__organization'
+            ).get(id=class_id)
+        except (Section.DoesNotExist, DjangoValidationError, ValueError):
+            return Response({'error': 'Section not found'}, status=status.HTTP_404_NOT_FOUND)
+
+        academic_year_id = request.query_params.get('academic_year_id')
+        students = list(_scoped_student(request, current_section=section, status='active'))
+        marks = StudentMark.objects.filter(
+            student__in=students, exam__in=Exam.objects.filter(_grade_level_or_section(section)),
+            status='submitted', is_absent=False, percentage__isnull=False,
+        ).select_related('exam')
+        if academic_year_id:
+            marks = marks.filter(exam__academic_year_id=academic_year_id)
+        else:
+            marks = marks.filter(exam__academic_year=section.academic_year)
+
+        by_student = defaultdict(lambda: defaultdict(list))
+        for mark in marks:
+            by_student[mark.student_id][mark.exam.subject_id].append(float(mark.percentage))
+
+        at_risk = []
+        for student in students:
+            subjects = by_student.get(student.id)
+            if not subjects:
+                continue
+            subject_avgs = [sum(v) / len(v) for v in subjects.values()]
+            all_values = [x for v in subjects.values() for x in v]
+            average = sum(all_values) / len(all_values)
+            failing = sum(1 for a in subject_avgs if a < threshold)
+            if average < threshold * 0.75:
+                level = 'critical'
+            elif average < threshold:
+                level = 'warning'
+            elif failing:
+                level = 'attention'
+            else:
+                continue
+            at_risk.append({
+                'student_id': str(student.id),
+                'student_name': student.full_name,
+                'roll_number': student.roll_number,
+                'average_percentage': round(average, 2),
+                'failing_subjects': failing,
+                'total_subjects': len(subject_avgs),
+                'status': level,
+            })
+        at_risk.sort(key=lambda r: r['average_percentage'])
+        return Response({'class_name': section.full_name, 'threshold': threshold, 'students': at_risk})
+
     @action(detail=False, methods=['get'], url_path='student/(?P<student_id>[^/.]+)')
     def student_performance_trends(self, request, student_id=None):
         """

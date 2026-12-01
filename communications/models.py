@@ -99,6 +99,8 @@ class Announcement(TenantScopedModel):
         help_text='When this announcement expires'
     )
 
+    view_count = models.PositiveIntegerField(default=0, editable=False)
+
     # Audit fields
     created_by = models.ForeignKey(
         User,
@@ -176,6 +178,11 @@ class Circular(TenantScopedModel):
         validators=[FileExtensionValidator(allowed_extensions=['pdf'])],
         help_text='PDF document for this circular'
     )
+
+    description = models.TextField(blank=True, help_text='Short summary shown in lists')
+    issue_date = models.DateField(null=True, blank=True)
+    expiry_date = models.DateField(null=True, blank=True)
+    requires_acknowledgment = models.BooleanField(default=False)
 
     # Publishing
     is_published = models.BooleanField(default=False)
@@ -696,3 +703,31 @@ class PTMBooking(models.Model):
             if not other_bookings and not self.slot.is_available:
                 self.slot.is_available = True
                 self.slot.save(update_fields=['is_available', 'updated_at'])
+
+
+# ==============================================================================
+# CIRCULAR ACKNOWLEDGMENTS
+# ==============================================================================
+
+class CircularAcknowledgment(TenantScopedModel):
+    """A user's acknowledgment that they have read a circular."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    circular = models.ForeignKey(
+        Circular, on_delete=models.CASCADE, related_name='acknowledgments'
+    )
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='circular_acknowledgments'
+    )
+    comments = models.TextField(blank=True)
+    acknowledged_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-acknowledged_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['circular', 'user'], name='unique_circular_acknowledgment'
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user_id} acknowledged {self.circular_id}"
