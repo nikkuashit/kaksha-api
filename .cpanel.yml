@@ -8,12 +8,16 @@
 # is live), and runs deploy/post_deploy.sh (pip install, backup, migrate,
 # collectstatic, restart).
 #
+# The app folder's own permissions are never copied from the clone (--no-perms
+# plus an explicit chmod 755), so the web server can always enter it.
+#
 # Never touched by a deploy: .env, the SQLite database and its backups,
 # uploaded media, collected static files, and cPanel's own .htaccess.
 deployment:
   tasks:
     - export APP_ROOT=$HOME/kaksha-api
     - /bin/mkdir -p $APP_ROOT
-    - /usr/bin/rsync -a --delete --exclude='.git' --exclude='.github' --exclude='.env' --exclude='.htaccess' --exclude='/DEPLOYED_COMMIT' --exclude='db.sqlite3*' --exclude='/backups/' --exclude='/media/' --exclude='/staticfiles/' --exclude='/tmp/' --exclude='/.venv/' --exclude='__pycache__/' --exclude='*.pyc' --exclude='.pytest_cache/' --exclude='/tests/' --exclude='/*.md' --exclude='/create_*.py' --exclude='/test_*.py' --exclude='/conftest.py' ./ $APP_ROOT/
+    - /usr/bin/rsync -a --no-perms --delete --exclude='.git' --exclude='.github' --exclude='.env' --exclude='.htaccess' --exclude='/DEPLOYED_COMMIT' --exclude='db.sqlite3*' --exclude='/backups/' --exclude='/media/' --exclude='/staticfiles/' --exclude='/tmp/' --exclude='/.venv/' --exclude='__pycache__/' --exclude='*.pyc' --exclude='.pytest_cache/' --exclude='/tests/' --exclude='/*.md' --exclude='/create_*.py' --exclude='/test_*.py' --exclude='/conftest.py' ./ $APP_ROOT/
+    - /bin/chmod 755 $APP_ROOT
     - /bin/bash -c '/usr/bin/git rev-parse HEAD > "$APP_ROOT/DEPLOYED_COMMIT"'
     - /bin/bash $APP_ROOT/deploy/post_deploy.sh

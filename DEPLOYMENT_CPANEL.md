@@ -236,6 +236,7 @@ Add to `.env` one at a time and restart: `SECURE_SSL_REDIRECT=True`, then `SECUR
 | API shows a Passenger error page or 500 | Read the Passenger log file you set in step 2 (`~/logs/kaksha-api-passenger.log`) and cPanel's **Errors** page; `DEBUG` stays off, so the real error is only in the log |
 | `DisallowedHost` / 400 | The host is missing from `ALLOWED_HOSTS` in `.env` |
 | Web app loads but every request fails (CORS) | `FRONTEND_URL` doesn't match the web address exactly (scheme and host, no trailing slash) |
+| Web address shows **403 Forbidden** though the files are in the folder | The web root folder got a private mode (`drwx------`, 700) and Apache can't enter it. Fix: `chmod 755 ~/public_html/<your web root>`. Deploy files from this version on keep it at 755; older generated ones copied the clone's private mode |
 | Web page refresh gives 404 | `.htaccess` was not uploaded (hidden file) or `mod_rewrite` is off |
 | Changes don't show after a deploy | `touch ~/kaksha-api/tmp/restart.txt`; for the web app, hard-refresh (the HTML is never cached, the JS files are) |
 | Sign-in works but every page then answers "password change required" | The user's profile still has the first-login password change pending. The web and mobile apps send them to the change-password page automatically; the API blocks everything else until it is done |
