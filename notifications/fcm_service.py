@@ -480,28 +480,8 @@ def send_absence_notification(student_name: str, parent_tokens: List[str], date:
     )
 
 
-def send_fee_reminder(student_name: str, parent_tokens: List[str], amount: str, due_date: str) -> Dict:
-    """
-    FR55: Send fee payment reminder
-    """
-    title = "Fee Payment Reminder"
-    body = f"Fee payment of {amount} for {student_name} is due on {due_date}."
-
-    data = {
-        'type': 'fee_reminder',
-        'student_name': student_name,
-        'amount': amount,
-        'due_date': due_date,
-        'action_url': '/parent/fees'
-    }
-
-    return FCMService.send_to_multiple_devices(
-        device_tokens=parent_tokens,
-        title=title,
-        body=body,
-        data=data,
-        priority='normal'
-    )
+# Fee reminders live in fees/reminders.py (tenant-scoped, idempotent, via
+# notify_and_push). The old unused token-based send_fee_reminder was removed.
 
 
 def send_announcement(title: str, body: str, target_topic: str = "all_parents") -> Dict:

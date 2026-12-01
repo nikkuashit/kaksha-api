@@ -204,6 +204,18 @@ Phones get a push whenever an announcement or circular is published, exam result
 
 Without these variables push is skipped and nothing else changes. Failed or expired device tokens are switched off automatically. A push failure never fails the request that triggered it; look for `notifications.push` lines in the Passenger log.
 
+## Fee reminders (optional, needs a daily cron job)
+
+Reminders are off for every school until an admin turns them on (Fees > Reminders). They then go out once a day from a scheduled command, and an admin can also press "Send reminders now". A fee/stage is never sent twice, so running the command more often is harmless.
+
+In cPanel > Cron Jobs add a daily job (08:30 server time here; adjust the path to your virtualenv and app folder):
+
+```
+30 8 * * * cd $HOME/kaksha-api && $HOME/virtualenv/kaksha-api/3.13/bin/python manage.py send_fee_reminders >> $HOME/kaksha-data/fee-reminders.log 2>&1
+```
+
+Check what it would do first: `python manage.py send_fee_reminders --dry-run` (add `--org school-slug` for one school). Parents get an in-app notification and a push (push needs Firebase, see above). SMS and email are only recorded in the communication logs until a provider is connected.
+
 ## 6. Media files (student photos, certificates)
 
 Uploads are stored in `~/kaksha-api/media/` and survive deploys. Django does not serve them when `DEBUG=False`, so let the web server do it: in Terminal, link the folder into the API subdomain's document root.

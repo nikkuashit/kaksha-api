@@ -788,3 +788,75 @@ class PaymentTransaction(models.Model):
             self.status in ['captured', 'authorized', 'partially_refunded'] and
             self.refund_amount < self.amount
         )
+
+
+# ==============================================================================
+# FEE REMINDERS
+# ==============================================================================
+
+def default_days_before_due():
+    return [3, 0]
+
+
+class FeeReminderSettings(TenantScopedModel):
+    """
+    Per-school fee reminder configuration (at most one row per school).
+    No row means "reminders off": parents are never messaged until an admin
+    turns them on. See fees/reminders.py for the stage rules.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    enabled = models.BooleanField(default=False)
+    days_before_due = models.JSONField(
+        default=default_days_before_due,
+        help_text="Days before the due date to remind; 0 means on the due date, e.g. [3, 0]",
+    )
+    overdue_every_days = models.PositiveSmallIntegerField(
+        default=7, validators=[MinValueValidator(1), MaxValueValidator(90)])
+    max_overdue_reminders = models.PositiveSmallIntegerField(
+        default=4, validators=[MaxValueValidator(20)])
+    # In-app + push always go out. SMS/email are only RECORDED (no provider yet).
+    send_sms = models.BooleanField(default=False)
+    send_email = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Fee Reminder Settings"
+        verbose_name_plural = "Fee Reminder Settings"
+        constraints = [
+            models.UniqueConstraint(fields=['organization'], name='uniq_fee_reminder_settings_per_org'),
+        ]
+
+    def __str__(self):
+        return f"Fee reminders for {self.organization_id} ({'on' if self.enabled else 'off'})"
+
+
+class FeeReminderLog(TenantScopedModel):
+    """One row per (fee, stage, channel); the unique constraint makes sending idempotent."""
+    CHANNEL_CHOICES = [
+        ('in_app', 'In-app + push'),
+        ('sms', 'SMS (recorded only)'),
+        ('email', 'Email (recorded only)'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    student_fee = models.ForeignKey(
+        StudentFee, on_delete=models.CASCADE, related_name='reminder_logs')
+    stage = models.CharField(max_length=20, help_text="before_3, due_today, overdue_7, ...")
+    channel = models.CharField(max_length=10, choices=CHANNEL_CHOICES)
+    sent_at = models.DateTimeField(default=timezone.now)
+    success = models.BooleanField(default=False)
+    error = models.TextField(blank=True)
+    recipients = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        verbose_name = "Fee Reminder Log"
+        verbose_name_plural = "Fee Reminder Logs"
+        ordering = ['-sent_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['student_fee', 'stage', 'channel'], name='uniq_fee_reminder_fee_stage_channel'),
+        ]
+        indexes = [models.Index(fields=['organization', '-sent_at'])]
+
+    def __str__(self):
+        return f"{self.stage}/{self.channel} for {self.student_fee_id}"

@@ -553,7 +553,11 @@ class WhatsAppWebhookView(APIView):
 def send_fee_reminder_whatsapp(student, parent_phone, amount, due_date):
     """
     Helper function to send fee reminder via WhatsApp
-    Integration point for fee management system
+    Integration point for fee management system.
+
+    Not called by the scheduled reminders: fees/reminders.py is the single
+    reminder path (in-app + push, SMS/email recorded). Hook WhatsApp in there
+    as another channel once a WhatsApp provider is live.
     """
     try:
         template = WhatsAppTemplate.all_objects.get(

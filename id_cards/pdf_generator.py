@@ -101,6 +101,16 @@ class IDCardPDFGenerator:
             pass
         return None
 
+    @staticmethod
+    def _active_card_number(student):
+        try:
+            from .models import IDCard
+            return IDCard.all_objects.filter(
+                student=student, status__in=IDCard.ACTIVE_STATUSES
+            ).values_list('card_number', flat=True).first()
+        except Exception:
+            return None
+
     def draw_card(self, c, student, x, y):
         """Draw one front-side card with its bottom-left corner at (x, y)."""
         # Card border
@@ -170,6 +180,13 @@ class IDCardPDFGenerator:
             c.drawImage(qr_reader, qr_x, qr_y, width=qr_size, height=qr_size)
         except Exception:
             pass
+
+        # Card number (bottom-left, above validity text) when a card record exists
+        card_number = self._active_card_number(student)
+        if card_number:
+            c.setFont('Helvetica', 6)
+            c.setFillColor(colors.HexColor('#4a5568'))
+            c.drawString(x + 4 * mm, y + 7 * mm, f"Card No: {card_number}")
 
         # Validity text (bottom-left)
         if self.id_settings.validity_text:

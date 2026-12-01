@@ -33,8 +33,14 @@ from .models import (
     StudentFee,
     FeePayment,
     PaymentTransaction,
+    FeeReminderLog,
+    FeeReminderSettings,
 )
+from . import reminders
 from .serializers import (
+    FeeReminderSettingsSerializer,
+    FeeReminderRunSerializer,
+    FeeReminderLogSerializer,
     FeeTypeSerializer,
     FeeStructureSerializer,
     BulkFeeStructureSerializer,
@@ -1055,3 +1061,67 @@ class PaymentGatewayViewSet(viewsets.ViewSet):
             'refund_amount': str(result['refund_amount']),
             'transaction_status': result['transaction'].status,
         })
+
+
+class FeeReminderViewSet(viewsets.ViewSet):
+    """
+    Admin-only fee reminder controls for the request's school.
+
+    GET/PATCH settings   read / update the school's reminder settings
+    POST send_now        send today's due reminders ({"dry_run": true} previews counts)
+    GET  log             paginated reminder log, newest first
+
+    There is no separate accountant role in this system; school_admin (and
+    super_admin acting for a school) is the finance role. Parents, students
+    and teachers get 403.
+    """
+    permission_classes = [IsSchoolAdmin]
+
+    @staticmethod
+    def _settings_payload(cfg):
+        return {
+            'enabled': bool(cfg.enabled),
+            'days_before_due': list(cfg.days_before_due or []),
+            'overdue_every_days': cfg.overdue_every_days,
+            'max_overdue_reminders': cfg.max_overdue_reminders,
+            'send_sms': cfg.send_sms,
+            'send_email': cfg.send_email,
+        }
+
+    @action(detail=False, methods=['get', 'patch'], url_path='settings')
+    def reminder_settings(self, request):
+        organization = require_organization(request)
+        if request.method == 'GET':
+            return Response(self._settings_payload(reminders.get_settings(organization)))
+        serializer = FeeReminderSettingsSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        row, _ = FeeReminderSettings.all_objects.get_or_create(organization=organization)
+        for key, value in serializer.validated_data.items():
+            setattr(row, key, value)
+        row.save()
+        return Response(self._settings_payload(row))
+
+    @action(detail=False, methods=['post'], url_path='send_now')
+    def send_now(self, request):
+        organization = require_organization(request)
+        serializer = FeeReminderRunSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        dry_run = serializer.validated_data['dry_run']
+        fee_ids = serializer.validated_data.get('student_fees')
+        if not dry_run and not reminders.get_settings(organization).enabled:
+            return Response(
+                {'detail': 'Fee reminders are turned off. Turn them on in the settings first.'},
+                status=status.HTTP_400_BAD_REQUEST)
+        return Response(reminders.run_reminders(
+            organization, dry_run=dry_run, fee_ids=fee_ids))
+
+    @action(detail=False, methods=['get'], url_path='log')
+    def log(self, request):
+        from rest_framework.pagination import PageNumberPagination
+        organization = require_organization(request)
+        qs = (FeeReminderLog.all_objects.filter(organization=organization)
+              .select_related('student_fee__student', 'student_fee__fee_structure__fee_type')
+              .order_by('-sent_at', '-id'))
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(qs, request, view=self)
+        return paginator.get_paginated_response(FeeReminderLogSerializer(page, many=True).data)

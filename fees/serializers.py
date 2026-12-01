@@ -17,6 +17,7 @@ from .models import (
     FeeDiscount,
     StudentFee,
     FeePayment,
+    FeeReminderLog,
 )
 
 
@@ -380,3 +381,36 @@ class StudentFeeSummarySerializer(serializers.Serializer):
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2)
     total_pending = serializers.DecimalField(max_digits=12, decimal_places=2)
     fee_count = serializers.IntegerField()
+
+
+# =============================================================================
+# FEE REMINDERS
+# =============================================================================
+
+class FeeReminderSettingsSerializer(serializers.Serializer):
+    enabled = serializers.BooleanField(required=False)
+    days_before_due = serializers.ListField(
+        child=serializers.IntegerField(min_value=0, max_value=30), required=False, max_length=6)
+    overdue_every_days = serializers.IntegerField(required=False, min_value=1, max_value=90)
+    max_overdue_reminders = serializers.IntegerField(required=False, min_value=0, max_value=20)
+    send_sms = serializers.BooleanField(required=False)
+    send_email = serializers.BooleanField(required=False)
+
+    def validate_days_before_due(self, value):
+        return sorted(set(value), reverse=True)
+
+
+class FeeReminderRunSerializer(serializers.Serializer):
+    student_fees = serializers.ListField(child=serializers.UUIDField(), required=False, max_length=500)
+    dry_run = serializers.BooleanField(required=False, default=False)
+
+
+class FeeReminderLogSerializer(serializers.ModelSerializer):
+    student_name = serializers.CharField(source='student_fee.student.full_name', read_only=True)
+    fee_name = serializers.CharField(source='student_fee.fee_structure.fee_type.name', read_only=True)
+
+    class Meta:
+        model = FeeReminderLog
+        fields = ['id', 'student_fee', 'student_name', 'fee_name', 'stage', 'channel',
+                  'sent_at', 'success', 'error', 'recipients']
+        read_only_fields = fields

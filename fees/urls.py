@@ -15,6 +15,7 @@ from .views import (
     FeePaymentViewSet,
     FeeReportsViewSet,
     PaymentGatewayViewSet,
+    FeeReminderViewSet,
 )
 from .webhooks import razorpay_webhook
 
@@ -25,6 +26,7 @@ router.register(r'discounts', FeeDiscountViewSet, basename='fee-discount')
 router.register(r'student-fees', StudentFeeViewSet, basename='student-fee')
 router.register(r'payments', FeePaymentViewSet, basename='fee-payment')
 router.register(r'reports', FeeReportsViewSet, basename='fee-report')
+router.register(r'fee-reminders', FeeReminderViewSet, basename='fee-reminder')
 router.register(r'payment-gateway', PaymentGatewayViewSet, basename='payment-gateway')
 
 urlpatterns = [
