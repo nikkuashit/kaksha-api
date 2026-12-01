@@ -45,6 +45,7 @@ If something fails on the server, the troubleshooting section at the end covers 
 | Application URL | `api.kaksha.curiositydesk.com` |
 | Application startup file | `passenger_wsgi.py` |
 | Application Entry point | `application` |
+| Passenger log file | `/home/YOURUSER/logs/kaksha-api-passenger.log` (optional but strongly recommended: it is where real errors show up, because `DEBUG` stays off) |
 
 cPanel creates the virtualenv at `/home/YOURUSER/virtualenv/kaksha-api/<version>/`. The deploy script finds it by that folder name, so keep the application root exactly `kaksha-api`. The app root sits outside `public_html`, so source code is never web-reachable.
 
@@ -188,7 +189,7 @@ Make a new commit that reverts the bad one (`git revert <sha>`, push). The pipel
 | `cPanel reported failure: ["...not clean..."]` or similar | cPanel refused the update. Most often the server's repository has local changes; do not edit files inside `~/repositories/...` |
 | `response was not JSON` | Wrong `CPANEL_HOST`, port 2083 blocked from GitHub, or a bad token (cPanel answers with a login page) |
 | `curl: ... SSL certificate problem` | `CPANEL_HOST` does not match the certificate; use the host name from your cPanel login address |
-| `still reports '...' expected '...'` | cPanel accepted the request but the new code is not live. Open Git Version Control > Manage > deployment log, and the app's `stderr.log` |
+| `still reports '...' expected '...'` | cPanel accepted the request but the new code is not live. Open Git Version Control > Manage > deployment log, and the Passenger log file from step 2 |
 | Web run fails right after the first publish | You have not created the web repository in cPanel on `cpanel-dist` yet (step C) |
 
 If your host blocks the cPanel API from outside, the manual route in section 4 and 5 keeps working unchanged.
@@ -232,7 +233,7 @@ Add to `.env` one at a time and restart: `SECURE_SSL_REDIRECT=True`, then `SECUR
 | Deploy says "no Python virtualenv found" | Create the app in Setup Python App first, with application root exactly `kaksha-api`; or run the script with `VENV=/path/to/venv` |
 | Deploy says ".env is missing" | Step 3; the file lives only on the server |
 | `pip install` fails building a package | Use a newer Python version in Setup Python App; send me the error |
-| API shows a Passenger error page or 500 | Look at `~/kaksha-api/stderr.log` and cPanel's **Errors** page; `DEBUG` stays off, so the real error is only in the log |
+| API shows a Passenger error page or 500 | Read the Passenger log file you set in step 2 (`~/logs/kaksha-api-passenger.log`) and cPanel's **Errors** page; `DEBUG` stays off, so the real error is only in the log |
 | `DisallowedHost` / 400 | The host is missing from `ALLOWED_HOSTS` in `.env` |
 | Web app loads but every request fails (CORS) | `FRONTEND_URL` doesn't match the web address exactly (scheme and host, no trailing slash) |
 | Web page refresh gives 404 | `.htaccess` was not uploaded (hidden file) or `mod_rewrite` is off |
