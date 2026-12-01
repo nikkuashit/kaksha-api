@@ -1,8 +1,0 @@
-{
-  "app_type": "wsgi",
-  "startup_file": "passenger_wsgi.py",
-  "python": "/home/rmoktvux3m8e/virtualenv/kaksha.curiositydesk.com/kaksha-api/3.13/bin/python3.13",
-  "environment_variables": {
-    "DJANGO_SETTINGS_MODULE": "kaksha.settings"
-  }
-}

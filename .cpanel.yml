@@ -1,6 +1,13 @@
 ---
+# Used by cPanel > Git Version Control > "Deploy HEAD Commit".
+# Copies the code to ~/kaksha-api (outside public_html, so source files are not
+# web-reachable) and runs deploy/post_deploy.sh (pip install, backup, migrate,
+# collectstatic, restart). The excluded paths are server-side data or config
+# and are never touched: .env, the SQLite database and its backups, uploaded
+# media, collected static files, and cPanel's own .htaccess.
 deployment:
   tasks:
-    - export DEPLOYPATH=/home/rmoktvux3m8e/public_html/kaksha.curiositydesk.com/kaksha-api/
-    - /bin/mkdir -p $DEPLOYPATH
-    - /bin/rsync -av --exclude='.git' --exclude='*.pyc' --exclude='__pycache__' --exclude='db.sqlite3' --exclude='.env' . $DEPLOYPATH
+    - export APP_ROOT=$HOME/kaksha-api
+    - /bin/mkdir -p $APP_ROOT
+    - /usr/bin/rsync -a --delete --exclude='.git' --exclude='.github' --exclude='.env' --exclude='.htaccess' --exclude='db.sqlite3*' --exclude='/backups/' --exclude='/media/' --exclude='/staticfiles/' --exclude='/tmp/' --exclude='/.venv/' --exclude='__pycache__/' --exclude='*.pyc' --exclude='.pytest_cache/' --exclude='/tests/' --exclude='/*.md' --exclude='/create_*.py' --exclude='/test_*.py' --exclude='/conftest.py' ./ $APP_ROOT/
+    - /bin/bash $APP_ROOT/deploy/post_deploy.sh

@@ -183,7 +183,8 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
 STATIC_URL = "/static/"
-STATIC_ROOT = BASE_DIR / "staticfiles"
+# Overridable so a deploy can keep uploads/static outside the code folder.
+STATIC_ROOT = Path(config("STATIC_ROOT", default=str(BASE_DIR / "staticfiles")))
 
 # Additional locations of static files
 STATICFILES_DIRS = [
@@ -198,7 +199,7 @@ STATICFILES_FINDERS = [
 
 # Media files
 MEDIA_URL = "/media/"
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT = Path(config("MEDIA_ROOT", default=str(BASE_DIR / "media")))
 
 
 # Default primary key field type
@@ -452,3 +453,25 @@ RAZORPAY_WEBHOOK_SECRET = config("RAZORPAY_WEBHOOK_SECRET", default="")
 # WhatsApp app secret: used to verify the X-Hub-Signature-256 header on
 # incoming WhatsApp webhooks. Webhooks are rejected while this is empty.
 WHATSAPP_APP_SECRET = config("WHATSAPP_APP_SECRET", default="")
+
+
+# ==============================================================================
+# HTTPS HARDENING (configure per server in .env)
+# ==============================================================================
+# Cookies: only sent over HTTPS whenever DEBUG is off (the site is served over
+# HTTPS on cPanel; this only affects the Django admin session cookie).
+SESSION_COOKIE_SECURE = config("SESSION_COOKIE_SECURE", default=not DEBUG, cast=bool)
+CSRF_COOKIE_SECURE = config("CSRF_COOKIE_SECURE", default=not DEBUG, cast=bool)
+
+# Off by default: switch these on in .env only after confirming HTTPS works on
+# the API domain, otherwise a wrong setting can lock you out with a redirect
+# loop. HSTS makes browsers refuse plain HTTP for the given number of seconds
+# (start small, e.g. 3600, then raise to 31536000).
+SECURE_SSL_REDIRECT = config("SECURE_SSL_REDIRECT", default=False, cast=bool)
+SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=0, cast=int)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = config("SECURE_HSTS_INCLUDE_SUBDOMAINS", default=False, cast=bool)
+
+# Only if the server sits behind a proxy that terminates HTTPS (Cloudflare,
+# a load balancer). Plain cPanel + Passenger does NOT need this.
+if config("TRUST_X_FORWARDED_PROTO", default=False, cast=bool):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

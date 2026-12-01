@@ -42,7 +42,11 @@ def test_debug_default_is_false_and_no_hardcoded_key():
 
 def test_cors_allow_all_is_off_and_htaccess_has_no_wildcard():  # API-CFG-F01
     assert settings.CORS_ALLOW_ALL_ORIGINS is False
-    assert 'Access-Control-Allow-Origin "*"' not in (BASE / '.htaccess').read_text()
+    # The repo no longer ships an API .htaccess (cPanel's Python App manages
+    # it); if anyone adds one back, it must not set a wildcard CORS header.
+    for htaccess in (BASE / '.htaccess', BASE / 'deploy' / '.htaccess'):
+        if htaccess.exists():
+            assert 'Access-Control-Allow-Origin "*"' not in htaccess.read_text()
 
 
 def test_cors_evil_origin_not_reflected(anon_client):  # API-CFG-F01 / F02
