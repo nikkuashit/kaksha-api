@@ -211,6 +211,22 @@ class ExamResultViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             'count': count
         }, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=['post'], url_path='publish')
+    def publish_one(self, request, pk=None):
+        """
+        Publish a single student's result.
+
+        POST /academics/exam-results/{id}/publish/
+        """
+        from django.utils import timezone
+
+        result = self.get_object()  # tenant-scoped, admin/staff only
+        if not result.is_published:
+            result.is_published = True
+            result.published_at = timezone.now()
+            result.save(update_fields=['is_published', 'published_at', 'updated_at'])
+        return Response(ExamResultSerializer(result).data, status=status.HTTP_200_OK)
+
     @action(detail=False, methods=['get'], url_path='section-toppers')
     def section_toppers(self, request):
         """

@@ -92,3 +92,17 @@ def test_attendance_summary_reads_own_child(org_a, make_client):
                               date=date(2026, 1, 5), status='absent')
     r = pc.get(f'{D}attendance/{child.id}/?academic_year={child.academic_year_id}')
     assert r.status_code == 200 and r.data['summary']['absent'] == 1
+
+
+def test_a_mark_of_zero_is_shown_as_zero_not_blank(org_a, make_client):
+    pc, par, child = setup_family(org_a, make_client)
+    exam = mk_exam(org_a, child, True)
+    StudentMark.objects.filter(exam=exam, student=child).update(
+        marks_obtained=Decimal('0'), percentage=Decimal('0'), grade='F')
+    r = pc.get(f'{D}academics/{child.id}/')
+    assert r.status_code == 200
+    entry = [e for e in r.data['exam_results'] if e['exam_id'] == str(exam.id)][0]
+    assert entry['marks_obtained'] == 0.0
+    r = pc.get(f'{D}dashboard/{child.id}/')
+    assert r.status_code == 200
+    assert r.data['academics']['recent_results'][0]['marks'] == 0.0

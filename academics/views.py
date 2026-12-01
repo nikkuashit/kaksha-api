@@ -5165,7 +5165,7 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
                 'exam_type': mark.exam.exam_type.name,
                 'subject': mark.exam.subject.name,
                 'date': mark.exam.exam_date.isoformat() if mark.exam.exam_date else None,
-                'marks_obtained': float(mark.marks_obtained) if mark.marks_obtained else None,
+                'marks_obtained': float(mark.marks_obtained) if mark.marks_obtained is not None else None,
                 'max_marks': float(mark.exam.max_marks),
                 'percentage': float(mark.percentage) if mark.percentage else None,
                 'grade': mark.grade,
@@ -5322,7 +5322,7 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
             {
                 'exam_name': m.exam.name,
                 'subject': m.exam.subject.name,
-                'marks': float(m.marks_obtained) if m.marks_obtained else None,
+                'marks': float(m.marks_obtained) if m.marks_obtained is not None else None,
                 'max_marks': float(m.exam.max_marks),
                 'percentage': float(m.percentage) if m.percentage else None,
                 'grade': m.grade,

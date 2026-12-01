@@ -1116,12 +1116,13 @@ class ExamResultSerializer(serializers.ModelSerializer):
         source='exam_type.name',
         read_only=True
     )
+    student_roll_number = serializers.CharField(source='student.roll_number', read_only=True)
     section_name = serializers.SerializerMethodField()
 
     class Meta:
         model = ExamResult
         fields = [
-            'id', 'student', 'student_name', 'student_admission_number',
+            'id', 'student', 'student_name', 'student_admission_number', 'student_roll_number',
             'exam_type', 'exam_type_name', 'academic_year', 'section', 'section_name',
             'total_marks_obtained', 'total_max_marks', 'percentage', 'grade', 'rank',
             'is_published', 'published_at', 'created_at', 'updated_at'

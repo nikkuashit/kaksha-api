@@ -197,7 +197,8 @@ class UserViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='set_password')
     def set_password(self, request, pk=None):
         """
-        Set password for a user (admin only)
+        Set password for a user (admin only). Resetting someone else's password
+        also forces them to change it at next login.
         """
         profile = self._find_profile(pk)
         if profile is None:
@@ -206,9 +207,14 @@ class UserViewSet(viewsets.ModelViewSet):
         serializer = PasswordChangeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         serializer.save(user=profile.user)
+        # An admin-chosen password is a temporary one: the user must replace it
+        # at next login (tenants/middleware.py password_change_required).
+        if profile.user_id != request.user.id:
+            profile.must_change_password = True
+            profile.save(update_fields=['must_change_password', 'updated_at'])
 
         return Response(
-            {'message': 'Password changed successfully'},
+            {'message': 'Password changed successfully', 'must_change_password': profile.must_change_password},
             status=status.HTTP_200_OK
         )
 
@@ -216,7 +222,7 @@ class UserViewSet(viewsets.ModelViewSet):
     def me(self, request):
         """
         Get (GET) or update (PATCH) the current user's own profile.
-        PATCH only accepts first_name, last_name, phone, address, bio.
+        PATCH only accepts first_name, last_name, phone, address, bio and an avatar image upload.
         """
         if request.method == 'PATCH':
             user = request.user
@@ -237,6 +243,10 @@ class UserViewSet(viewsets.ModelViewSet):
                     if f in request.data:
                         setattr(profile, f, request.data.get(f) or '')
                         changed.append(f)
+                avatar = request.FILES.get('avatar')
+                if avatar is not None:
+                    profile.avatar = avatar
+                    changed.append('avatar')
                 if changed:
                     try:
                         profile.full_clean(exclude=[x.name for x in profile._meta.fields if x.name not in changed])
@@ -245,7 +255,7 @@ class UserViewSet(viewsets.ModelViewSet):
                     profile.save(update_fields=changed + ['updated_at'])
         try:
             profile = request.user.profile
-            serializer = UserProfileSerializer(profile)
+            serializer = UserProfileSerializer(profile, context={'request': request})
             return Response(serializer.data)
         except UserProfile.DoesNotExist:
             # Return basic user info if no profile
