@@ -16,6 +16,7 @@ https://<school>.kaksha.curiositydesk.com   optional, one per school (same files
 | The deployed app answering requests with production settings (branding 200, static files 200, protected data 401, docs not public, unknown host 400) | The `.htaccess` rules behind a live Apache (syntax and build inclusion only) |
 | A second deploy keeping the database, uploads, `.env` and cPanel's `.htaccess`, taking a backup, removing stale files | Your host's Python versions and SSH availability |
 | `scripts/deploy-web.sh` against a local folder | Real DNS, certificates and email |
+| The GitHub-to-cPanel scripts: `trigger_cpanel_deploy.sh` against a fake `curl` (16 tests: success, cPanel refusing, site never updating, non-JSON answers, slow rollout, token never printed), the `cpanel-dist` branch builder against a local git remote, the generated web `.cpanel.yml` against a simulated web root, and the `/health/` commit marker end to end | **The cPanel API calls themselves.** They follow cPanel's documented `VersionControl::update` and `VersionControlDeployment::create`, written without access to the docs page, so the first real run is the real test. The workflows never report success unless your live site shows the new commit |
 
 If something fails on the server, the troubleshooting section at the end covers the likely causes.
 
@@ -104,6 +105,93 @@ It installs, builds, checks that `index.html` and `.htaccess` are in the build, 
 **Without SSH:** run `npm ci --legacy-peer-deps && npm run build`, then upload **everything inside `dist/`** to `WEB_DOCROOT` with File Manager. Turn on "Show hidden files": `dist/.htaccess` must be uploaded too, or refreshing any page except the home page will give a 404.
 
 The build reads `.env.production` (`VITE_API_BASE_URL=https://api.kaksha.curiositydesk.com`). Change it there if the API address ever changes.
+
+## 5b. Automatic deploys from GitHub (push, then it's live)
+
+After the one-time setup below, this happens on every push:
+
+```
+push to main (API) / develop (web)  ->  tests pass  ->  "Deploy to cPanel" workflow
+  -> web only: build, commit the build to branch cpanel-dist
+  -> cPanel API: "update from remote" then "deploy" (runs .cpanel.yml)
+  -> wait until https://api.../health/ (or https://.../version.json) shows THIS commit
+```
+
+If the live site never reports the new commit within 10 minutes, the run goes red, so a deploy that cPanel accepted but did not actually apply cannot pass silently. Until the settings below exist, the workflow skips itself with a visible notice instead of failing.
+
+### One-time setup
+
+**A. A cPanel API token** (cPanel > Security > **Manage API Tokens** > Create). Name it `github-deploy` and set an expiry you can live with (for example 1 year). Copy the token when it is shown; cPanel never shows it again. **This token can control your whole cPanel account**, so it goes only into GitHub's encrypted secrets, never into chat or a file. Revoke it in the same screen if it leaks.
+
+**B. Two read-only deploy keys, so cPanel can pull the private repos.** In cPanel **Terminal**:
+
+```bash
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/kaksha_api_deploy
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/kaksha_web_deploy
+cat >> ~/.ssh/config <<'EOF'
+Host github-kaksha-api
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/kaksha_api_deploy
+  IdentitiesOnly yes
+Host github-kaksha-web
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/kaksha_web_deploy
+  IdentitiesOnly yes
+EOF
+chmod 600 ~/.ssh/config
+cat ~/.ssh/kaksha_api_deploy.pub      # copy into GitHub: kaksha-api > Settings > Deploy keys (read-only)
+cat ~/.ssh/kaksha_web_deploy.pub      # copy into GitHub: kaksha-web > Settings > Deploy keys (read-only)
+ssh -T git@github-kaksha-api          # expect: "Hi nikkuashit/kaksha-api! You've successfully authenticated"
+ssh -T git@github-kaksha-web          # expect the same for kaksha-web
+```
+
+GitHub does not allow one key on two repos, which is why there are two keys and two host aliases.
+
+**C. Put the repos on cPanel** (**Git Version Control > Create**):
+
+| | API | Web |
+|---|---|---|
+| Clone URL | `git@github-kaksha-api:nikkuashit/kaksha-api.git` | `git@github-kaksha-web:nikkuashit/kaksha-web.git` |
+| Repository path | `/home/YOURUSER/repositories/kaksha-api` | `/home/YOURUSER/repositories/kaksha-web` |
+| Branch to use | `main` (default) | **`cpanel-dist`**: see the note below |
+
+The web build branch does not exist until the web workflow has run once. So for the web app: set the GitHub settings in step D first, run **Actions > Deploy to cPanel > Run workflow** with **publish_only** ticked (it builds and creates `cpanel-dist` without calling cPanel), and only then create the web repository in cPanel and choose `cpanel-dist` under **Manage > Basic Information > Checked-Out Branch**.
+
+**D. GitHub settings** (each repo: **Settings > Secrets and variables > Actions**):
+
+| Name | Type | Repos | Value |
+|---|---|---|---|
+| `CPANEL_API_TOKEN` | **Secret** | both | the token from step A |
+| `CPANEL_HOST` | Variable | both | the host name cPanel is reached on, with a valid HTTPS certificate (for example `server1.yourhost.com`; the one in your cPanel login address). Not an IP address. Port 2083 is added automatically |
+| `CPANEL_USER` | Variable | both | your cPanel username |
+| `WEB_DOCROOT` | Variable | web | the web app's document root **relative to your home folder**, for example `kaksha.curiositydesk.com` or `public_html/kaksha` |
+| `CPANEL_API_REPO_ROOT` | Variable, optional | api | if the repository path is not `/home/USER/repositories/kaksha-api` |
+| `CPANEL_WEB_REPO_ROOT` | Variable, optional | web | if the path is not `/home/USER/repositories/kaksha-web` |
+| `API_URL` / `WEB_URL` | Variable, optional | api / web | if the addresses differ from `https://api.kaksha.curiositydesk.com` and `https://kaksha.curiositydesk.com` |
+
+**E. First real run.** Run **Deploy to cPanel** by hand in the API repo and watch it. Then push any small change and confirm it deploys by itself. Check the result yourself:
+
+```bash
+curl -s https://api.kaksha.curiositydesk.com/health/        # {"status":"ok","commit":"<the commit you pushed>"}
+curl -s https://kaksha.curiositydesk.com/version.json       # {"commit":"...","builtAt":"..."}
+```
+
+### Rolling back
+Make a new commit that reverts the bad one (`git revert <sha>`, push). The pipeline deploys it like any other change. The manual cPanel buttons still work too. Database migrations are not undone by a code rollback; see "Backups" below.
+
+### If the workflow fails
+| Message in the run | Meaning |
+|---|---|
+| `Deploy skipped ... Missing: ...` (a notice, not a failure) | A setting from step D is not set yet |
+| `cPanel reported failure: ["...not clean..."]` or similar | cPanel refused the update. Most often the server's repository has local changes; do not edit files inside `~/repositories/...` |
+| `response was not JSON` | Wrong `CPANEL_HOST`, port 2083 blocked from GitHub, or a bad token (cPanel answers with a login page) |
+| `curl: ... SSL certificate problem` | `CPANEL_HOST` does not match the certificate; use the host name from your cPanel login address |
+| `still reports '...' expected '...'` | cPanel accepted the request but the new code is not live. Open Git Version Control > Manage > deployment log, and the app's `stderr.log` |
+| Web run fails right after the first publish | You have not created the web repository in cPanel on `cpanel-dist` yet (step C) |
+
+If your host blocks the cPanel API from outside, the manual route in section 4 and 5 keeps working unchanged.
 
 ## 6. Media files (student photos, certificates)
 

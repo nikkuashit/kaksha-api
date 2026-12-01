@@ -7,6 +7,7 @@ from django.urls import path, include, re_path
 from django.conf import settings
 from django.conf.urls.static import static
 from accounts.permissions import IsSuperAdminOrDebug
+from .views import health
 from drf_yasg.views import get_schema_view
 from drf_yasg import openapi
 
@@ -46,6 +47,7 @@ schema_view = get_schema_view(
 )
 
 urlpatterns = [
+    path("health/", health, name="health"),
     # Admin panel
     path("admin/", admin.site.urls),
     # API Documentation - Swagger UI

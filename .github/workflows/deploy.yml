@@ -1,0 +1,63 @@
+name: Deploy to cPanel
+
+# Runs after "API tests" succeed on main, or by hand (Actions > Deploy to
+# cPanel > Run workflow). It asks cPanel to pull main from GitHub and run
+# .cpanel.yml, then waits until https://api.../health/ reports the new commit.
+# Setup: see DEPLOYMENT_CPANEL.md ("Automatic deploys from GitHub").
+
+on:
+  workflow_run:
+    workflows: ["API tests"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cpanel
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy API to cPanel
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Check deployment settings
+        id: cfg
+        env:
+          CPANEL_HOST: ${{ vars.CPANEL_HOST }}
+          CPANEL_USER: ${{ vars.CPANEL_USER }}
+          CPANEL_API_TOKEN: ${{ secrets.CPANEL_API_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$CPANEL_HOST" ] || missing="$missing CPANEL_HOST(variable)"
+          [ -n "$CPANEL_USER" ] || missing="$missing CPANEL_USER(variable)"
+          [ -n "$CPANEL_API_TOKEN" ] || missing="$missing CPANEL_API_TOKEN(secret)"
+          if [ -n "$missing" ]; then
+            echo "::notice title=Deploy skipped::cPanel is not configured yet. Missing:$missing. See DEPLOYMENT_CPANEL.md."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy and confirm the new version is live
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          CPANEL_HOST: ${{ vars.CPANEL_HOST }}
+          CPANEL_USER: ${{ vars.CPANEL_USER }}
+          CPANEL_API_TOKEN: ${{ secrets.CPANEL_API_TOKEN }}
+          REPO_ROOT: ${{ vars.CPANEL_API_REPO_ROOT || format('/home/{0}/repositories/kaksha-api', vars.CPANEL_USER) }}
+          BRANCH: main
+          HEALTH_URL: ${{ vars.API_URL || 'https://api.kaksha.curiositydesk.com' }}/health/
+        run: |
+          EXPECTED_COMMIT="$(git rev-parse HEAD)" ./deploy/trigger_cpanel_deploy.sh

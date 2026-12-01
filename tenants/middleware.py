@@ -32,6 +32,7 @@ _PUBLIC_PATHS = (
     '/auth/login/',
     '/auth/logout/',
     '/auth/token/refresh/',
+    '/health/',
     '/tenants/branding/',
     '/tenants/signup/',
     '/tenants/demo-login/',
