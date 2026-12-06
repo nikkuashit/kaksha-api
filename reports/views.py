@@ -1104,7 +1104,7 @@ class DashboardViewSet(ReportsViewSet):
     permission_classes = [IsStaffOrAdmin]
 
     def get_permissions(self):
-        if self.action in ('admin_dashboard', 'quick_stats'):
+        if self.action in ('admin_dashboard', 'quick_stats', 'principal_today'):
             self.permission_classes = [IsSchoolAdmin]
         else:
             self.permission_classes = [IsStaffOrAdmin]
@@ -1230,6 +1230,12 @@ class DashboardViewSet(ReportsViewSet):
                            'time': e.start_time.strftime('%H:%M'), 'type': 'ptm', 'description': e.description})
         events.sort(key=lambda e: e['date'])
         return events[:8]
+
+    @action(detail=False, methods=['get'])
+    def principal_today(self, request):
+        """One-screen "Today" for the principal: money, attendance, actions, week, engagement."""
+        from . import principal_today
+        return Response(principal_today.build(request, timezone.localdate()))
 
     @action(detail=False, methods=['get'])
     def teacher_dashboard(self, request):

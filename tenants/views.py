@@ -1,9 +1,13 @@
+from datetime import datetime, timezone as dt_timezone
+
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework_simplejwt.tokens import RefreshToken
+from django.utils.decorators import method_decorator
+from django_ratelimit.decorators import ratelimit
 
 from academics.models import Student
 from accounts.serializers import JWTUserDetailsSerializer
@@ -11,7 +15,7 @@ from .models import Organization, School, Subscription, SubscriptionPlan
 from accounts.permissions import is_super_admin, IsSuperAdmin
 from .features import FEATURE_KEYS, organization_has_feature
 from .pricing import calculate_pricing
-from .demo import get_or_create_demo_environment
+from .demo import get_or_create_demo_environment, DEMO_ROLES, DEFAULT_ROLE
 from .serializers import (
     OrganizationSerializer,
     OrganizationCreateSerializer,
@@ -184,21 +188,35 @@ class SignupView(APIView):
         )
 
 
+@method_decorator(ratelimit(key='ip', rate='30/m', block=True), name='dispatch')
+@method_decorator(ratelimit(key='ip', rate='300/h', block=True), name='dispatch')
 class DemoLoginView(APIView):
     """
-    POST /tenants/demo-login/ - public, no body needed. Logs the visitor
-    into a shared, self-provisioning "Demo Academy" sandbox (never real
-    school data) with a read-only account - BlockDemoWrites denies any
-    POST/PUT/PATCH/DELETE for this account platform-wide, so visitors can
-    click around safely without being able to change anything.
+    POST /tenants/demo-login/ - public. Optional JSON body {"role":
+    "principal"|"teacher"|"parent"|"student"} (default principal) signs the
+    visitor into the shared, self-provisioning "Demo Academy" sandbox (never
+    real school data) as that role's dedicated demo user. Every demo account is
+    read-only - BlockDemoWrites denies any POST/PUT/PATCH/DELETE for it
+    platform-wide, so visitors can click around safely. Rate limited per IP.
     """
     permission_classes = [AllowAny]
     authentication_classes = []
 
     def post(self, request):
-        organization, demo_user = get_or_create_demo_environment()
+        data = request.data if hasattr(request.data, 'get') else {}
+        role = data.get('role') or DEFAULT_ROLE
+        if role not in DEMO_ROLES:
+            return Response(
+                {'detail': f"Unknown demo role. Choose one of: {', '.join(DEMO_ROLES)}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        organization, demo_user = get_or_create_demo_environment(role)
+        payload = _token_response_for(demo_user)
+        refresh_exp = RefreshToken(payload['refresh']).get('exp')
         return Response({
-            **_token_response_for(demo_user),
+            **payload,
             'organization': OrganizationSerializer(organization).data,
+            'role': role,
             'is_demo': True,
+            'demo_expires': datetime.fromtimestamp(refresh_exp, tz=dt_timezone.utc).isoformat() if refresh_exp else None,
         })

@@ -67,6 +67,9 @@ def _active_tokens(users, organization=None):
 
 def send_push(users, title, body, data=None, organization=None):
     """Push to the active tokens of `users`. Returns the number delivered."""
+    from tenants.demo import in_demo_context
+    if in_demo_context(organization):   # the demo school never reaches the real provider
+        return 0
     try:
         app = _get_app()
         if app is None:

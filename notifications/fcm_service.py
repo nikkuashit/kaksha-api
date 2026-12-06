@@ -54,6 +54,19 @@ except ImportError:
     FCM_AVAILABLE = False
 
 
+def _skip_in_demo(func):
+    """The demo school never reaches the real FCM provider."""
+    import functools
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        from tenants.demo import in_demo_context, DEMO_MESSAGE
+        if in_demo_context():
+            return {'success': False, 'demo': True, 'error': DEMO_MESSAGE}
+        return func(*args, **kwargs)
+    return wrapper
+
+
 class FCMService:
     """
     Service class for sending push notifications via Firebase Cloud Messaging
@@ -65,6 +78,7 @@ class FCMService:
         return FCM_AVAILABLE
 
     @staticmethod
+    @_skip_in_demo
     def send_to_device(
         device_token: str,
         title: str,
@@ -170,6 +184,7 @@ class FCMService:
             }
 
     @staticmethod
+    @_skip_in_demo
     def send_to_multiple_devices(
         device_tokens: List[str],
         title: str,
@@ -286,6 +301,7 @@ class FCMService:
             }
 
     @staticmethod
+    @_skip_in_demo
     def send_to_topic(
         topic: str,
         title: str,

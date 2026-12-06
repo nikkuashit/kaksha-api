@@ -13,7 +13,12 @@ from django.db.models import Q
 from rest_framework.exceptions import PermissionDenied
 
 from accounts.permissions import get_role, is_school_admin
-from tenants.mixins import TenantScopedViewSetMixin, scope_by_organization, require_organization
+from tenants.mixins import (
+    TenantScopedViewSetMixin,
+    FeatureGatedViewSetMixin,
+    scope_by_organization,
+    require_organization,
+)
 from visitors.validators import validate_upload, DOCUMENT_EXTENSIONS
 from rest_framework import serializers as drf_serializers
 
@@ -55,11 +60,12 @@ from .serializers import (
 # REQUEST TYPE VIEWS
 # ==============================================================================
 
-class RequestTypeViewSet(viewsets.ReadOnlyModelViewSet):
+class RequestTypeViewSet(FeatureGatedViewSetMixin, viewsets.ReadOnlyModelViewSet):
     """
     ViewSet for listing and retrieving request types.
     Read-only for all authenticated users.
     """
+    required_feature = 'workflows'
     queryset = RequestType.objects.filter(is_active=True)
     permission_classes = [IsAuthenticatedOrReadOnly]
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
@@ -101,8 +107,9 @@ class RequestTypeViewSet(viewsets.ReadOnlyModelViewSet):
 # APPROVAL WORKFLOW VIEWS
 # ==============================================================================
 
-class ApprovalWorkflowViewSet(viewsets.ReadOnlyModelViewSet):
+class ApprovalWorkflowViewSet(FeatureGatedViewSetMixin, viewsets.ReadOnlyModelViewSet):
     """ViewSet for viewing approval workflows"""
+    required_feature = 'workflows'
     queryset = ApprovalWorkflow.objects.filter(is_active=True)
     serializer_class = ApprovalWorkflowSerializer
     permission_classes = [IsAuthenticated]
@@ -112,8 +119,9 @@ class ApprovalWorkflowViewSet(viewsets.ReadOnlyModelViewSet):
 # CLEARANCE TYPE VIEWS
 # ==============================================================================
 
-class ClearanceTypeViewSet(viewsets.ReadOnlyModelViewSet):
+class ClearanceTypeViewSet(FeatureGatedViewSetMixin, viewsets.ReadOnlyModelViewSet):
     """ViewSet for viewing clearance types"""
+    required_feature = 'workflows'
     queryset = ClearanceType.objects.filter(is_active=True).order_by('clearance_order')
     serializer_class = ClearanceTypeSerializer
     permission_classes = [IsAuthenticated]
@@ -123,7 +131,7 @@ class ClearanceTypeViewSet(viewsets.ReadOnlyModelViewSet):
 # REQUEST VIEWS
 # ==============================================================================
 
-class RequestViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
+class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ModelViewSet):
     """
     ViewSet for managing requests.
 
@@ -131,6 +139,7 @@ class RequestViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     - Staff can view/process requests assigned to them
     - Admins can view all requests
     """
+    required_feature = 'workflows'
     queryset = Request.all_objects.all()
     permission_classes = [IsAuthenticated]
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]

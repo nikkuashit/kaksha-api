@@ -54,6 +54,14 @@ from .serializers import (
 )
 from .payment_gateway import razorpay_service
 
+
+def _demo_payment_block(request):
+    """A clear 403 for gateway actions inside the demo school; None for every real school."""
+    from tenants.demo import in_demo_context, DEMO_PAYMENT_MESSAGE
+    if in_demo_context(getattr(request, 'organization', None)):
+        return Response({'error': DEMO_PAYMENT_MESSAGE, 'demo': True}, status=status.HTTP_403_FORBIDDEN)
+    return None
+
 logger = logging.getLogger(__name__)
 
 
@@ -819,6 +827,9 @@ class PaymentGatewayViewSet(viewsets.ViewSet):
             "amount": 5000.00  (optional, defaults to remaining balance)
         }
         """
+        blocked = _demo_payment_block(request)
+        if blocked:
+            return blocked
         student_fee_id = request.data.get('student_fee_id')
         amount = request.data.get('amount')
 
@@ -932,6 +943,9 @@ class PaymentGatewayViewSet(viewsets.ViewSet):
             "razorpay_signature": "signature_xxx"
         }
         """
+        blocked = _demo_payment_block(request)
+        if blocked:
+            return blocked
         razorpay_order_id = request.data.get('razorpay_order_id')
         razorpay_payment_id = request.data.get('razorpay_payment_id')
         razorpay_signature = request.data.get('razorpay_signature')
@@ -1035,6 +1049,9 @@ class PaymentGatewayViewSet(viewsets.ViewSet):
             "reason": "Duplicate payment"
         }
         """
+        blocked = _demo_payment_block(request)
+        if blocked:
+            return blocked
         try:
             transaction = accessible_transactions(request).get(id=pk)
         except (PaymentTransaction.DoesNotExist, DjangoValidationError, ValueError):

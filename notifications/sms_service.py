@@ -52,6 +52,11 @@ class SMSService:
         # Anything that is logged or printed must never contain the password.
         safe_message = message.replace(password, '********') if password else message
 
+        from tenants.demo import in_demo_context, DEMO_MESSAGE
+        if in_demo_context():   # demo school: nothing is ever sent
+            logger.info('[SMS] demo school - not sending to %s', phone)
+            return {'success': False, 'demo': True, 'error': DEMO_MESSAGE}
+
         if not self.enabled:
             # Log to console in development
             logger.info(

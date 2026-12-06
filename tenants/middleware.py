@@ -188,7 +188,10 @@ class BlockDemoWritesMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        if request.method not in _SAFE_METHODS and request.META.get('HTTP_AUTHORIZATION'):
+        if (request.method not in _SAFE_METHODS and request.META.get('HTTP_AUTHORIZATION')
+                and not request.path.rstrip('/').endswith(('/tenants/demo-login', '/tenants/signup'))):
+            # (demo-login/signup are exempt: they only SWITCH which account you use, and a
+            # visitor may still hold a demo token when they ask for another role or sign up.)
             user = get_jwt_user(request)
             if user is not None:
                 profile = getattr(user, 'profile', None)

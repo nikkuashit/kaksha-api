@@ -17,6 +17,9 @@ FEATURE_KEYS = [
     'report_cards',
     'communications',
     'certificates',
+    'workflows',
+    'timetable',
+    'reports',
 ]
 
 # Default feature set for a brand-new organization's default plan -

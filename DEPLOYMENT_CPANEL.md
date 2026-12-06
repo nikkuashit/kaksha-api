@@ -216,6 +216,16 @@ In cPanel > Cron Jobs add a daily job (08:30 server time here; adjust the path t
 
 Check what it would do first: `python manage.py send_fee_reminders --dry-run` (add `--org school-slug` for one school). Parents get an in-app notification and a push (push needs Firebase, see above). SMS and email are only recorded in the communication logs until a provider is connected.
 
+## Public demo school (optional, daily reset)
+
+`POST /tenants/demo-login/` (the website's "Try the demo" links, `/demo?role=principal|teacher|parent|student`) signs visitors into a shared, read-only "Demo Academy" with about 400 students, fees, exams, timetable and more. The data is created on the first visit and is dated relative to today, so it only goes stale slowly; reset it once a day so it always looks fresh. In cPanel > Cron Jobs add (03:30 server time):
+
+```
+30 3 * * * cd $HOME/kaksha-api && $HOME/virtualenv/kaksha-api/3.13/bin/python manage.py reset_demo >> $HOME/kaksha-data/reset-demo.log 2>&1
+```
+
+`reset_demo` wipes and reseeds the demo school (slug `demo-academy`) only; no other school is touched, and the four demo logins keep their accounts so an open session survives. It takes a few seconds. The demo school never sends real SMS, e-mail, WhatsApp or push, and online payments are disabled for it. The login endpoint is rate limited to 30 per minute and 300 per hour per IP (django-ratelimit, in-process cache; behind a proxy every visitor shares the proxy's IP unless `RATELIMIT_IP_META_KEY` is set).
+
 ## 6. Media files (student photos, certificates)
 
 Uploads are stored in `~/kaksha-api/media/` and survive deploys. Django does not serve them when `DEBUG=False`, so let the web server do it: in Terminal, link the folder into the API subdomain's document root.
@@ -249,6 +259,77 @@ python3 deploy/smoke_sweep.py https://api.kaksha.curiositydesk.com --user YOUR_S
 ```
 
 It asks for the password with hidden typing. **Use your real super admin password, never the documentation default `admin123`**, which anyone can find in this project. Read the result like this: `5xx` is a real server error to fix; `404` means the route is in the schema but not served; `403` just means that account has no school selected. On a brand-new server with no schools, most school data endpoints will answer 403 until a school exists.
+
+## Create the first school
+
+A fresh server has no school. Create the first one (and its admin) in the cPanel Terminal, from `~/kaksha-api`, using the same Python as the cron lines below (`PY=$HOME/virtualenv/kaksha-api/3.13/bin/python`):
+
+```bash
+cd ~/kaksha-api
+$PY manage.py bootstrap_school \
+  --name "Sunrise Public School" --slug sunrise \
+  --admin-username sunrise-admin --admin-email principal@sunrise.example \
+  --phone 9876543210 --students-estimate 450 \
+  --grades 1-10 --sections A,B          # the last line is optional
+```
+
+It creates the school, its trial subscription (same code path as public signup), the school admin, the school settings and the current academic year (April to March). The admin's **one-time random password is printed once**, and the admin must change it at first login. Copy it into a password manager or send it privately; it cannot be shown again. Optional flags: `--city`, `--state`, `--grades 1-10`, `--sections A,B`.
+
+Running it again with the same `--slug` refuses and changes nothing. `--reuse` fills in anything missing (settings, academic year, grades) and never resets an existing admin's password. The school is then reachable with the header/subdomain `sunrise`.
+
+## Replace the default admin password
+
+`create_superuser.py` and parts of the docs use the public password `admin123`. On production replace it **before anything else**, using the real super admin's username:
+
+```bash
+cd ~/kaksha-api
+$PY manage.py set_superuser_password --username admin          # asks twice, typing is hidden
+# or, for scripts (password never appears in the command line):
+read -rs KAKSHA_PW; export KAKSHA_PW
+$PY manage.py set_superuser_password --username admin --from-env KAKSHA_PW; unset KAKSHA_PW
+```
+
+It refuses `admin123`, short passwords (under 12 characters), all-lowercase or digit-less ones, and anything Django's common-password check rejects. Only existing super admins can be changed. Afterwards confirm the old password no longer works.
+
+## Backups and restore
+
+`deploy/backup.sh` makes a consistent online copy of `db.sqlite3` (SQLite backup API, safe while the site is in use), checks the copy with `PRAGMA integrity_check`, gzips it (permissions 600), and tars the `media/` folder. It keeps the last 14 daily and 8 weekly copies (weekly = Sundays), writes `backups/scheduled/backup.log` and exits non-zero on any failure (exit 3 = local backup fine but the off-site copy failed). Files land in `~/kaksha-api/backups/scheduled/{daily,weekly}/` (the pre-deploy copies in `backups/` are separate and unchanged).
+
+In cPanel > Cron Jobs add (02:00 server time):
+
+```
+0 2 * * * VENV=$HOME/virtualenv/kaksha-api/3.13 /bin/bash $HOME/kaksha-api/deploy/backup.sh >> $HOME/kaksha-data/backup-cron.log 2>&1
+```
+
+The fee reminder job (see "Fee reminders" above, `30 8 * * *`) is a separate line; keep both. Set cPanel's cron e-mail address so a non-zero exit is mailed to you.
+
+`/health/` shows `"backup": {"age_hours": ..., "status": "ok"|"stale"}` once the first backup has run (stale = older than 36 hours), so an uptime monitor can alert on it. The marker is `backups/scheduled/LAST_BACKUP_OK`; override with `BACKUP_MARKER` in `.env` if you move `BACKUP_DIR`.
+
+**Off-box copy (do this, the server disk is a single point of failure).** Create an executable script, e.g. `~/kaksha-data/offsite.sh`, which receives the backup folder as `$1`, and set `OFFSITE_HOOK=$HOME/kaksha-data/offsite.sh` in the cron line:
+
+```bash
+#!/bin/bash
+# rsync to another server over SSH (key without passphrase, restricted account)
+rsync -a --delete -e "ssh -i $HOME/.ssh/backup_key" "$1"/daily "$1"/weekly backupuser@other-host:kaksha-backups/
+# or with rclone (after `rclone config`, remote "offsite"):
+# rclone sync "$1" offsite:kaksha-backups --exclude ".tmp.*" --exclude ".lock/**"
+```
+
+Whether outbound SSH/rclone works on your shared host is not verified here; test it by hand once.
+
+**Verify a backup** (changes nothing; do this regularly):
+
+```bash
+bash ~/kaksha-api/deploy/restore.sh ~/kaksha-api/backups/scheduled/daily/db-YYYYmmdd-HHMMSS.sqlite3.gz
+```
+
+**Restore** (database or media, detected from the file name):
+
+```bash
+bash ~/kaksha-api/deploy/restore.sh --restore ~/kaksha-api/backups/scheduled/daily/db-YYYYmmdd-HHMMSS.sqlite3.gz
+```
+
+It verifies the backup first, saves the current data to `backups/scheduled/pre-restore/` (never overwrites without that copy), asks you to type `RESTORE`, swaps the file in, and restarts the app. Everything entered after the backup is lost, so restore only when needed. Check `/health/` and sign in afterwards. A restore test on a copy (to a temp `DB_PATH`, for example `DB_PATH=/tmp/t.sqlite3 ... restore.sh --restore --yes FILE`) is the safe way to rehearse.
 
 ## Backups, rollback, and the database
 

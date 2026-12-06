@@ -458,8 +458,27 @@ class VisitorPass(models.Model):
 
     def notify_host(self):
         """Send notification to host about visitor arrival."""
-        # TODO: Implement notification logic using notifications app
-        # For now, just mark as notified
+        if not self.host or not self.host.user:
+            return
+
+        from notifications.push import notify_and_push
+        
+        visitor_name = self.visitor.name
+        purpose = self.purpose.name if self.purpose else 'Meeting'
+        
+        title = "Visitor Arrival"
+        body = f"Visitor {visitor_name} has arrived for {purpose}."
+        
+        notify_and_push(
+            user_ids=[self.host.user.id],
+            organization=self.organization,
+            title=title,
+            body=body,
+            event_type='visitor_arrival',
+            related_model='visitors.VisitorPass',
+            related_object_id=str(self.id)
+        )
+
         self.host_notified = True
         self.host_notification_time = timezone.now()
         self.save()

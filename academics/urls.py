@@ -76,6 +76,10 @@ router.register(r'mark-audit-logs', MarkAuditLogViewSet, basename='mark-audit-lo
 # Student Admission workflow
 router.register(r'admissions', StudentAdmissionViewSet, basename='admission')
 
+# Bulk student import (Excel/CSV)
+from .views_student_import import StudentImportViewSet  # noqa: E402
+router.register(r'student-imports', StudentImportViewSet, basename='student-import')
+
 # Phase A: Academic Structure (new)
 router.register(r'school-settings', SchoolSettingsViewSet, basename='school-settings')
 router.register(r'grade-types', GradeTypeViewSet, basename='grade-type')

@@ -2660,3 +2660,7 @@ class LeaderboardParticipation(models.Model):
         self.is_opted_in = False
         self.opted_out_at = timezone.now()
         self.save()
+
+
+# Bulk student import audit record (kept in its own module).
+from .models_student_import import StudentImportJob  # noqa: E402,F401

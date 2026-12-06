@@ -1627,7 +1627,41 @@ class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         # Get list of published exams
         published_exams = list(exams.values('id', 'name', 'exam_type__name', 'subject__name'))
 
-        # TODO: Trigger bulk parent notifications
+        # Trigger bulk parent notifications
+        from notifications.push import notify_and_push
+        from .models import StudentEnrollment, Parent
+
+        # Find all current students in this section
+        student_ids = StudentEnrollment.objects.filter(
+            section=section,
+            is_active=True
+        ).values_list('student_id', flat=True)
+
+        if student_ids:
+            # Find unique parents of these students
+            parent_user_ids = Parent.objects.filter(
+                students__id__in=student_ids,
+                is_active=True,
+                user_profile__user__isnull=False
+            ).values_list('user_profile__user_id', flat=True).distinct()
+
+            if parent_user_ids:
+                exam_names = ", ".join([e['name'] for e in published_exams[:3]])
+                if len(published_exams) > 3:
+                    exam_names += f" and {len(published_exams) - 3} more"
+
+                title = "Exam Results Published"
+                body = f"Results for {exam_names} have been published for {section.full_name}."
+
+                notify_and_push(
+                    user_ids=list(parent_user_ids),
+                    organization=section.academic_year.organization,
+                    title=title,
+                    body=body,
+                    event_type='exam_published',
+                    related_model='academics.Section',
+                    related_object_id=str(section.id)
+                )
 
         return Response({
             'message': f'Successfully published {count} exams for section {section.full_name}',

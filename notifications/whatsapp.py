@@ -72,6 +72,10 @@ class WhatsAppBusinessAPI:
         Returns:
             Response data dictionary
         """
+        from tenants.demo import in_demo_context, DEMO_MESSAGE
+        if in_demo_context():   # demo school: no real WhatsApp call
+            return {'success': False, 'demo': True, 'error': DEMO_MESSAGE}
+
         url = f"{self.base_url}/{endpoint}"
         headers = {
             'Authorization': f'Bearer {self.access_token}',
