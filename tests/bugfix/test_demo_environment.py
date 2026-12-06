@@ -139,9 +139,9 @@ class TestSeed:
         from academics.models import ExamType, ExamResult
         assert ExamType.objects.filter(organization=demo).count() == 1
         results = ExamResult.objects.filter(student__organization=demo)
-        assert results.count() == 40 and not results.filter(is_published=False).exists()
-        assert len({r.section_id for r in results}) == 2
-        assert 5 <= results.filter(percentage__lt=50).count() <= 8      # a few at-risk students
+        assert results.count() == 60 and not results.filter(is_published=False).exists()
+        assert len({r.section_id for r in results}) == 3      # Class 8 (two sections) + 9-A
+        assert 5 <= results.filter(percentage__lt=50).count() <= 12     # a few at-risk students
         assert results.filter(percentage__gt=85).exists()           # toppers
         for section_id in {r.section_id for r in results}:
             ranks = sorted(results.filter(section_id=section_id).values_list('rank', flat=True))

@@ -110,11 +110,25 @@ router.register(r'report-cards', ReportCardViewSet, basename='report-card')
 router.register(r'analytics', AnalyticsViewSet, basename='analytics')
 router.register(r'marks', ParentMarksViewSet, basename='parent-marks')
 
+# Staff homework management (teachers/admins)
+from .views_homework_staff import StaffHomeworkViewSet  # noqa: E402
+router.register(r'homework', StaffHomeworkViewSet, basename='staff-homework')
+
 from .views_student_self import StudentSelfView
+from .views_student_portal import (
+    StudentPortalHomeView, StudentPortalGradesView, StudentPortalAssignmentsView,
+    StudentPortalSubmitView, StudentPortalAchievementsView,
+)
 
 urlpatterns = [
     # A student's own profile. Must come before the router, whose students/<pk>/ route would swallow 'me'.
     path('students/me/', StudentSelfView.as_view(), name='student-self'),
+    path('student-portal/home/', StudentPortalHomeView.as_view(), name='student-portal-home'),
+    path('student-portal/grades/', StudentPortalGradesView.as_view(), name='student-portal-grades'),
+    path('student-portal/assignments/', StudentPortalAssignmentsView.as_view(), name='student-portal-assignments'),
+    path('student-portal/assignments/<str:pk>/submit/', StudentPortalSubmitView.as_view(),
+         name='student-portal-assignment-submit'),
+    path('student-portal/achievements/', StudentPortalAchievementsView.as_view(), name='student-portal-achievements'),
     path('', include(router.urls)),
     # Custom URL patterns for ViewSet actions
     path('report-cards/<uuid:student_id>/', ReportCardViewSet.as_view({'get': 'get_report_card'}), name='report-card-detail'),

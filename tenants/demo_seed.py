@@ -748,6 +748,50 @@ class _Seeder:
                                    assigned_date=self.today - timedelta(days=1),
                                    due_date=self.today + timedelta(days=3), priority='medium'))
         Homework.objects.bulk_create(hw)
+        self._demo_student_homework(hw, sts)
+
+    def _demo_student_homework(self, current_hw, sts):
+        """Give the demo student (9-A) a believable assignment history: handed in on time, graded, pending."""
+        from academics.models import Homework, HomeworkSubmission
+        section = self.student_section[self.demo_student.pk]
+        mine = [h for h in current_hw if h.section_id == section.pk]
+        teachers = {st.subject.code: st for st in sts if st.section.pk == section.pk}
+        past = []
+        for i, (code, title) in enumerate([('MATH', 'Algebra worksheet 1'), ('ENG', 'Book review: one page'),
+                                           ('SCI', 'Lab report: acids and bases'), ('HIN', 'Letter writing'),
+                                           ('SST', 'Timeline of the freedom struggle'), ('MATH', 'Algebra worksheet 2')]):
+            st = teachers.get(code)
+            if st is None:
+                continue
+            past.append(Homework(section=section, subject=st.subject, teacher=st.teacher, academic_year=self.ay,
+                                 title=title, description='Complete in your notebook and submit.',
+                                 assigned_date=self.today - timedelta(days=24 - i * 3),
+                                 due_date=self.today - timedelta(days=20 - i * 3), priority='medium'))
+        Homework.objects.bulk_create(past)
+        subs = []
+        for i, hw in enumerate(past):
+            graded = i % 2 == 0
+            subs.append(HomeworkSubmission(
+                homework=hw, student=self.demo_student, status='submitted',
+                submitted_at=_aware(hw.due_date - timedelta(days=1), time(17, 30)),
+                submission_text='Completed and handed in. Please check page numbers.',
+                marks_obtained=Decimal(str(8 + i % 3)) if graded else None,
+                max_marks=Decimal('10') if graded else None,
+                teacher_feedback='Neat work, keep it up.' if graded else '',
+                graded_at=_aware(hw.due_date + timedelta(days=1), time(11, 0)) if graded else None,
+                graded_by=hw.teacher if graded else None))
+        # of the current homework: one handed in (waiting for marks), one graded, the rest still pending
+        for i, hw in enumerate(mine[:2]):
+            graded = i == 1
+            subs.append(HomeworkSubmission(
+                homework=hw, student=self.demo_student, status='submitted',
+                submitted_at=self.now - timedelta(hours=5 + i),
+                submission_text='Done, please check.',
+                marks_obtained=Decimal('9') if graded else None, max_marks=Decimal('10') if graded else None,
+                teacher_feedback='Well explained.' if graded else '',
+                graded_at=self.now - timedelta(hours=1) if graded else None,
+                graded_by=hw.teacher if graded else None))
+        HomeworkSubmission.objects.bulk_create(subs)
 
     # -- 6. attendance ----------------------------------------------------
     def _attendance(self):
@@ -760,7 +804,9 @@ class _Seeder:
             base_absent = 0.35 if s.pk in chronic else 0.05
             for day in self.days:
                 x = rng.random()
-                if s in self.demo_children or s is self.demo_student:
+                if s is self.demo_student:
+                    x = 0.5    # always present: the student portal shows real attendance achievements
+                elif s in self.demo_children:
                     x = 0.5 if rng.random() > 0.08 else 0.0
                 if x < base_absent:
                     status, remarks = ('excused', 'Medical leave') if rng.random() < 0.2 else ('absent', '')
@@ -874,13 +920,14 @@ class _Seeder:
                                      default_max_marks=Decimal('100'), weightage=Decimal('1'))
         exam_date = today - timedelta(days=21)
         published_at = _aware(today - timedelta(days=12), time(15, 0))
-        sec_8 = [s for s in self.sections if s.grade.number == 8]
+        # Class 8 (all sections) plus 9-A, whose results the demo student sees in the student portal
+        sec_8 = [s for s in self.sections if s.grade.number == 8 or (s.grade.number == 9 and s.name == 'A')]
         codes = ['ENG', 'HIN', 'MATH', 'SCI', 'SST', 'COMP']
         exams, marks, results, shares = [], [], [], []
         for section in sec_8:
             pupils = [s for s in self.students if self.student_section[s.pk] is section]
             ability = {}
-            weak = [s for s in pupils if s not in self.demo_children]
+            weak = [s for s in pupils if s not in self.demo_children and s is not self.demo_student]
             at_risk = set(s.pk for s in rng.sample(weak, 3))
             weak_level = dict(zip(sorted(at_risk), (29, 36, 45)))
             for s in pupils:
@@ -889,6 +936,8 @@ class _Seeder:
                     ability[s.pk] = weak_level[s.pk] + rng.gauss(0, 2)
                 if s in self.demo_children:
                     ability[s.pk] = 79
+                if s is self.demo_student:
+                    ability[s.pk] = 92
             sec_exams = {}
             for i, code in enumerate(codes):
                 ex = Exam(exam_type=et, academic_year=self.ay, grade=None, section=section, subject=self.subjects[code],
@@ -897,7 +946,7 @@ class _Seeder:
                           is_locked=True)
                 exams.append(ex)
                 sec_exams[code] = ex
-            absent_pupil = rng.choice([s for s in pupils if s.pk not in at_risk])
+            absent_pupil = rng.choice([s for s in pupils if s.pk not in at_risk and s is not self.demo_student])
             totals = {}
             for s in pupils:
                 total = Decimal('0')
