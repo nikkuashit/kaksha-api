@@ -110,7 +110,11 @@ router.register(r'report-cards', ReportCardViewSet, basename='report-card')
 router.register(r'analytics', AnalyticsViewSet, basename='analytics')
 router.register(r'marks', ParentMarksViewSet, basename='parent-marks')
 
+from .views_student_self import StudentSelfView
+
 urlpatterns = [
+    # A student's own profile. Must come before the router, whose students/<pk>/ route would swallow 'me'.
+    path('students/me/', StudentSelfView.as_view(), name='student-self'),
     path('', include(router.urls)),
     # Custom URL patterns for ViewSet actions
     path('report-cards/<uuid:student_id>/', ReportCardViewSet.as_view({'get': 'get_report_card'}), name='report-card-detail'),
