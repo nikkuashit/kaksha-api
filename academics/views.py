@@ -1634,7 +1634,7 @@ class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         # Find all current students in this section
         student_ids = StudentEnrollment.objects.filter(
             section=section,
-            is_active=True
+            is_current=True
         ).values_list('student_id', flat=True)
 
         if student_ids:

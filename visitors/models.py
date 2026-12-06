@@ -471,7 +471,7 @@ class VisitorPass(models.Model):
         
         notify_and_push(
             user_ids=[self.host.user.id],
-            organization=self.organization,
+            organization=self.visitor.organization,
             title=title,
             body=body,
             event_type='visitor_arrival',
