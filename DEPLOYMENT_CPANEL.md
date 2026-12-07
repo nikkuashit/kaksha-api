@@ -60,6 +60,13 @@ nano .env        # paste from .env.production.example, then fill in
 
 Required: `SECRET_KEY` (generate a new one), `DEBUG=False`, `ALLOWED_HOSTS`, `FRONTEND_URL`, `TENANT_BASE_DOMAIN`, and the Razorpay and WhatsApp secrets if you use payments or WhatsApp. The webhooks refuse requests while their secrets are empty. `.env` is never deployed or overwritten by a deploy.
 
+Also set, so the app can send mail and limit abuse (the app still starts without them, but `check --deploy` warns):
+
+- **Email:** `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, `DEFAULT_FROM_EMAIL`. With `DEBUG=False` mail goes through SMTP; without `EMAIL_HOST` nothing is delivered (warning `kaksha.W004`). The console backend is only used when `DEBUG=True`; forcing it in production is an error (`kaksha.E003`).
+- **Database:** SQLite by default (warning `kaksha.W003`, expected on cPanel). `DB_PATH` moves the file; `DB_ENGINE=mysql|postgres` with `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` switches engine.
+- **Cache / rate limiting:** `CACHE_DIR` (default `tmp/cache` inside the app folder, which `.cpanel.yml` never deletes). It must be writable; if it is not, the app falls back to the system temp folder. Rates are tunable with `THROTTLE_*`, `LOGIN_MAX_FAILURES` (see `.env.production.example`). A school whose users share one IP may need a higher `THROTTLE_AUTH_LOGIN` / `THROTTLE_ANON`.
+- **Logging:** `LOG_LEVEL` (default `INFO`); logs go to the Passenger log file.
+
 ## 4. Deploy the API
 
 cPanel **Git Version Control → Create**:
@@ -87,7 +94,7 @@ cd ~/kaksha-api
 python manage.py createsuperuser
 ```
 
-Do not run `create_superuser.py` (it uses a default password; it is not deployed).
+Do not run `create_superuser.py` (development helper; it refuses to run when `DEBUG=False` and is not deployed).
 
 ## 5. Deploy the web app
 

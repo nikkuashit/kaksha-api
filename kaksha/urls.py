@@ -7,6 +7,7 @@ from django.urls import path, include, re_path
 from django.conf import settings
 from django.conf.urls.static import static
 from accounts.permissions import IsSuperAdminOrDebug
+from . import auth_views
 from .views import health
 from drf_yasg.views import get_schema_view
 from drf_yasg import openapi
@@ -33,12 +34,13 @@ schema_view = get_schema_view(
         ```
 
         ## Get Started
-        1. Register a new user at `/api/auth/registration/`
-        2. Login to get your JWT tokens at `/api/auth/login/`
+        1. Schools sign up at `/tenants/signup/` (there is no public user registration)
+        2. Login to get your JWT tokens at `/auth/login/`
         3. Use the access token for authenticated requests
         """,
-        terms_of_service="https://www.yourapp.com/terms/",
-        contact=openapi.Contact(email="contact@schoolapi.com"),
+        terms_of_service="https://kaksha.curiositydesk.com/terms",
+        # PLACEHOLDER: replace with the real support address before launch.
+        contact=openapi.Contact(email="support@kaksha.curiositydesk.com"),
         license=openapi.License(name="MIT License"),
     ),
     public=True,
@@ -64,8 +66,17 @@ urlpatterns = [
     # API Documentation - ReDoc
     path("redoc/", schema_view.with_ui("redoc", cache_timeout=0), name="schema-redoc"),
     # Authentication endpoints
+    # Throttled / lock-out aware overrides come first (see kaksha/auth_views.py).
+    # No public /auth/registration/: schools sign up via /tenants/signup/.
+    path("auth/login/", auth_views.LoginView.as_view(), name="rest_login"),
+    path("auth/password/reset/", auth_views.PasswordResetView.as_view(), name="rest_password_reset"),
+    path(
+        "auth/password/reset/confirm/",
+        auth_views.PasswordResetConfirmView.as_view(),
+        name="rest_password_reset_confirm",
+    ),
+    path("auth/password/change/", auth_views.PasswordChangeView.as_view(), name="rest_password_change"),
     path("auth/", include("dj_rest_auth.urls")),
-    path("auth/registration/", include("dj_rest_auth.registration.urls")),
     # Accounts API endpoints (User Management)
     path("accounts/", include("accounts.urls")),
     # Tenants API endpoints (platform-level Organization/School management)

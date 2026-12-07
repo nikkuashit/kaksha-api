@@ -11,6 +11,12 @@ from django.conf import settings
 logger = logging.getLogger(__name__)
 
 
+def _mask_phone(phone) -> str:
+    """Keep only the last 4 digits, e.g. '******3210'."""
+    digits = ''.join(ch for ch in str(phone or '') if ch.isdigit())
+    return ('*' * max(len(digits) - 4, 0)) + digits[-4:] if digits else '(no phone)'
+
+
 class SMSService:
     """
     SMS Service for sending notifications.
@@ -54,14 +60,12 @@ class SMSService:
 
         from tenants.demo import in_demo_context, DEMO_MESSAGE
         if in_demo_context():   # demo school: nothing is ever sent
-            logger.info('[SMS] demo school - not sending to %s', phone)
+            logger.info('[SMS] demo school - not sending to %s', _mask_phone(phone))
             return {'success': False, 'demo': True, 'error': DEMO_MESSAGE}
 
         if not self.enabled:
-            # Log to console in development
-            logger.info(
-                f"[SMS PLACEHOLDER] Would send to {phone}:\n{safe_message}"
-            )
+            # Never log the message body, only who it would go to.
+            logger.info("[SMS PLACEHOLDER] disabled, would send to %s (message withheld)", _mask_phone(phone))
             return {
                 'success': True,
                 'message': 'SMS sending disabled (development mode)',
@@ -80,13 +84,11 @@ class SMSService:
 
     def _send_console(self, phone: str, message: str, safe_message: str = None) -> dict:
         """Console/log output for development (password masked)"""
-        shown = safe_message if safe_message is not None else message
-        logger.info(f"[SMS] Sending to {phone}:\n{shown}")
-        print(f"\n{'='*50}")
-        print(f"SMS to: {phone}")
-        print(f"{'='*50}")
-        print(shown)
-        print(f"{'='*50}\n")
+        masked = _mask_phone(phone)
+        logger.info("[SMS] console provider: SMS to %s (message withheld)", masked)
+        if settings.DEBUG:
+            # Developer convenience only: masked phone, never the body/credentials.
+            print(f"[SMS] to {masked}: message withheld")
         return {'success': True, 'message': 'Logged to console'}
 
     def _send_twilio(self, phone: str, message: str) -> dict:

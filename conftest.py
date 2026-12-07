@@ -16,6 +16,15 @@ from rest_framework_simplejwt.tokens import RefreshToken
 User = get_user_model()
 
 
+@pytest.fixture(autouse=True)
+def _clear_cache():
+    """Throttle / ratelimit counters live in the cache: isolate every test."""
+    from django.core.cache import cache
+    cache.clear()
+    yield
+    cache.clear()
+
+
 # =============================================================================
 # Database Fixtures
 # =============================================================================

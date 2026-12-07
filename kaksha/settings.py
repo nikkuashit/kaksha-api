@@ -10,7 +10,10 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
+import os
 import re
+import sys
+import tempfile
 from pathlib import Path
 from datetime import timedelta
 from decouple import config
@@ -110,7 +113,9 @@ MIDDLEWARE = [
     "tenants.middleware.BlockDemoWritesMiddleware",  # Blocks writes for is_demo accounts, unconditionally
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
-    # "django.middleware.csrf.CsrfViewMiddleware",  # Disabled - using JWT auth, not cookies
+    # CSRF protects the session-based /admin/. DRF API views are csrf-exempt and
+    # authenticate with JWT only; external webhooks are @csrf_exempt + signed.
+    "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -139,13 +144,91 @@ WSGI_APPLICATION = "kaksha.wsgi.application"
 
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
+#
+# SQLite is the default (deliberate: cPanel shared hosting). Override the file
+# with DB_PATH, or switch engine with DB_ENGINE=mysql|postgres plus DB_NAME,
+# DB_USER, DB_PASSWORD, DB_HOST, DB_PORT. Unknown DB_ENGINE values fail loudly.
+
+def _build_database(engine, env):
+    """Return the DATABASES['default'] dict for DB_ENGINE `engine` (pure; testable)."""
+    engine = (engine or "sqlite").strip().lower()
+    if engine in ("", "sqlite", "sqlite3"):
+        return {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": env.get("DB_PATH") or BASE_DIR / "db.sqlite3",
+        }
+    if engine in ("mysql", "mariadb", "postgres", "postgresql"):
+        is_mysql = engine in ("mysql", "mariadb")
+        if is_mysql:
+            # pymysql is pure Python; present it to Django as MySQLdb.
+            try:
+                import pymysql
+
+                pymysql.version_info = (2, 2, 1, "final", 0)  # satisfy Django's mysqlclient version check
+                pymysql.install_as_MySQLdb()
+            except ImportError:
+                pass  # Django then raises its own clear "no MySQLdb module" error
+        return {
+            "ENGINE": "django.db.backends.mysql" if is_mysql else "django.db.backends.postgresql",
+            "NAME": env.get("DB_NAME", ""),
+            "USER": env.get("DB_USER", ""),
+            "PASSWORD": env.get("DB_PASSWORD", ""),
+            "HOST": env.get("DB_HOST", ""),
+            "PORT": env.get("DB_PORT", ""),
+            "CONN_MAX_AGE": 60,
+        }
+    raise ImproperlyConfigured(
+        f"Unsupported DB_ENGINE {engine!r}: use sqlite (default), mysql or postgres."
+    )
+
 
 DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
-    }
+    "default": _build_database(
+        config("DB_ENGINE", default="sqlite"),
+        {
+            k: config(k, default="")
+            for k in ("DB_PATH", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST", "DB_PORT")
+        },
+    )
 }
+
+
+# Cache (shared by DRF throttling and django-ratelimit)
+# cPanel runs several worker processes and has no Redis, so the cache must be
+# shared across processes: a file-based cache in CACHE_DIR. The default lives in
+# BASE_DIR/tmp/cache; tmp/ is excluded from the deploy rsync --delete (see
+# .cpanel.yml), so it survives deploys. Tests use an in-process LocMemCache.
+_RUNNING_TESTS = "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules or (
+    len(sys.argv) > 1 and sys.argv[1] == "test"
+)
+
+
+def _writable_cache_dir(path):
+    """Create `path` on demand; fall back to the system temp dir if unusable."""
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        if os.access(path, os.W_OK):
+            return str(path)
+    except OSError:
+        pass
+    fallback = Path(tempfile.gettempdir()) / "kaksha-cache"
+    fallback.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return str(fallback)
+
+
+if _RUNNING_TESTS:
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "kaksha-tests"}}
+else:
+    CACHE_DIR = _writable_cache_dir(config("CACHE_DIR", default=str(BASE_DIR / "tmp" / "cache")))
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+            "LOCATION": CACHE_DIR,
+            "TIMEOUT": 3600,
+            "OPTIONS": {"MAX_ENTRIES": 10000},
+        }
+    }
+RATELIMIT_USE_CACHE = "default"
 
 
 # Password validation
@@ -239,7 +322,37 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "rest_framework.schemas.openapi.AutoSchema",
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
+    "EXCEPTION_HANDLER": "kaksha.exception_handler.api_exception_handler",
+    # Throttling is backed by the shared CACHES["default"]. Scoped throttles
+    # (throttle_scope on a view) are no-ops on views without a scope.
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+        "rest_framework.throttling.ScopedRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": config("THROTTLE_ANON", default="60/min"),
+        "user": config("THROTTLE_USER", default="600/min"),
+        "dj_rest_auth": config("THROTTLE_AUTH_OTHER", default="60/min"),  # logout (dj-rest-auth default scope)
+        "auth_login": config("THROTTLE_AUTH_LOGIN", default="10/min"),
+        "auth_password": config("THROTTLE_AUTH_PASSWORD", default="5/min"),
+        "signup": config("THROTTLE_SIGNUP", default="5/hour"),
+        "payment": config("THROTTLE_PAYMENT", default="20/min"),
+        "import_commit": config("THROTTLE_IMPORT_COMMIT", default="60/min"),
+    },
 }
+
+if _RUNNING_TESTS:
+    # Keep the rest of the suite independent of rate limits; throttle tests
+    # patch SimpleRateThrottle.THROTTLE_RATES explicitly.
+    REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"] = {
+        scope: "100000/min" for scope in REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]
+    }
+
+# Per-account login lockout (kaksha/throttles.py): this many failed logins for
+# one username within the window locks that username out (HTTP 429).
+LOGIN_MAX_FAILURES = config("LOGIN_MAX_FAILURES", default=5, cast=int)
+LOGIN_FAILURE_WINDOW_SECONDS = config("LOGIN_FAILURE_WINDOW_SECONDS", default=900, cast=int)
 
 
 # ==============================================================================
@@ -272,9 +385,12 @@ SIMPLE_JWT = {
 
 REST_AUTH = {
     "USE_JWT": True,
-    "JWT_AUTH_HTTPONLY": False,  # Set to True in production
-    "JWT_AUTH_COOKIE": "auth-token",
-    "JWT_AUTH_REFRESH_COOKIE": "refresh-token",
+    # No JWT cookies (JWT_AUTH_COOKIE / JWT_AUTH_REFRESH_COOKIE removed; nothing in
+    # kaksha-web or kaksha-mobile reads them): clients keep tokens themselves and
+    # send Authorization headers. JWT_AUTH_HTTPONLY must stay False: dj-rest-auth
+    # defaults it to True, which makes logout/refresh demand the refresh token in a
+    # cookie instead of the request body.
+    "JWT_AUTH_HTTPONLY": False,
     "USER_DETAILS_SERIALIZER": "accounts.serializers.JWTUserDetailsSerializer",
 }
 
@@ -283,17 +399,24 @@ REST_AUTH = {
 # EMAIL CONFIGURATION
 # ==============================================================================
 
-# Development: Print emails to console (no actual sending)
-EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
-
-# Production: Configure SMTP (uncomment and set values)
-# EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
-# EMAIL_HOST = config('EMAIL_HOST', default='smtp.gmail.com')
-# EMAIL_PORT = config('EMAIL_PORT', default=587, cast=int)
-# EMAIL_USE_TLS = True
-# EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
-# EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
-# DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='noreply@example.com')
+# Console backend only while DEBUG; otherwise SMTP configured from the
+# environment (see .env.production.example). EMAIL_BACKEND may be forced via env.
+EMAIL_BACKEND = config(
+    "EMAIL_BACKEND",
+    default=(
+        "django.core.mail.backends.console.EmailBackend"
+        if DEBUG
+        else "django.core.mail.backends.smtp.EmailBackend"
+    ),
+)
+EMAIL_HOST = config("EMAIL_HOST", default="")
+EMAIL_PORT = config("EMAIL_PORT", default=587, cast=int)
+EMAIL_HOST_USER = config("EMAIL_HOST_USER", default="")
+EMAIL_HOST_PASSWORD = config("EMAIL_HOST_PASSWORD", default="")
+EMAIL_USE_TLS = config("EMAIL_USE_TLS", default=True, cast=bool)
+EMAIL_TIMEOUT = config("EMAIL_TIMEOUT", default=10, cast=int)
+DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="noreply@kaksha.curiositydesk.com")
+SERVER_EMAIL = DEFAULT_FROM_EMAIL
 
 
 # ==============================================================================
@@ -488,3 +611,39 @@ SECURE_HSTS_INCLUDE_SUBDOMAINS = config("SECURE_HSTS_INCLUDE_SUBDOMAINS", defaul
 # a load balancer). Plain cPanel + Passenger does NOT need this.
 if config("TRUST_X_FORWARDED_PROTO", default=False, cast=bool):
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+
+# ==============================================================================
+# LOGGING
+# ==============================================================================
+# Console only (Passenger captures stderr into its log file). Level comes from
+# LOG_LEVEL, default DEBUG when DEBUG else INFO. Never log secrets or message
+# bodies (see notifications/sms_service.py).
+LOG_LEVEL = config("LOG_LEVEL", default="DEBUG" if DEBUG else "INFO").upper()
+
+_APP_LOGGERS = (
+    "kaksha", "tenants", "accounts", "config", "academics", "communications",
+    "workflows", "notifications", "hr", "transport", "fees",
+    "student_certificates", "timetable", "reports", "library",
+    "visitors", "inventory", "id_cards",
+)
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "standard": {"format": "%(asctime)s %(levelname)s %(name)s %(message)s"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "standard"},
+    },
+    "root": {"handlers": ["console"], "level": "WARNING"},
+    "loggers": {
+        "django.request": {"handlers": ["console"], "level": "WARNING", "propagate": False},
+        **{
+            # No handler of their own: records propagate to the root console handler.
+            name: {"level": LOG_LEVEL, "propagate": True}
+            for name in _APP_LOGGERS
+        },
+    },
+}

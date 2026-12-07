@@ -35,9 +35,10 @@ python create_superuser.py
 
 ### User Management
 ```bash
-# Create superuser (use script with defaults)
+# Create a dev superuser (script)
 python create_superuser.py
-# Creates: username=admin, password=admin123
+# Development only (refuses when DEBUG=False). Password comes from
+# SUPERUSER_PASSWORD or an interactive prompt; there is no default password.
 
 # Create superuser (interactive)
 python manage.py createsuperuser
@@ -261,7 +262,7 @@ GET  /swagger.yaml      - OpenAPI schema (YAML)
 
 #### Authentication
 ```
-POST /api/auth/registration/     - Register new user
+# (no public user registration: schools sign up via POST /tenants/signup/)
 POST /api/auth/login/            - Login (returns JWT tokens)
 POST /api/auth/logout/           - Logout
 POST /api/auth/token/refresh/    - Refresh access token
@@ -329,7 +330,7 @@ GET /api/cms/navigation-menus/?school=abc-123&parent=null&show_in_navigation=tru
 ### Authentication & Permissions
 
 #### JWT Token Flow
-1. **Register/Login**: Get access token (1hr) & refresh token (7 days)
+1. **Login**: Get access token (1hr) & refresh token (7 days)
 2. **API Requests**: Include `Authorization: Bearer <access_token>` header
 3. **Token Refresh**: Use refresh token to get new access token when expired
 4. **Logout**: Blacklist tokens (ROTATE_REFRESH_TOKENS enabled)
@@ -367,11 +368,13 @@ See `RBAC_DESIGN.md` for complete role hierarchy. Key roles:
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
-        'rest_framework.authentication.SessionAuthentication',
-    ),
+    ),  # JWT only, so DRF views need no CSRF token; CsrfViewMiddleware protects /admin/
     'DEFAULT_PERMISSION_CLASSES': (
-        'rest_framework.permissions.IsAuthenticatedOrReadOnly',
+        'rest_framework.permissions.IsAuthenticated',
     ),
+    # Throttling (shared file cache), see kaksha/settings.py and kaksha/throttles.py
+    'DEFAULT_THROTTLE_CLASSES': (Anon, User, Scoped),
+    'EXCEPTION_HANDLER': 'kaksha.exception_handler.api_exception_handler',
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
     'DEFAULT_FILTER_BACKENDS': (
@@ -389,15 +392,8 @@ REST_FRAMEWORK = {
 
 ### CORS Configuration
 
-**Development:** All origins allowed (`CORS_ALLOW_ALL_ORIGINS = True`)
-
-**Production:** Configure specific origins:
-```python
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:5173",  # Frontend dev
-    "https://yourdomain.com",  # Production frontend
-]
-```
+`CORS_ALLOW_ALL_ORIGINS` is always False. Origins come from the `FRONTEND_URL` / `CORS_ALLOWED_ORIGINS`
+env vars plus every `https://<slug>.<TENANT_BASE_DOMAIN>` subdomain; localhost dev ports are added only when `DEBUG`.
 
 ### ViewSet Patterns
 
@@ -522,13 +518,8 @@ class NavigationMenuSerializer(serializers.ModelSerializer):
 
 #### Using cURL
 ```bash
-# Register user
-curl -X POST http://127.0.0.1:8000/api/auth/registration/ \
-  -H "Content-Type: application/json" \
-  -d '{"username":"test","email":"test@test.com","password1":"testpass123","password2":"testpass123"}'
-
 # Login
-curl -X POST http://127.0.0.1:8000/api/auth/login/ \
+curl -X POST http://127.0.0.1:8000/auth/login/ \
   -H "Content-Type: application/json" \
   -d '{"username":"test","password":"testpass123"}'
 
@@ -625,12 +616,12 @@ menu = NavigationMenu.objects.create(...)
 - [ ] Set `DEBUG=False` in .env
 - [ ] Configure specific `ALLOWED_HOSTS`
 - [ ] Set specific `CORS_ALLOWED_ORIGINS` (disable CORS_ALLOW_ALL_ORIGINS)
-- [ ] Enable `JWT_AUTH_HTTPONLY=True` for cookie security
+- [x] JWT is sent in the Authorization header (no JWT cookies)
 - [ ] Use HTTPS (configure SSL/TLS)
-- [ ] Configure proper database (PostgreSQL/MySQL, not SQLite)
+- [ ] Database: SQLite is the deliberate cPanel default; `DB_ENGINE=mysql|postgres` is optional
 - [ ] Set up static file serving (WhiteNoise or CDN)
 - [ ] Configure media file storage (S3 or equivalent)
-- [ ] Enable rate limiting for API endpoints
+- [x] Rate limiting: DRF throttles + per-username login lockout (see `.env.production.example`)
 - [ ] Set up monitoring and logging
 - [ ] Configure backup strategy for database
 

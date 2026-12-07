@@ -2,6 +2,8 @@
 Reports App Views - Report Generation and Analytics
 """
 
+import logging
+
 from tenants.mixins import (
     FeatureGatedViewSetMixin, TenantScopedViewSetMixin, scope_by_organization, require_organization,
 )
@@ -50,6 +52,8 @@ from academics.models import (
 from fees.models import StudentFee, FeePayment
 from accounts.models import UserProfile
 from academics.models import ExamType
+
+logger = logging.getLogger(__name__)
 
 
 # Where each model reaches its school (used by scoped())
@@ -1681,7 +1685,7 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
             report_card.save()
         except Exception as e:
             # Log error but don't fail the whole operation
-            print(f"PDF generation error: {str(e)}")
+            logger.exception("Report card PDF generation failed")
 
         # Publish if requested
         if publish:

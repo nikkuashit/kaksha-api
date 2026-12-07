@@ -66,7 +66,10 @@ from .serializers import (
     AttendanceOverrideReviewSerializer,
 )
 import base64
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 
 def is_hr_admin(user):
@@ -189,9 +192,10 @@ def validate_geofence(latitude: float, longitude: float, organization=None) -> t
             'within_boundary': False
         }
 
-    except Exception as e:
+    except Exception:
+        logger.exception("Geofence validation failed")
         return False, {
-            'error': f'Geofence validation error: {str(e)}',
+            'error': 'Geofence validation error',
             'within_boundary': False
         }
 

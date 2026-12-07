@@ -846,8 +846,8 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             academic_year = get_current_academic_year(getattr(request, 'organization', None))
             session = scope_by_organization(AttendanceSession.objects.all(), request).get(id=session_id) if session_id else None
             marked_by = request.user.profile if hasattr(request.user, 'profile') else None
-        except (Section.DoesNotExist, AttendanceSession.DoesNotExist) as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except (Section.DoesNotExist, AttendanceSession.DoesNotExist):
+            return Response({'error': 'Section or attendance session not found'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Every student must belong to this section (and so to this school)
         wanted = {r['student_id'] for r in records}
@@ -913,8 +913,8 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             academic_year = get_current_academic_year(getattr(request, 'organization', None))
             session = scope_by_organization(AttendanceSession.objects.all(), request).get(id=session_id) if session_id else None
             marked_by = request.user.profile if hasattr(request.user, 'profile') else None
-        except (Section.DoesNotExist, AttendanceSession.DoesNotExist, ValueError, ValidationError) as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except (Section.DoesNotExist, AttendanceSession.DoesNotExist, ValueError, ValidationError):
+            return Response({'error': 'Invalid class_id or session_id'}, status=status.HTTP_400_BAD_REQUEST)
 
         students = Student.objects.filter(current_section=section_obj, status='active')
         count = 0

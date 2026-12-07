@@ -3,6 +3,7 @@
 # =============================================================================
 
 import uuid
+from django.core.exceptions import MultipleObjectsReturned, ObjectDoesNotExist
 from django.db import models
 from django.core.validators import MinValueValidator
 
@@ -366,7 +367,7 @@ class Student(models.Model):
         """
         try:
             return self.photos.get(is_current=True, status='approved')
-        except:
+        except (ObjectDoesNotExist, MultipleObjectsReturned):
             return None
 
     def get_current_enrollment(self):
@@ -376,7 +377,7 @@ class Student(models.Model):
         """
         try:
             return self.enrollments.get(is_current=True)
-        except:
+        except (ObjectDoesNotExist, MultipleObjectsReturned):
             return None
 
     def has_photo_for_year(self, academic_year):

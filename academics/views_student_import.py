@@ -55,6 +55,7 @@ def _job_data(job):
 class StudentImportViewSet(viewsets.ViewSet):
     permission_classes = [IsSchoolAdmin, IsSameTenant]
     parser_classes = [MultiPartParser, FormParser]
+    throttle_scope = None  # the commit action sets its own scope
 
     def perform_content_negotiation(self, request, force=False):
         # DRF treats ?format= as a renderer override (404 for "xlsx"); here it names the template type.
@@ -143,7 +144,7 @@ class StudentImportViewSet(viewsets.ViewSet):
         except (TypeError, ValueError):
             raise si.ImportFileError(f'{name} must be a whole number.', code='bad_param')
 
-    @action(detail=False, methods=['post'], url_path='commit')
+    @action(detail=False, methods=['post'], url_path='commit', throttle_scope='import_commit')
     def commit(self, request):
         """
         Chunked commit: each call writes rows [offset, offset+limit) (limit default 50, max 100).

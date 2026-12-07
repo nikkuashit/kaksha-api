@@ -11,6 +11,7 @@ Uses ReportLab to generate professional certificate PDFs with:
 
 import io
 import base64
+import logging
 from datetime import datetime
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import inch, cm
@@ -24,6 +25,8 @@ from django.conf import settings
 
 
 from tenants.branding import get_school_name, get_school_location, get_school_display_name
+
+logger = logging.getLogger(__name__)
 
 class CertificatePDFGenerator:
     """
@@ -270,7 +273,7 @@ class CertificatePDFGenerator:
             img.hAlign = 'CENTER'
             return img
         except Exception as e:
-            print(f"Error loading QR code: {e}")
+            logger.warning("Could not load certificate QR code: %s", type(e).__name__)
             return None
 
     def generate(self):

@@ -80,61 +80,14 @@ class TestAuthenticationAPI:
 @pytest.mark.django_db
 @pytest.mark.integration
 class TestUserRegistrationAPI:
-    """Test cases for user registration endpoints."""
+    """Public user registration was removed: schools sign up via /tenants/signup/."""
 
-    def test_registration_success(self, api_client):
-        """Test successful user registration."""
-        data = {
+    def test_registration_endpoint_is_gone(self, api_client):
+        response = api_client.post('/auth/registration/', {
             'username': 'newuser',
             'email': 'newuser@example.com',
             'password1': 'TestPass123!',
-            'password2': 'TestPass123!'
-        }
+            'password2': 'TestPass123!',
+        })
 
-        response = api_client.post('/auth/registration/', data)
-
-        # Registration should return 201 Created or 200 OK
-        assert response.status_code in [status.HTTP_200_OK, status.HTTP_201_CREATED]
-
-    def test_registration_password_mismatch(self, api_client):
-        """Test registration fails with mismatched passwords."""
-        data = {
-            'username': 'newuser',
-            'email': 'newuser@example.com',
-            'password1': 'TestPass123!',
-            'password2': 'DifferentPass!'
-        }
-
-        response = api_client.post('/auth/registration/', data)
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-
-    def test_registration_duplicate_username(self, api_client):
-        """Test registration fails with duplicate username."""
-        existing_user = UserFactory(username='existinguser')
-
-        data = {
-            'username': 'existinguser',
-            'email': 'newemail@example.com',
-            'password1': 'TestPass123!',
-            'password2': 'TestPass123!'
-        }
-
-        response = api_client.post('/auth/registration/', data)
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-
-    def test_registration_weak_password(self, api_client):
-        """Test registration fails with weak password."""
-        data = {
-            'username': 'newuser',
-            'email': 'newuser@example.com',
-            'password1': '123',
-            'password2': '123'
-        }
-
-        response = api_client.post('/auth/registration/', data)
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-
-
+        assert response.status_code == status.HTTP_404_NOT_FOUND

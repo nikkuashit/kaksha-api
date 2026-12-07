@@ -107,8 +107,8 @@ class WhatsAppBusinessAPI:
                         'error_code': error_data.get('error', {}).get('code'),
                         'error_data': error_data
                     }
-                except:
-                    pass
+                except ValueError:  # response body was not JSON
+                    logger.warning("WhatsApp API error response was not valid JSON")
             return {
                 'success': False,
                 'error': str(e)

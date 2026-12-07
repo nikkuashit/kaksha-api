@@ -1,3 +1,6 @@
+import logging
+
+from kaksha.errors import client_message
 from tenants.mixins import (
     FeatureGatedViewSetMixin,
     TenantScopedViewSetMixin,
@@ -15,6 +18,8 @@ from django.db import transaction
 from django.db.models import Q, Sum, Count
 from datetime import date, timedelta
 from decimal import Decimal
+
+logger = logging.getLogger(__name__)
 
 from .models import BookCategory, Book, BookCopy, BookIssue, BookReservation
 from .serializers import (
@@ -287,7 +292,7 @@ class BookIssueViewSet(LibraryTenantMixin, viewsets.ModelViewSet):
         except User.DoesNotExist:
             return Response({"error": "Borrower not found"}, status=status.HTTP_404_NOT_FOUND)
         except Exception as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": client_message(e, logger)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=["post"], permission_classes=[IsLibrarianOrAdmin])
     def return_book(self, request, pk=None):

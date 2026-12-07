@@ -148,6 +148,7 @@ class BrandingView(APIView):
     """
     permission_classes = [AllowAny]
     authentication_classes = []
+    throttle_classes = []  # fetched on every page load, often from one school NAT
 
     def get(self, request):
         from .branding import PRODUCT_NAME, get_school_name, get_school_location
@@ -173,6 +174,7 @@ class SignupView(APIView):
     """
     permission_classes = [AllowAny]
     authentication_classes = []
+    throttle_scope = 'signup'
 
     def post(self, request):
         serializer = SignupSerializer(data=request.data)

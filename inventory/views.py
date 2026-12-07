@@ -2,6 +2,10 @@
 ViewSets for Inventory App
 """
 
+import logging
+
+from kaksha.errors import client_message
+from django.core.exceptions import ObjectDoesNotExist
 from tenants.mixins import FeatureGatedViewSetMixin, TenantScopedViewSetMixin, require_organization
 from accounts.permissions import IsStaffOrAdmin, IsSchoolAdmin
 from datetime import date
@@ -12,6 +16,8 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django.db.models import Q, Count, Sum
 from django.utils import timezone
+
+logger = logging.getLogger(__name__)
 
 from .models import (
     AssetCategory,
@@ -525,7 +531,7 @@ class AssetTransferViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, v
         # Get approver from employee profile
         try:
             approver = request.user.employee_profile
-        except:
+        except ObjectDoesNotExist:
             return Response(
                 {'error': 'User does not have an employee profile'},
                 status=status.HTTP_400_BAD_REQUEST
@@ -554,7 +560,7 @@ class AssetTransferViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, v
             })
         except Exception as e:
             return Response(
-                {'error': str(e)},
+                {'error': client_message(e, logger)},
                 status=status.HTTP_400_BAD_REQUEST
             )
 

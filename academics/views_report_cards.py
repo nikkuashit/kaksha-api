@@ -33,7 +33,11 @@ from .models import (
 )
 from .permissions import IsAdminOrStaff
 from accounts.permissions import is_staff_or_admin
+import logging
+
 from tenants.mixins import TenantScopedViewSetMixin, scope_by_organization
+
+logger = logging.getLogger(__name__)
 
 
 def _scoped(request, queryset, lookup='organization'):
@@ -224,8 +228,8 @@ class ReportCardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
 
             if exam_results:
                 rank = exam_results.rank
-        except:
-            pass
+        except Exception:
+            logger.warning("Could not determine rank for report card", exc_info=True)
 
         # Get attendance data
         attendance_data = self._get_attendance_data(student, academic_year)
@@ -275,8 +279,8 @@ class ReportCardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
                 ).first()
                 if grade_range:
                     return grade_range.grade
-        except:
-            pass
+        except Exception:
+            logger.warning("Could not look up grade range", exc_info=True)
 
         # Fallback grading
         if percentage >= 90:
@@ -322,8 +326,8 @@ class ReportCardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
             ).first()
             if father:
                 return f"{father.first_name} {father.last_name}"
-        except:
-            pass
+        except Exception:
+            logger.warning("Could not look up father's name", exc_info=True)
         return 'N/A'
 
 

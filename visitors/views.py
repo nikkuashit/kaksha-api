@@ -6,6 +6,9 @@ from tenants.mixins import (
     FeatureGatedViewSetMixin, TenantScopedViewSetMixin, scope_by_organization, require_organization,
 )
 from accounts.permissions import IsStaffOrAdmin, IsSchoolAdmin
+import logging
+
+from kaksha.errors import client_message
 from rest_framework import viewsets, status, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -30,6 +33,8 @@ from .serializers import (
     VisitorFeedbackSerializer,
     VisitorReportSerializer,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class VisitorPurposeViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ModelViewSet):
@@ -309,7 +314,7 @@ class VisitorPassViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
                 return Response(detail_serializer.data)
             except Exception as e:
                 return Response(
-                    {'error': str(e)},
+                    {'error': client_message(e, logger)},
                     status=status.HTTP_400_BAD_REQUEST
                 )
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -335,7 +340,7 @@ class VisitorPassViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
                 return Response(detail_serializer.data)
             except Exception as e:
                 return Response(
-                    {'error': str(e)},
+                    {'error': client_message(e, logger)},
                     status=status.HTTP_400_BAD_REQUEST
                 )
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -355,7 +360,7 @@ class VisitorPassViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
                 return Response(detail_serializer.data)
             except Exception as e:
                 return Response(
-                    {'error': str(e)},
+                    {'error': client_message(e, logger)},
                     status=status.HTTP_400_BAD_REQUEST
                 )
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -375,7 +380,7 @@ class VisitorPassViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
                 return Response(detail_serializer.data)
             except Exception as e:
                 return Response(
-                    {'error': str(e)},
+                    {'error': client_message(e, logger)},
                     status=status.HTTP_400_BAD_REQUEST
                 )
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -391,7 +396,7 @@ class VisitorPassViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
             return Response(detail_serializer.data)
         except Exception as e:
             return Response(
-                {'error': str(e)},
+                {'error': client_message(e, logger)},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -468,7 +473,7 @@ class VisitorPassViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
                 return Response(detail_serializer.data, status=status.HTTP_201_CREATED)
             except Exception as e:
                 return Response(
-                    {'error': str(e)},
+                    {'error': client_message(e, logger)},
                     status=status.HTTP_400_BAD_REQUEST
                 )
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)

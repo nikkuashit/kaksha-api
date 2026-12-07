@@ -447,7 +447,7 @@ class CertificateViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
 # PUBLIC VERIFICATION VIEW
 # ==============================================================================
 
-@method_decorator(ratelimit(key='ip', rate='20/m', method='ALL', block=True), name='dispatch')
+@method_decorator(ratelimit(key='ip', rate='20/m', block=True), name='dispatch')
 class CertificateVerifyView(APIView):
     """
     FR45-FR46: Public certificate verification endpoint

@@ -815,8 +815,9 @@ class PaymentGatewayViewSet(viewsets.ViewSet):
     their own child's / own fees.
     """
     permission_classes = [AdminOrOwner]
+    throttle_scope = None  # actions below set their own scope
 
-    @action(detail=False, methods=['post'])
+    @action(detail=False, methods=['post'], throttle_scope='payment')
     def create_payment_order(self, request):
         """
         Create a Razorpay payment order for a student fee.
@@ -931,7 +932,7 @@ class PaymentGatewayViewSet(viewsets.ViewSet):
                 status=status.HTTP_502_BAD_GATEWAY
             )
 
-    @action(detail=False, methods=['post'])
+    @action(detail=False, methods=['post'], throttle_scope='payment')
     def verify_payment(self, request):
         """
         Verify Razorpay payment signature and capture payment.
