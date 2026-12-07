@@ -122,6 +122,11 @@ from .views_student_portal import (
 
 from .views_duplicates import CheckDuplicatesView
 
+from .views_attendance_modes import (
+    AttendanceSettingsCurrentView, PeriodRosterView, MyPeriodsView, DaySummaryView,
+    AbsenteesView, ChronicAbsenceView,
+)
+
 from .views_guardians import (
     StudentGuardiansView, GuardianDetailView, GuardianReorderView, GuardianEndView,
     GuardianRestoreView, GuardianRestrictionView, PickupSummaryView, StudentAlertsView,
@@ -143,6 +148,13 @@ urlpatterns = [
     path(_S + 'alerts/', StudentAlertsView.as_view(), name='student-alerts'),
     path(_S + 'custom-alerts/', CustomAlertListView.as_view(), name='student-custom-alerts'),
     path(_S + 'custom-alerts/<uuid:alert_id>/', CustomAlertDetailView.as_view(), name='student-custom-alert-detail'),
+    # Attendance modes (before the router: attendance/<pk>/ would swallow these)
+    path('attendance-settings/current/', AttendanceSettingsCurrentView.as_view(), name='attendance-settings-current'),
+    path('attendance/period-roster/', PeriodRosterView.as_view(), name='attendance-period-roster'),
+    path('attendance/my-periods/', MyPeriodsView.as_view(), name='attendance-my-periods'),
+    path('attendance/day-summary/', DaySummaryView.as_view(), name='attendance-day-summary'),
+    path('attendance/absentees/', AbsenteesView.as_view(), name='attendance-absentees'),
+    path('attendance/chronic-absence/', ChronicAbsenceView.as_view(), name='attendance-chronic-absence'),
     path('students/check-duplicates/', CheckDuplicatesView.as_view(), name='student-check-duplicates'),
     # A student's own profile. Must come before the router, whose students/<pk>/ route would swallow 'me'.
     path('students/me/', StudentSelfView.as_view(), name='student-self'),

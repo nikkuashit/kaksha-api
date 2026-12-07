@@ -145,7 +145,7 @@ def test_attendance_single_create_ok(org_a, make_client):
     st = make_student(org_a)
     r = c.post('/academics/attendance/', {'student': str(st.id), 'section': str(st.current_section_id),
                                           'academic_year': str(st.academic_year_id),
-                                          'date': '2026-01-05', 'status': 'present'}, format='json')
+                                          'date': date.today().isoformat(), 'status': 'present'}, format='json')
     assert r.status_code == 201, r.content
 
 
@@ -165,7 +165,8 @@ def test_bulk_create_ok_and_rejects_foreign_student(org_a, org_b, make_client):
     mine = make_student(org_a, sec)
     outsider = make_student(org_a)          # other section, same school
     foreign = make_student(org_b)
-    ok = {'section_id': str(sec.id), 'date': '2026-01-05',
+    # staff may back-date only max_backdated_days, so use today
+    ok = {'section_id': str(sec.id), 'date': date.today().isoformat(),
           'attendance_records': [{'student_id': str(mine.id), 'status': 'present'}]}
     assert c.post('/academics/attendance/bulk-create/', ok, format='json').status_code == 201
     for bad in (outsider, foreign):

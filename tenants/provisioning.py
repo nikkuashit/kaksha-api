@@ -43,3 +43,14 @@ def create_trial_subscription(organization, plan_slug=None):
         start_date=today,
         end_date=today + timedelta(days=30),
     )
+
+
+def create_attendance_settings(organization, mode='daily'):
+    """The school's AttendanceSettings row with its chosen mode ('daily' | 'period'); idempotent."""
+    from academics.models import AttendanceSettings
+    row, created = AttendanceSettings.all_objects.get_or_create(
+        organization=organization, defaults={'mode': mode})
+    if not created and row.mode != mode:
+        row.mode = mode
+        row.save(update_fields=['mode', 'updated_at'])
+    return row

@@ -151,6 +151,9 @@ class SignupSerializer(serializers.Serializer):
     # Plan selection (optional - defaults to the standard trial plan)
     plan_slug = serializers.SlugField(required=False, allow_blank=True)
 
+    # How the school takes attendance: once a day (default) or period by period. Changeable later.
+    attendance_mode = serializers.ChoiceField(choices=['daily', 'period'], required=False, default='daily')
+
     def validate_username(self, value):
         if User.objects.filter(username=value).exists():
             raise serializers.ValidationError('This username is already taken.')
@@ -188,6 +191,8 @@ class SignupSerializer(serializers.Serializer):
                 postal_code=validated_data['postal_code'],
             )
             create_trial_subscription(organization, plan_slug=validated_data.get('plan_slug'))
+            from .provisioning import create_attendance_settings
+            create_attendance_settings(organization, validated_data.get('attendance_mode', 'daily'))
 
             user = User.objects.create_user(
                 username=validated_data['username'],

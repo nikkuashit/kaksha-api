@@ -26,6 +26,7 @@ from communications.models import Announcement, Circular
 from timetable.models import TimetableEntry, TimetableTemplate
 from visitors.validators import validate_upload
 
+from . import attendance_modes
 from .models import (
     Attendance, Exam, Student, ExamResult, Homework, HomeworkSubmission, StudentMark,
 )
@@ -135,7 +136,7 @@ def _published_results(student):
 
 
 def _attendance_summary(records):
-    counts = {'present': 0, 'absent': 0, 'late': 0, 'excused': 0}
+    counts = {'present': 0, 'absent': 0, 'late': 0, 'excused': 0, 'partial': 0}
     for r in records:
         if r.status in counts:
             counts[r.status] += 1
@@ -291,8 +292,9 @@ class StudentPortalHomeView(StudentPortalBase):
 
         # attendance
         month_start = today.replace(day=1)
-        recent = list(Attendance.objects.filter(student=student, date__gte=month_start - timedelta(days=45),
-                                                date__lte=today).order_by('-date')[:200])
+        recent = attendance_modes.day_objects(
+            Attendance.objects.filter(student=student, date__gte=month_start - timedelta(days=45), date__lte=today),
+            student.organization, newest_first=True, limit=200)
         this_month = _attendance_summary([r for r in recent if r.date >= month_start])
         last_days, seen = [], set()
         for r in recent:
@@ -340,7 +342,8 @@ class StudentPortalHomeView(StudentPortalBase):
             'weekday': calendar.day_name[today.weekday()],
             'student': _student_card(student, section),
             'timetable_today': periods,
-            'attendance': {'month': today.strftime('%B %Y'), 'this_month': this_month, 'last_5_days': last_days},
+            'attendance': {'month': today.strftime('%B %Y'), 'this_month': this_month, 'last_5_days': last_days,
+                           'mode': attendance_modes.get_mode(student.organization)},
             'homework': {'pending_count': pending, 'overdue_count': overdue, 'next_due': next_due},
             'latest_results': [_mark_row(m) for m in latest],
             'announcements': _audience_items(student, section, today, now, 3),
@@ -499,8 +502,9 @@ class StudentPortalAchievementsView(StudentPortalBase):
         if section is not None:
             ay = section.academic_year
             start, end = ay.start_date, min(today, ay.end_date)
-            recs = list(Attendance.objects.filter(student=student, date__gte=start, date__lte=end)
-                        .order_by('date')[:2000])
+            recs = attendance_modes.day_objects(
+                Attendance.objects.filter(student=student, date__gte=start, date__lte=end),
+                student.organization)[:2000]
             by_month = {}
             for r in recs:
                 by_month.setdefault((r.date.year, r.date.month), []).append(r)

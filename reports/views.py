@@ -52,6 +52,7 @@ from academics.models import (
 from fees.models import StudentFee, FeePayment
 from accounts.models import UserProfile
 from academics.models import ExamType
+from academics import attendance_modes
 
 logger = logging.getLogger(__name__)
 
@@ -81,12 +82,13 @@ def scoped(request, model):
 
 def _attendance_stats(request, students, **filters):
     """{student_id: (total, present, absent)} for `students` in one query."""
-    rows = scoped(request, Attendance).filter(student__in=students, **filters).values('student_id').annotate(
-        total=Count('id'),
-        present=Count('id', filter=Q(status='present')),
-        absent=Count('id', filter=Q(status='absent')),
-    )
-    return {r['student_id']: (r['total'], r['present'], r['absent']) for r in rows}
+    org = getattr(request, 'organization', None)
+    days = attendance_modes.day_records(scoped(request, Attendance).filter(student__in=students, **filters), org)
+    out = {}
+    for d in days:
+        total, present, absent = out.get(d['student_id'], (0, 0, 0))
+        out[d['student_id']] = (total + 1, present + (d['status'] == 'present'), absent + (d['status'] == 'absent'))
+    return out
 
 
 def _primary_parents(students):
@@ -287,9 +289,10 @@ class StudentReportViewSet(ReportsViewSet):
                 student=student,
                 academic_year=academic_year
             )
-            total_days = attendance_records.count()
-            present_days = attendance_records.filter(status='present').count()
-            absent_days = attendance_records.filter(status='absent').count()
+            days = attendance_modes.day_records(attendance_records, student.organization)
+            total_days = len(days)
+            present_days = sum(1 for d in days if d['status'] == 'present')
+            absent_days = sum(1 for d in days if d['status'] == 'absent')
 
             profile_data['attendance_summary'] = {
                 'total_days': total_days,
@@ -337,8 +340,7 @@ class StudentReportViewSet(ReportsViewSet):
 
         # Additive: late days, overall percentage and class rank
         if academic_year:
-            profile_data['attendance_summary']['late_days'] = scoped(request, Attendance).filter(
-                student=student, academic_year=academic_year, status='late').count()
+            profile_data['attendance_summary']['late_days'] = sum(1 for d in days if d['status'] == 'late')
         pcts = [float(m.percentage) for m in recent_marks if m.percentage is not None and not m.is_absent]
         from academics.models import ExamResult
         latest_result = ExamResult.objects.filter(
@@ -462,18 +464,29 @@ class AttendanceReportViewSet(ReportsViewSet):
         if section_filter:
             queryset = queryset.filter(section_id=section_filter)
 
+        period_filter = request.query_params.get('period', None)
+        if period_filter:
+            queryset = queryset.filter(period_id=period_filter)
+        # One row per student: a daily record, or the day's periods rolled up (or one period)
+        rows = [r for r in attendance_modes.day_records(queryset, getattr(request, 'organization', None))]
+        students = {s.id: s for s in Student.objects.filter(id__in={r['student_id'] for r in rows})}
+        sections = {s.id: s for s in Section.objects.filter(id__in={r['section_id'] for r in rows if r['section_id']})}
+        rows.sort(key=lambda r: (str(sections.get(r['section_id'], '')), students[r['student_id']].roll_number or ''))
         data = []
-        for record in queryset.select_related('student', 'section'):
+        for record in rows:
+            student = students[record['student_id']]
+            section = sections.get(record['section_id'])
             data.append({
-                'student_name': record.student.full_name,
-                'admission_number': record.student.admission_number,
-                'section': str(record.section) if record.section else 'N/A',
-                'date': record.date,
-                'status': record.status,
+                'student_name': student.full_name,
+                'admission_number': student.admission_number,
+                'section': str(section) if section else 'N/A',
+                'date': record['date'],
+                'status': record['status'],
             })
 
         serializer = AttendanceReportSerializer(data, many=True)
         return Response({
+            'mode': attendance_modes.get_mode(getattr(request, 'organization', None)),
             'date': attendance_date,
             'count': len(data),
             'results': serializer.data
@@ -519,17 +532,13 @@ class AttendanceReportViewSet(ReportsViewSet):
             students_by_section.setdefault(student.current_section_id, []).append(student)
 
         stats = {}
-        rows = scoped(request, Attendance).filter(
-            section__in=sections,
-            date__gte=start_date,
-            date__lt=end_date,
-        ).values('student_id', 'section_id').annotate(
-            total=Count('id'),
-            present=Count('id', filter=Q(status='present')),
-            absent=Count('id', filter=Q(status='absent')),
-        )
-        for row in rows:
-            stats[(row['student_id'], row['section_id'])] = (row['total'], row['present'], row['absent'])
+        month_days = attendance_modes.day_records(scoped(request, Attendance).filter(
+            section__in=sections, date__gte=start_date, date__lt=end_date,
+        ), getattr(request, 'organization', None))
+        for d in month_days:
+            key = (d['student_id'], d['section_id'])
+            total, present, absent = stats.get(key, (0, 0, 0))
+            stats[key] = (total + 1, present + (d['status'] == 'present'), absent + (d['status'] == 'absent'))
 
         data = []
         for section in sections:
@@ -549,12 +558,10 @@ class AttendanceReportViewSet(ReportsViewSet):
 
         # Additive: per-day breakdown, working days and best/worst day
         day_rows = {}
-        for r in scoped(request, Attendance).filter(
-                section__in=sections, date__gte=start_date, date__lt=end_date
-        ).values('date', 'status').annotate(n=Count('id')):
-            day = day_rows.setdefault(r['date'], {'present': 0, 'absent': 0, 'late': 0, 'excused': 0})
+        for r in month_days:
+            day = day_rows.setdefault(r['date'], {'present': 0, 'absent': 0, 'late': 0, 'excused': 0, 'partial': 0})
             if r['status'] in day:
-                day[r['status']] += r['n']
+                day[r['status']] += 1
         daily = []
         for d, c in sorted(day_rows.items()):
             total = sum(c.values())
@@ -605,11 +612,14 @@ class AttendanceReportViewSet(ReportsViewSet):
             queryset = queryset.filter(date__lte=end_date)
 
         data = []
-        for record in queryset.select_related('section').order_by('-date'):
+        sections = {s.id: s for s in Section.objects.filter(
+            id__in=queryset.values_list('section_id', flat=True).distinct())}
+        for record in attendance_modes.day_objects(queryset, getattr(request, 'organization', None), newest_first=True):
+            section = sections.get(record.section_id)
             data.append({
                 'student_name': student.full_name,
                 'admission_number': student.admission_number,
-                'section': str(record.section) if record.section else 'N/A',
+                'section': str(section) if section else 'N/A',
                 'date': record.date,
                 'status': record.status,
             })
@@ -1135,9 +1145,10 @@ class DashboardViewSet(ReportsViewSet):
         # Today's attendance
         today = timezone.now().date()
         today_attendance = scoped(request, Attendance).filter(date=today)
-        if today_attendance.exists():
-            total_today = today_attendance.count()
-            present_today = today_attendance.filter(status='present').count()
+        today_days = attendance_modes.day_records(today_attendance, getattr(request, 'organization', None))
+        if today_days:
+            total_today = len(today_days)
+            present_today = sum(1 for d in today_days if d['status'] == 'present')
             attendance_percentage = round((present_today / total_today * 100), 2) if total_today > 0 else 0
         else:
             attendance_percentage = None
@@ -1188,7 +1199,7 @@ class DashboardViewSet(ReportsViewSet):
         payload = dict(serializer.data)
 
         # Additive: today's present/absent/late, activity feed, upcoming events
-        today_counts = {r['status']: r['n'] for r in today_attendance.values('status').annotate(n=Count('id'))}
+        today_counts = dict(attendance_modes.count_statuses(today_days))
         payload.update({
             'academic_year': current_year.name if current_year else '',
             'today_present': today_counts.get('present', 0),
@@ -1703,8 +1714,9 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
             academic_year=academic_year
         )
 
-        total_days = attendance_records.count()
-        present_days = attendance_records.filter(status='present').count()
+        days = attendance_modes.day_records(attendance_records, student.organization)
+        total_days = len(days)
+        present_days = sum(1 for d in days if d['status'] == 'present')
 
         percentage = Decimal('0.00')
         if total_days > 0:

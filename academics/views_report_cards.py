@@ -31,6 +31,7 @@ from .models import (
     Exam, StudentMark, ExamType, Student, Section, AcademicYear,
     Attendance, ExamResult, GradingScale, Parent, StudentParent
 )
+from . import attendance_modes
 from .models_safety import students_of_parent_profile
 from .permissions import IsAdminOrStaff
 from accounts.permissions import is_staff_or_admin
@@ -306,8 +307,9 @@ class ReportCardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
             academic_year=academic_year
         )
 
-        total_days = attendance_records.count()
-        present_days = attendance_records.filter(status__in=['present', 'late']).count()
+        days = attendance_modes.day_records(attendance_records, student.organization)
+        total_days = len(days)
+        present_days = sum(1 for d in days if attendance_modes.is_present(d))
 
         percentage = (present_days / total_days * 100) if total_days > 0 else 0
 
@@ -788,8 +790,9 @@ class AnalyticsViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
             academic_year=academic_year
         )
 
-        total_days = attendance_records.count()
-        present_days = attendance_records.filter(status__in=['present', 'late']).count()
+        days = attendance_modes.day_records(attendance_records, student.organization)
+        total_days = len(days)
+        present_days = sum(1 for d in days if attendance_modes.is_present(d))
         attendance_percentage = (present_days / total_days * 100) if total_days > 0 else 0
 
         return Response({

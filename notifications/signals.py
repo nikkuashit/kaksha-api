@@ -43,6 +43,12 @@ def notify_parent_of_absence(sender, instance, created, **kwargs):
     if instance.status != 'absent':
         return
 
+    # Period-by-period schools: one absence notice per student per day (the first absent period)
+    if instance.period_id and type(instance).objects.filter(
+            student_id=instance.student_id, date=instance.date, period__isnull=False, status='absent',
+    ).exclude(pk=instance.pk).exists():
+        return
+
     if not FCMService.is_available():
         logger.debug("FCM not available, skipping absence notification")
         return

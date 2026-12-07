@@ -19,6 +19,7 @@ from django.db import transaction
 from django.http import HttpResponse
 from django.core.exceptions import ValidationError
 
+from . import attendance_modes
 from .soft_delete import SoftDeleteActionsMixin, deleted_mode
 from tenants.mixins import (
     TenantScopedViewSetMixin, scope_by_organization, require_organization,
@@ -806,6 +807,11 @@ class AttendanceSettingsViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet)
             serializer.save(organization=organization)
 
 
+def _attendance_lookup(session, period):
+    """update_or_create key: a period mark is unique per (student, date, period), a daily one per session."""
+    return {'period': period} if period else {'period': None, 'session': session}
+
+
 class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for Attendance management with analytics"""
     permission_classes = [IsAdminOrStaff]
@@ -819,7 +825,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = scope_by_organization(Attendance.objects.select_related(
-            'student', 'section', 'session', 'academic_year', 'marked_by'
+            'student', 'section', 'session', 'academic_year', 'marked_by', 'period'
         ).all(), self.request, self.tenant_lookup)
 
         # Apply filters
@@ -830,6 +836,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         status_filter = self.request.query_params.get('status', None)
         student_id = self.request.query_params.get('student', None)
         session_id = self.request.query_params.get('session', None)
+        period_param = self.request.query_params.get('period', None)
         academic_year = self.request.query_params.get('academic_year', None)
 
         if class_id:
@@ -848,6 +855,8 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             queryset = queryset.filter(student_id=student_id)
         if session_id:
             queryset = queryset.filter(session_id=session_id)
+        if period_param:
+            queryset = queryset.filter(period_id=period_param)
         if academic_year:
             queryset = queryset.filter(academic_year_id=academic_year)
 
@@ -883,6 +892,11 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         except (Section.DoesNotExist, AttendanceSession.DoesNotExist):
             return Response({'error': 'Section or attendance session not found'}, status=status.HTTP_400_BAD_REQUEST)
 
+        period, mode_error, mode_status = attendance_modes.resolve_marking_period(
+            request, request.organization, section_obj, date, data.get('period'))
+        if mode_error:
+            return Response({'error': mode_error, 'detail': mode_error}, status=mode_status)
+
         # Every student must belong to this section (and so to this school)
         wanted = {r['student_id'] for r in records}
         in_section = set(
@@ -899,7 +913,8 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         created_count = 0
         updated_count = 0
 
-        with transaction.atomic(), audit_batch(request, 'attendance bulk-create', extra={'date': str(date)}):
+        with transaction.atomic(), audit_batch(request, 'attendance bulk-create',
+                                               extra={'date': str(date), 'mode': 'period' if period else 'daily'}):
             for record in records:
                 student_id = record['student_id']
                 attendance_status = record['status']
@@ -908,8 +923,9 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                 attendance, created = Attendance.objects.update_or_create(
                     student_id=student_id,
                     date=date,
-                    session=session,
+                    **_attendance_lookup(session, period),
                     defaults={
+                        **({'session': session} if period else {}),
                         'section': section_obj,
                         'academic_year': academic_year,
                         'status': attendance_status,
@@ -950,16 +966,30 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         except (Section.DoesNotExist, AttendanceSession.DoesNotExist, ValueError, ValidationError):
             return Response({'error': 'Invalid class_id or session_id'}, status=status.HTTP_400_BAD_REQUEST)
 
+        from django.utils.dateparse import parse_date
+        try:
+            date_obj = parse_date(str(date))
+        except ValueError:
+            date_obj = None
+        if date_obj is None:
+            return Response({'error': 'date must be YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
+        period, mode_error, mode_status = attendance_modes.resolve_marking_period(
+            request, request.organization, section_obj, date_obj, request.data.get('period'))
+        if mode_error:
+            return Response({'error': mode_error, 'detail': mode_error}, status=mode_status)
+
         students = Student.objects.filter(current_section=section_obj, status='active')
         count = 0
 
-        with transaction.atomic(), audit_batch(request, 'attendance mark-all-present', extra={'date': str(date)}):
+        with transaction.atomic(), audit_batch(request, 'attendance mark-all-present',
+                                               extra={'date': str(date), 'mode': 'period' if period else 'daily'}):
             for student in students:
                 Attendance.objects.update_or_create(
                     student=student,
-                    date=date,
-                    session=session,
+                    date=date_obj,
+                    **_attendance_lookup(session, period),
                     defaults={
+                        **({'session': session} if period else {}),
                         'section': section_obj,
                         'academic_year': academic_year,
                         'status': 'present',
@@ -979,6 +1009,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         class_id = request.query_params.get('class_id')
         date = request.query_params.get('date')
         session_id = request.query_params.get('session_id')
+        period_id = request.query_params.get('period_id')
 
         if not class_id or not date:
             return Response(
@@ -996,7 +1027,9 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             section_id=class_id,
             date=date
         )
-        if session_id:
+        if period_id:
+            queryset = queryset.filter(period_id=period_id)
+        elif session_id:
             # Include records with the specified session OR records with no session
             # (for backwards compatibility with data saved before session was required)
             from django.db.models import Q
@@ -1046,7 +1079,20 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         ordered_students = students_with_seating + students_without_seating
 
         # Create a map of existing attendance
-        attendance_map = {str(a.student_id): a for a in queryset}
+        attendance_map = {}
+        by_student = defaultdict(list)
+        for a in queryset:
+            attendance_map[str(a.student_id)] = a
+            by_student[a.student_id].append(a)
+        if not period_id:
+            # Period-by-period marks collapse into one derived day status per student
+            from types import SimpleNamespace
+            threshold = attendance_modes.get_threshold(getattr(request, 'organization', None))
+            for sid, rows in by_student.items():
+                period_rows = [a for a in rows if a.period_id]
+                if period_rows:
+                    derived = attendance_modes.derive_day_status([a.status for a in period_rows], threshold)
+                    attendance_map[str(sid)] = SimpleNamespace(status=derived['status'], remarks='', id=None)
 
         # Build response with all students
         result = []
@@ -1091,14 +1137,14 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         if class_id:
             queryset = queryset.filter(section_id=class_id)
 
-        total = queryset.count()
-        status_counts = queryset.values('status').annotate(count=Count('status'))
-
-        status_distribution = {s['status']: s['count'] for s in status_counts}
+        recs = attendance_modes.day_records(queryset, getattr(request, 'organization', None))
+        total = len(recs)
+        status_distribution = dict(attendance_modes.count_statuses(recs))
         present_count = status_distribution.get('present', 0) + status_distribution.get('late', 0)
         attendance_percentage = (present_count / total * 100) if total > 0 else 0
 
         return Response({
+            'mode': attendance_modes.get_mode(getattr(request, 'organization', None)),
             'date': date,
             'total_students': total,
             'attendance_percentage': round(attendance_percentage, 2),
@@ -1124,13 +1170,17 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         if class_id:
             queryset = queryset.filter(section_id=class_id)
 
-        # Daily breakdown
+        # Daily breakdown (one derived status per student per day)
+        recs = attendance_modes.day_records(queryset, getattr(request, 'organization', None))
+        by_day = defaultdict(list)
+        for r in recs:
+            by_day[r['date']].append(r)
         daily_data = []
         for i in range(7):
             day = start_of_week + timedelta(days=i)
-            day_attendance = queryset.filter(date=day)
-            total = day_attendance.count()
-            present = day_attendance.filter(status__in=['present', 'late']).count()
+            c = attendance_modes.count_statuses(by_day.get(day, []))
+            total = sum(c.values())
+            present = c['present'] + c['late']
             percentage = (present / total * 100) if total > 0 else 0
 
             daily_data.append({
@@ -1138,15 +1188,15 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                 'day': day.strftime('%A'),
                 'total': total,
                 'present': present,
-                'absent': day_attendance.filter(status='absent').count(),
-                'late': day_attendance.filter(status='late').count(),
-                'excused': day_attendance.filter(status='excused').count(),
+                'absent': c['absent'],
+                'late': c['late'],
+                'excused': c['excused'],
                 'percentage': round(percentage, 2)
             })
 
         # Overall stats
-        total = queryset.count()
-        present = queryset.filter(status__in=['present', 'late']).count()
+        total = len(recs)
+        present = sum(1 for r in recs if attendance_modes.is_present(r))
         avg_percentage = (present / total * 100) if total > 0 else 0
 
         return Response({
@@ -1189,11 +1239,11 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                 working_days += 1
             current += timedelta(days=1)
 
-        # Status distribution
-        status_counts = queryset.values('status').annotate(count=Count('status'))
-        status_distribution = {s['status']: s['count'] for s in status_counts}
+        # Status distribution (one derived status per student per day)
+        recs = attendance_modes.day_records(queryset, getattr(request, 'organization', None))
+        status_distribution = dict(attendance_modes.count_statuses(recs))
 
-        total = queryset.count()
+        total = len(recs)
         present = status_distribution.get('present', 0) + status_distribution.get('late', 0)
         avg_percentage = (present / total * 100) if total > 0 else 0
 
@@ -1226,29 +1276,28 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
 
         queryset = self.get_queryset().filter(date__range=[date_from, date_to])
 
-        # Group by class
-        class_stats = queryset.values('section__id', 'section__name').annotate(
-            total=Count('id'),
-            present=Count('id', filter=Q(status='present')),
-            absent=Count('id', filter=Q(status='absent')),
-            late=Count('id', filter=Q(status='late')),
-            excused=Count('id', filter=Q(status='excused'))
-        )
+        # Group by class (one derived status per student per day)
+        recs = attendance_modes.day_records(queryset, getattr(request, 'organization', None))
+        by_section = defaultdict(list)
+        for r in recs:
+            by_section[r['section_id']].append(r)
+        section_names = dict(Section.objects.filter(id__in=[k for k in by_section if k]).values_list('id', 'name'))
 
         result = []
-        for stats in class_stats:
-            total = stats['total']
-            present_and_late = stats['present'] + stats['late']
+        for section_id, rows in by_section.items():
+            c = attendance_modes.count_statuses(rows)
+            total = len(rows)
+            present_and_late = c['present'] + c['late']
             percentage = (present_and_late / total * 100) if total > 0 else 0
 
             result.append({
-                'class_id': str(stats['section__id']),
-                'class_name': stats['section__name'],
+                'class_id': str(section_id),
+                'class_name': section_names.get(section_id),
                 'total_records': total,
-                'present': stats['present'],
-                'absent': stats['absent'],
-                'late': stats['late'],
-                'excused': stats['excused'],
+                'present': c['present'],
+                'absent': c['absent'],
+                'late': c['late'],
+                'excused': c['excused'],
                 'attendance_percentage': round(percentage, 2)
             })
 
@@ -1275,11 +1324,11 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         if date_from and date_to:
             queryset = queryset.filter(date__range=[date_from, date_to])
 
-        # Status counts
-        status_counts = queryset.values('status').annotate(count=Count('status'))
-        status_map = {s['status']: s['count'] for s in status_counts}
+        # Status counts (one derived status per day)
+        recs = attendance_modes.day_records(queryset, getattr(request, 'organization', None))
+        status_map = dict(attendance_modes.count_statuses(recs))
 
-        total = queryset.count()
+        total = len(recs)
         present = status_map.get('present', 0)
         absent = status_map.get('absent', 0)
         late = status_map.get('late', 0)
@@ -1291,28 +1340,22 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         threshold = float(settings.low_attendance_threshold) if settings else 75.0
 
         # Monthly breakdown
-        monthly_data = queryset.extra(
-            select={'month': "strftime('%%Y-%%m', date)"}
-        ).values('month').annotate(
-            total=Count('id'),
-            present=Count('id', filter=Q(status='present')),
-            late=Count('id', filter=Q(status='late')),
-            absent=Count('id', filter=Q(status='absent')),
-            excused=Count('id', filter=Q(status='excused'))
-        ).order_by('month')
-
+        months = defaultdict(list)
+        for r in recs:
+            months[r['date'].strftime('%Y-%m')].append(r)
         monthly_breakdown = []
-        for m in monthly_data:
-            m_total = m['total']
-            m_present = m['present'] + m['late']
+        for month in sorted(months):
+            c = attendance_modes.count_statuses(months[month])
+            m_total = len(months[month])
+            m_present = c['present'] + c['late']
             m_percentage = (m_present / m_total * 100) if m_total > 0 else 0
             monthly_breakdown.append({
-                'month': m['month'],
+                'month': month,
                 'total': m_total,
-                'present': m['present'],
-                'late': m['late'],
-                'absent': m['absent'],
-                'excused': m['excused'],
+                'present': c['present'],
+                'late': c['late'],
+                'absent': c['absent'],
+                'excused': c['excused'],
                 'percentage': round(m_percentage, 2)
             })
 
@@ -1325,11 +1368,13 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                 'from': date_from or 'all',
                 'to': date_to or 'all'
             },
+            'mode': attendance_modes.get_mode(getattr(request, 'organization', None)),
             'total_days': total,
             'present_days': present,
             'absent_days': absent,
             'late_days': late,
             'excused_days': excused,
+            'partial_days': status_map.get('partial', 0),
             'attendance_percentage': round(attendance_percentage, 2),
             'threshold': threshold,
             'is_below_threshold': attendance_percentage < threshold,
@@ -1363,17 +1408,19 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             students_queryset = students_queryset.filter(current_section_id=class_id)
 
         low_attendance_students = []
+        students_queryset = students_queryset.select_related('current_section')
+        per_student = defaultdict(list)
+        for r in attendance_modes.day_records(
+                Attendance.objects.filter(student__in=students_queryset, date__range=[date_from, date_to]),
+                getattr(request, 'organization', None)):
+            per_student[r['student_id']].append(r)
         for student in students_queryset:
-            attendance = Attendance.objects.filter(
-                student=student,
-                date__range=[date_from, date_to]
-            )
-            total = attendance.count()
-            if total == 0:
+            days = per_student.get(student.id)
+            if not days:
                 continue
-
-            present = attendance.filter(status__in=['present', 'late']).count()
-            absent = attendance.filter(status='absent').count()
+            total = len(days)
+            present = sum(1 for d in days if attendance_modes.is_present(d))
+            absent = sum(1 for d in days if d['status'] == 'absent')
             percentage = (present / total * 100)
 
             if percentage < threshold:
@@ -1420,7 +1467,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             response['Content-Disposition'] = f'attachment; filename="attendance_export_{datetime.now().strftime("%Y%m%d")}.csv"'
 
             writer = csv.writer(response)
-            writer.writerow(['Date', 'Student Name', 'Roll No', 'Class', 'Session', 'Status', 'Remarks', 'Marked By'])
+            writer.writerow(['Date', 'Student Name', 'Roll No', 'Class', 'Session', 'Status', 'Remarks', 'Marked By', 'Period'])
 
             for attendance in queryset:
                 writer.writerow([
@@ -1431,7 +1478,8 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                     attendance.session.name if attendance.session else '',
                     attendance.status,
                     attendance.remarks,
-                    attendance.marked_by.full_name if attendance.marked_by else ''
+                    attendance.marked_by.full_name if attendance.marked_by else '',
+                    attendance.period.name if attendance.period_id else ''
                 ])
 
             return response
@@ -5102,56 +5150,56 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
         if month:
             attendance_qs = attendance_qs.filter(date__month=int(month))
 
-        # Calculate statistics
-        total = attendance_qs.count()
-        present = attendance_qs.filter(status='present').count()
-        absent = attendance_qs.filter(status='absent').count()
-        late = attendance_qs.filter(status='late').count()
-        excused = attendance_qs.filter(status='excused').count()
+        # One derived status per day (daily record, or the day's periods rolled up)
+        days = attendance_modes.day_objects(attendance_qs, student.organization)
+        c = attendance_modes.count_statuses(days)
+        total = len(days)
+        present, absent, late, excused = c['present'], c['absent'], c['late'], c['excused']
 
         attendance_percentage = (present / total * 100) if total > 0 else 0
 
         # Monthly trend
         monthly_trend = []
-        attendance_by_month = attendance_qs.values('date__month').annotate(
-            total=Count('id'),
-            present=Count('id', filter=Q(status='present')),
-            absent=Count('id', filter=Q(status='absent'))
-        ).order_by('date__month')
-
-        for item in attendance_by_month:
+        by_month = defaultdict(list)
+        for d in days:
+            by_month[d.date.month].append(d)
+        for m in sorted(by_month):
+            mc = attendance_modes.count_statuses(by_month[m])
+            m_total = len(by_month[m])
             monthly_trend.append({
-                'month': item['date__month'],
-                'total': item['total'],
-                'present': item['present'],
-                'absent': item['absent'],
-                'percentage': round(item['present'] / item['total'] * 100, 2) if item['total'] > 0 else 0
+                'month': m,
+                'total': m_total,
+                'present': mc['present'],
+                'absent': mc['absent'],
+                'percentage': round(mc['present'] / m_total * 100, 2) if m_total > 0 else 0
             })
 
         # Recent absences
-        recent_absences = attendance_qs.filter(status='absent').select_related('session').order_by('-date')[:10]
+        recent_days = [d for d in sorted(days, key=lambda d: d.date, reverse=True) if d.status == 'absent'][:10]
+        raw = {}
+        for a in attendance_qs.filter(date__in=[d.date for d in recent_days], status='absent').select_related('session'):
+            raw.setdefault(a.date, a)
         absences_list = [
             {
-                'date': a.date.isoformat(),
-                'session_type': (a.session.code if a.session else ""),
-                'remarks': a.remarks or ''
+                'date': d.date.isoformat(),
+                'session_type': (raw[d.date].session.code if d.date in raw and raw[d.date].session else ""),
+                'remarks': (raw[d.date].remarks if d.date in raw else '') or ''
             }
-            for a in recent_absences
+            for d in recent_days
         ]
 
         # Per-day records (used by the parent attendance calendar)
         year = request.query_params.get('year')
-        records_qs = attendance_qs.select_related('session')
-        if year:
-            records_qs = records_qs.filter(date__year=int(year))
+        calendar_days = [d for d in days if not year or d.date.year == int(year)]
         daily_records = [
-            {'date': r.date.isoformat(), 'status': r.status}
-            for r in records_qs.order_by('date')[:400]
+            {'date': d.date.isoformat(), 'status': d.status}
+            for d in calendar_days[:400]
         ] if month else []
 
         return Response({
             'student_id': str(student.id),
             'student_name': f"{student.first_name} {student.last_name}",
+            'mode': attendance_modes.get_mode(student.organization),
             'records': daily_records,
             'summary': {
                 'total_days': total,
@@ -5546,8 +5594,9 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
         if current_year:
             attendance_qs = attendance_qs.filter(academic_year=current_year)
 
-        attendance_total = attendance_qs.count()
-        attendance_present = attendance_qs.filter(status='present').count()
+        attendance_days = attendance_modes.day_objects(attendance_qs, student.organization)
+        attendance_total = len(attendance_days)
+        attendance_present = sum(1 for d in attendance_days if d.status == 'present')
         attendance_percentage = (attendance_present / attendance_total * 100) if attendance_total > 0 else 0
 
         # Recent marks

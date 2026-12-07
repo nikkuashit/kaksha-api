@@ -200,10 +200,21 @@ def _students_attendance(org, today, school_day):
         strength=Count('students', filter=Q(students__status='active')),
     ).order_by('grade__number', 'name'))
 
+    from academics import attendance_modes as am
+    mode = am.get_mode(org)
+    today_qs = Attendance.objects.filter(date=today, section__academic_year__organization=org)
+    # one derived status per student (a daily record, or the day's periods rolled up)
     counts = defaultdict(lambda: defaultdict(int))
-    for r in (Attendance.objects.filter(date=today, section__academic_year__organization=org)
-              .values('section_id', 'status').annotate(n=Count('id'))):
-        counts[r['section_id']][r['status']] = r['n']
+    for r in am.day_records(today_qs, org):
+        counts[r['section_id']][r['status']] += 1
+
+    missing = {}
+    if mode == am.PERIOD:
+        scheduled = am.scheduled_period_ids_by_section(org, today, [sec.id for sec in sections])
+        marked_periods = defaultdict(set)
+        for sec_id, per_id in today_qs.filter(period__isnull=False).values_list('section_id', 'period_id').distinct():
+            marked_periods[sec_id].add(per_id)
+        missing = {sec.id: len(scheduled.get(sec.id, set()) - marked_periods.get(sec.id, set())) for sec in sections}
 
     rows, totals = [], defaultdict(int)
     for sec in sections:
@@ -223,13 +234,24 @@ def _students_attendance(org, today, school_day):
             'not_marked': not_marked,
             'marked': marked > 0,
         }
+        if mode == am.PERIOD:
+            row['partial'] = c.get('partial', 0)
+            row['missing_periods'] = missing.get(sec.id, 0)
+            row['marked'] = marked > 0 and row['missing_periods'] == 0
         rows.append(row)
         totals['enrolled'] += sec.strength
         totals['present'] += present
         totals['absent'] += absent
         totals['not_marked'] += not_marked
-    unmarked = [r for r in rows if not r['marked'] and r['enrolled'] > 0] if school_day else []
+    if not school_day:
+        unmarked = []
+    elif mode == am.PERIOD:
+        # period mode: not marked while any of today's timetable periods for the section has no marks yet
+        unmarked = [r for r in rows if r['missing_periods'] > 0 and r['enrolled'] > 0]
+    else:
+        unmarked = [r for r in rows if not r['marked'] and r['enrolled'] > 0]
     return {
+        'mode': mode,
         'enrolled': totals['enrolled'],
         'present': totals['present'],
         'absent': totals['absent'],

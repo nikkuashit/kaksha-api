@@ -51,6 +51,9 @@ class Command(BaseCommand):
     help = 'Create the e2e-school test school with one user per role (idempotent, DEBUG only).'
 
     def add_arguments(self, parser):
+        parser.add_argument('--attendance-mode', choices=['daily', 'period'], default=None,
+                            help="Attendance style of the e2e school. New school: 'daily' unless given. "
+                                 "Existing school: unchanged unless given (use 'period' to test period-by-period).")
         parser.add_argument('--allow-production-i-know', action='store_true',
                             help='Run even though DEBUG is False. Never do this on a real deployment.')
 
@@ -63,7 +66,10 @@ class Command(BaseCommand):
                 'test deployment.')
 
         with transaction.atomic():
-            org = self._ensure_school()
+            org = self._ensure_school(o['attendance_mode'] or 'daily')
+            if o['attendance_mode']:
+                from tenants.provisioning import create_attendance_settings
+                create_attendance_settings(org, o['attendance_mode'])
             year = self._ensure_year_and_settings(org)
             section, subject = self._ensure_class_and_subject(org, year)
             users, passwords = {}, {}
@@ -85,13 +91,17 @@ class Command(BaseCommand):
                 self.stdout.write(f'  {key:8} {username}  generated password: {pw}   (shown once)')
 
     # ------------------------------------------------------------------ school
-    def _ensure_school(self):
+    def _ensure_school(self, attendance_mode='daily'):
         from tenants.models import Organization
         from tenants.serializers import SignupSerializer
         from rest_framework import serializers as drf
 
         org = Organization.objects.filter(slug=E2E_SLUG).first()
         if org:
+            from tenants.provisioning import create_attendance_settings
+            from academics.models import AttendanceSettings
+            if not AttendanceSettings.all_objects.filter(organization=org).exists():
+                create_attendance_settings(org, 'daily')
             return org
         # Reuse the public signup path (Organization + School + trial Subscription).
         # It also creates an admin user; we use that one as e2e_admin so nothing is orphaned.
@@ -103,7 +113,7 @@ class Command(BaseCommand):
             'username': username, 'password': password,
             'organization_name': E2E_NAME, 'slug': E2E_SLUG, 'school_name': E2E_NAME,
             'address_line1': 'Test Road', 'city': 'Testville', 'state': 'Test State',
-            'postal_code': '000000',
+            'postal_code': '000000', 'attendance_mode': attendance_mode,
         })
         try:
             ser.is_valid(raise_exception=True)

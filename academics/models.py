@@ -1382,6 +1382,17 @@ class Attendance(models.Model):
         related_name='attendance_records'
     )
 
+    # Period-by-period schools mark one row per timetable period; NULL = a daily record
+    period = models.ForeignKey(
+        'timetable.Period',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_index=True,
+        related_name='attendance_records',
+        help_text='Period this mark is for (NULL for once-a-day attendance)'
+    )
+
     date = models.DateField()
     status = models.CharField(max_length=20, choices=STATUS_CHOICES)
     remarks = models.TextField(blank=True)
@@ -1399,7 +1410,16 @@ class Attendance(models.Model):
 
     class Meta:
         ordering = ['-date', 'student__roll_number']
-        unique_together = [['student', 'date', 'session']]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['student', 'date', 'session'],
+                condition=models.Q(period__isnull=True),
+                name='uniq_attendance_daily'),
+            models.UniqueConstraint(
+                fields=['student', 'date', 'period'],
+                condition=models.Q(period__isnull=False),
+                name='uniq_attendance_period'),
+        ]
         indexes = [
             models.Index(fields=['date']),
             models.Index(fields=['status']),
@@ -1413,7 +1433,30 @@ class Attendance(models.Model):
 
 class AttendanceSettings(TenantScopedModel):
     """Attendance settings (one row per school)"""
+    MODE_DAILY = 'daily'
+    MODE_PERIOD = 'period'
+    MODE_CHOICES = [
+        (MODE_DAILY, 'Once a day (morning)'),
+        (MODE_PERIOD, 'Period by period'),
+    ]
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    mode = models.CharField(
+        max_length=10, choices=MODE_CHOICES, default=MODE_DAILY,
+        help_text='How this school takes attendance: once a day, or period by period'
+    )
+    daily_present_threshold_percent = models.PositiveSmallIntegerField(
+        default=50,
+        validators=[MinValueValidator(1), MaxValueValidator(100)],
+        help_text='Period mode: a day counts as present when at least this share '
+                  'of that day\'s marked periods is present/late'
+    )
+    mode_changed_at = models.DateTimeField(null=True, blank=True)
+    mode_changed_by = models.ForeignKey(
+        'accounts.UserProfile', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='+',
+    )
 
     low_attendance_threshold = models.DecimalField(
         max_digits=5,

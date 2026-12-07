@@ -285,6 +285,8 @@ $PY manage.py bootstrap_school \
 
 It creates the school, its trial subscription (same code path as public signup), the school admin, the school settings and the current academic year (April to March). The admin's **one-time random password is printed once**, and the admin must change it at first login. Copy it into a password manager or send it privately; it cannot be shown again. Optional flags: `--city`, `--state`, `--grades 1-10`, `--sections A,B`.
 
+**Attendance style.** Each school chooses how attendance is taken: once a day in the morning (`--attendance-mode daily`, the default) or period by period (`--attendance-mode period`). The public signup form sends the same choice as `attendance_mode`. The school admin can change it later (`PATCH /academics/attendance-settings/current/`); earlier records keep their original style and new records follow the new mode. Period-by-period attendance needs the school's periods and timetable to be set up.
+
 Running it again with the same `--slug` refuses and changes nothing. `--reuse` fills in anything missing (settings, academic year, grades) and never resets an existing admin's password. The school is then reachable with the header/subdomain `sunrise`.
 
 ## Replace the default admin password

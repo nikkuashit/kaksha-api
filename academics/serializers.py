@@ -658,6 +658,7 @@ class AttendanceSerializer(serializers.ModelSerializer):
     student_roll_no = serializers.CharField(source='student.roll_number', read_only=True)
     section_name = serializers.CharField(source='section.full_name', read_only=True)
     session_name = serializers.CharField(source='session.name', read_only=True)
+    period_name = serializers.CharField(source='period.name', read_only=True, default=None)
     marked_by_name = serializers.SerializerMethodField()
 
     class Meta:
@@ -665,10 +666,10 @@ class AttendanceSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'student', 'student_name', 'student_roll_no',
             'section', 'section_name', 'academic_year',
-            'session', 'session_name', 'date', 'status', 'remarks',
+            'session', 'session_name', 'period', 'period_name', 'date', 'status', 'remarks',
             'marked_by', 'marked_by_name', 'created_at', 'updated_at'
         ]
-        read_only_fields = ['id', 'marked_by', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'marked_by', 'period', 'created_at', 'updated_at']
 
     def validate(self, attrs):
         _check_refs(
@@ -695,7 +696,7 @@ class AttendanceCreateSerializer(serializers.ModelSerializer):
         model = Attendance
         fields = [
             'student', 'section', 'academic_year',
-            'session', 'date', 'status', 'remarks'
+            'session', 'period', 'date', 'status', 'remarks'
         ]
 
     def validate(self, attrs):
@@ -705,7 +706,17 @@ class AttendanceCreateSerializer(serializers.ModelSerializer):
             section=(attrs.get('section'), 'academic_year.organization_id'),
             academic_year=(attrs.get('academic_year'), 'organization_id'),
             session=(attrs.get('session'), 'organization_id'),
+            period=(attrs.get('period'), 'organization_id'),
         )
+        request = self.context.get('request')
+        section = attrs.get('section')
+        if request is not None and section is not None and getattr(request, 'organization', None):
+            from . import attendance_modes
+            period = attrs.get('period')
+            _p, error, _code = attendance_modes.resolve_marking_period(
+                request, request.organization, section, attrs['date'], period.id if period else None)
+            if error:
+                raise serializers.ValidationError({'period': error} if 'period' in error.lower() else error)
         return super().validate(attrs)
 
     def create(self, validated_data):
@@ -731,6 +742,7 @@ class BulkAttendanceSerializer(serializers.Serializer):
     section_id = serializers.UUIDField()
     date = serializers.DateField()
     session_id = serializers.UUIDField(required=False, allow_null=True)
+    period = serializers.UUIDField(required=False, allow_null=True)
     attendance_records = BulkAttendanceRecordSerializer(many=True)
 
     def validate_section_id(self, value):
@@ -764,9 +776,11 @@ class AttendanceSettingsSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'low_attendance_threshold', 'allow_backdated_entry',
             'max_backdated_days', 'notify_parents_on_absent',
+            'mode', 'daily_present_threshold_percent', 'mode_changed_at',
             'created_at', 'updated_at'
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        # The mode is switched through attendance-settings/current/ (warning + audit)
+        read_only_fields = ['id', 'mode', 'mode_changed_at', 'created_at', 'updated_at']
 
 
 class AttendanceAnalyticsSerializer(serializers.Serializer):

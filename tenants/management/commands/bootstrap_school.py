@@ -4,7 +4,7 @@ Create a school (and its first admin) on a server that has no school yet.
     python manage.py bootstrap_school --name "Sunrise Public School" \
         --slug sunrise --admin-username sunrise-admin \
         --admin-email principal@sunrise.example --phone 9876543210 \
-        --students-estimate 450 --grades 1-10 --sections A,B
+        --students-estimate 450 --grades 1-10 --sections A,B --attendance-mode daily
 
 Reuses the public-signup service code (SignupSerializer: Organization +
 School + trial Subscription + admin User/UserProfile), then adds what signup
@@ -64,6 +64,9 @@ class Command(BaseCommand):
         parser.add_argument('--state', default='')
         parser.add_argument('--grades', default='', help='Optional skeleton, e.g. 1-10')
         parser.add_argument('--sections', default='', help='Optional sections per grade, e.g. A,B (needs --grades)')
+        parser.add_argument('--attendance-mode', choices=['daily', 'period'], default='daily',
+                            help='Attendance style: once a day (default) or period by period. '
+                                 'The school admin can change it later.')
         parser.add_argument('--reuse', action='store_true',
                             help='If the slug exists, fill in anything missing instead of refusing. '
                                  'Never resets an existing admin password.')
@@ -99,6 +102,7 @@ class Command(BaseCommand):
                     'organization_name': o['name'], 'slug': slug, 'school_name': o['name'],
                     'address_line1': 'To be updated', 'city': o['city'] or 'To be updated',
                     'state': o['state'] or 'To be updated', 'postal_code': '000000',
+                    'attendance_mode': o['attendance_mode'],
                 })
                 try:
                     ser.is_valid(raise_exception=True)
@@ -133,6 +137,12 @@ class Command(BaseCommand):
                         raise CommandError(
                             f'User "{o["admin_username"]}" exists but is not the school_admin of "{slug}".')
 
+            from tenants.provisioning import create_attendance_settings
+            from academics.models import AttendanceSettings
+            if existing and AttendanceSettings.all_objects.filter(organization=org).exists():
+                pass  # --reuse never changes a mode the school already chose
+            else:
+                create_attendance_settings(org, o['attendance_mode'])
             year = self._ensure_year_and_settings(org, o)
             if grades:
                 n = self._ensure_grades(org, year, grades, sections)

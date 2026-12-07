@@ -265,7 +265,7 @@ class _Seeder:
             organization=org, school_name='Demo Academy', school_short_name='DA', email='office@demo-academy.example.com',
             phone='+91-00000-00000', address='123 Sample Street, Pune, Maharashtra',
             admission_number_prefix='DA', current_academic_year=self.ay)
-        AttendanceSettings.objects.create(organization=org, notify_parents_on_absent=False)
+        AttendanceSettings.objects.create(organization=org, notify_parents_on_absent=False, mode='daily')
         self.session = AttendanceSession.objects.create(
             organization=org, name='Full Day', code='full_day', start_time=time(8, 0), end_time=time(14, 20))
 

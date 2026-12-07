@@ -91,6 +91,7 @@ def todays_schedule(request, employee, template, today):
             'entry_id': str(entry.id),
             'period': entry.period.display_order,
             'period_name': entry.period.name,
+            'period_id': str(entry.period_id),
             'period_type': entry.period.period_type,
             'start_time': _hhmm(entry.period.start_time),
             'end_time': _hhmm(entry.period.end_time),
@@ -193,19 +194,30 @@ def pending_tasks(request, employee, schedule, exam_rows, today):
 
     # 1. Attendance not yet marked for sections the teacher has a class with today
     now_time = timezone.localtime().time()
+    from academics import attendance_modes
+    period_mode = attendance_modes.get_mode(getattr(request, 'organization', None)) == attendance_modes.PERIOD
     first_period = {}
     for item in schedule:
         if item['period_type'] != 'regular' or not item['subject_id']:
             continue
-        first_period.setdefault(item['section_id'], item)
+        # period mode: one task per period of the teacher; daily mode: one per section
+        first_period.setdefault((item['section_id'], item['period_id']) if period_mode else item['section_id'], item)
     if first_period:
-        marked = set(scope_by_organization(
-            Attendance.objects.filter(section_id__in=list(first_period), date=today),
-            request, 'student__organization',
-        ).values_list('section_id', flat=True).distinct())
-        marked = {str(m) for m in marked}
-        for sec_id, item in first_period.items():
-            if sec_id in marked:
+        if period_mode:
+            marked = {(str(sec), str(per)) for sec, per in scope_by_organization(
+                Attendance.objects.filter(section_id__in={i['section_id'] for i in first_period.values()},
+                                          date=today, period__isnull=False),
+                request, 'student__organization',
+            ).values_list('section_id', 'period_id').distinct()}
+        else:
+            marked = set(scope_by_organization(
+                Attendance.objects.filter(section_id__in=list(first_period), date=today),
+                request, 'student__organization',
+            ).values_list('section_id', flat=True).distinct())
+            marked = {str(m) for m in marked}
+        for key, item in first_period.items():
+            sec_id = item['section_id']
+            if key in marked:
                 continue
             started = item['start_time'] <= now_time.strftime('%H:%M')
             tasks.append({
@@ -305,8 +317,13 @@ def performance_summary(request, pairs, exam_rows):
 def attendance_by_section(request, section_ids, today):
     """{section_id: % present over the last 30 days or None}"""
     from academics.models import Attendance
-    rows = scope_by_organization(
+    from academics import attendance_modes
+    days = attendance_modes.day_records(scope_by_organization(
         Attendance.objects.filter(section_id__in=section_ids, date__gte=today - timedelta(days=30), date__lte=today),
         request, 'student__organization',
-    ).values('section_id').annotate(total=Count('id'), present=Count('id', filter=Q(status='present')))
-    return {r['section_id']: round(r['present'] / r['total'] * 100, 1) for r in rows if r['total']}
+    ), getattr(request, 'organization', None))
+    total, present = defaultdict(int), defaultdict(int)
+    for d in days:
+        total[d['section_id']] += 1
+        present[d['section_id']] += d['status'] == 'present'
+    return {sid: round(present[sid] / n * 100, 1) for sid, n in total.items() if n}
