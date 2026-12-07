@@ -39,7 +39,10 @@ class StudentSelfSerializer(serializers.Serializer):
     guardians = serializers.SerializerMethodField()
 
     def get_guardians(self, obj):
-        links = obj.studentparent_set.select_related('parent').order_by('-is_primary', 'parent__first_name')
+        from .models_safety import relationship_active_q
+        links = obj.studentparent_set.filter(
+            relationship_active_q(), parent__deleted_at__isnull=True,
+        ).select_related('parent').order_by('-is_primary', 'priority', 'parent__first_name')
         return [
             {
                 'name': f'{l.parent.first_name} {l.parent.last_name}'.strip(),

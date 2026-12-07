@@ -7,6 +7,7 @@ Creates:
 - Common request types (TC, Leave, Certificate, etc.)
 """
 
+from tenants.audit import suspend_audit
 from django.core.management.base import BaseCommand
 from workflows.models import (
     RequestType,
@@ -19,6 +20,7 @@ from workflows.models import (
 class Command(BaseCommand):
     help = 'Seeds workflow data including clearance types and request types'
 
+    @suspend_audit
     def handle(self, *args, **options):
         self.stdout.write('Seeding workflow data...')
 

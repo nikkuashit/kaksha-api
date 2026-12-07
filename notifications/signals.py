@@ -135,7 +135,7 @@ def get_parent_device_tokens(student):
         from .targets import parent_user_ids_of_students
         from academics.models import Student
         return _tokens_for_users(
-            parent_user_ids_of_students(Student.all_objects.filter(pk=student.pk))
+            parent_user_ids_of_students(Student.objects.filter(pk=student.pk))
         )
     except Exception as e:
         logger.error(f"Error getting parent device tokens: {e}")
@@ -162,7 +162,7 @@ def get_class_parent_device_tokens(class_id, organization=None):
         from academics.models import Student
         from .targets import parent_user_ids_of_students
 
-        students = Student.all_objects.filter(current_section_id=class_id)
+        students = Student.objects.filter(current_section_id=class_id)
         if organization is not None:
             students = students.filter(organization=organization)
         return _tokens_for_users(parent_user_ids_of_students(students))

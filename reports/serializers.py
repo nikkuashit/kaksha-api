@@ -2,6 +2,7 @@
 Reports App Serializers
 """
 
+from kaksha.private_files import sign_file_url
 from rest_framework import serializers
 from django.contrib.auth.models import User
 from tenants.mixins import ensure_same_organization
@@ -335,7 +336,7 @@ class ReportCardDetailSerializer(serializers.ModelSerializer):
         if photo and photo.image:
             request = self.context.get('request')
             if request:
-                return request.build_absolute_uri(photo.image.url)
+                return sign_file_url(request, photo.image)
         return None
 
     def get_subject_marks(self, obj):

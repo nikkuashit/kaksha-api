@@ -25,7 +25,7 @@ def api_exception_handler(exc, context):
         return response
 
     request = context.get("request")
-    request_id = uuid.uuid4().hex[:12]
+    request_id = getattr(request, "_request_id", None) or uuid.uuid4().hex[:12]
     logger.error(
         "Unhandled exception [request_id=%s] %s %s",
         request_id,

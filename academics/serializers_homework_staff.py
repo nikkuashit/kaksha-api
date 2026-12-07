@@ -9,13 +9,14 @@ from .models import Homework, Section, Subject
 # Same allow-list and size limit as announcement attachments.
 from communications.attachments import ATTACHMENT_EXTENSIONS, max_file_mb
 from visitors.validators import validate_upload
+from kaksha.serializer_fields import SignedFileField
 
 
 def _file_url(request, f):
     if not f:
         return None
-    url = f.url
-    return request.build_absolute_uri(url) if request is not None else url
+    from kaksha.private_files import sign_file_url
+    return sign_file_url(request, f)
 
 
 def homework_status(hw, today=None):
@@ -84,7 +85,7 @@ class HomeworkWriteSerializer(serializers.ModelSerializer):
     """Create (section + subject required) and PATCH (section/subject are fixed)."""
     section = serializers.PrimaryKeyRelatedField(queryset=Section.objects.none())
     subject = serializers.PrimaryKeyRelatedField(queryset=Subject.objects.none())
-    attachment = serializers.FileField(required=False, allow_null=True)
+    attachment = SignedFileField(required=False, allow_null=True)
     remove_attachment = serializers.BooleanField(required=False, write_only=True, default=False)
     assigned_date = serializers.DateField(required=False)
 

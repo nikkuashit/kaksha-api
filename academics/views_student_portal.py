@@ -70,10 +70,8 @@ def _paging(request, default=20, cap=50):
 def _file_url(request, field):
     if not field:
         return None
-    try:
-        return request.build_absolute_uri(field.url)
-    except ValueError:
-        return None
+    from kaksha.private_files import sign_file_url
+    return sign_file_url(request, field)
 
 
 class StudentPortalBase(APIView):
@@ -85,7 +83,7 @@ class StudentPortalBase(APIView):
             raise PermissionDenied('Only students can use this endpoint.')
         student = (Student.all_objects
                    .select_related('current_section__grade', 'current_section__academic_year')
-                   .filter(user_profile=profile).first())
+                   .filter(user_profile=profile, deleted_at__isnull=True).first())
         if student is None:
             raise NotFound('No student record is linked to this account.')
         if student.organization_id != profile.organization_id:

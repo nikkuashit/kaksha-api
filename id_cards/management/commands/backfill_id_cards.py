@@ -1,3 +1,4 @@
+from tenants.audit import suspend_audit
 from django.core.management.base import BaseCommand
 
 from academics.models import Student
@@ -12,6 +13,7 @@ class Command(BaseCommand):
         parser.add_argument('--org', help='Only this school (organization slug)')
         parser.add_argument('--dry-run', action='store_true')
 
+    @suspend_audit
     def handle(self, *args, **opts):
         students = Student.all_objects.filter(status='active', organization__isnull=False)
         if opts['org']:

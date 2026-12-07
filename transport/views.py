@@ -1,5 +1,6 @@
 """ViewSets for Transport App - Vehicles, Drivers, Routes, Bus Stops"""
 
+from kaksha.private_files import sign_file_url
 import logging
 
 from tenants.mixins import (
@@ -138,9 +139,8 @@ def parent_can_view_student(user, student):
     from academics.models import StudentParent
     role = get_role(user)
     if role == PARENT:
-        return StudentParent.objects.filter(
-            student=student, parent__user_profile__user=user
-        ).exists()
+        from academics.models_safety import parent_links_q
+        return parent_links_q(user.profile).filter(student=student).exists()
     if role == STUDENT:
         return bool(student.user_profile_id and student.user_profile.user_id == user.id)
     return False
@@ -440,7 +440,9 @@ class StudentStopAssignmentViewSet(ActionRolePermissionsMixin, TenantScopedViewS
         # own children's, a student only their own; anyone else nothing.
         role = get_role(self.request.user)
         if role == PARENT:
-            queryset = queryset.filter(student__parents_list__user_profile__user=self.request.user)
+            from academics.models_safety import parent_links_q
+            queryset = queryset.filter(
+                student_id__in=parent_links_q(self.request.user.profile).values('student_id'))
         elif role == STUDENT:
             queryset = queryset.filter(student__user_profile__user=self.request.user)
         elif not is_staff_or_admin(self.request.user):
@@ -1239,7 +1241,7 @@ class DriverPortalViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vi
                     'admission_number': student.admission_number,
                     'grade': student.current_section.grade.name if student.current_section else None,
                     'section': student.current_section.name if student.current_section else None,
-                    'photo_url': request.build_absolute_uri(student.photo.url) if student.photo else None,
+                    'photo_url': sign_file_url(request, student.photo) if student.photo else None,
                     'boarding_status': boarding_logs.get(student.id, None)
                 }
                 students_data.append(student_dict)

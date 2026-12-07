@@ -29,7 +29,7 @@ class StudentIDCardView(FeatureGatedViewSetMixin, APIView):
     def get(self, request, student_id=None):
         organization = require_organization(request)
         student = scope_by_organization(
-            Student.all_objects.select_related('current_section__grade'), request
+            Student.objects.select_related('current_section__grade'), request
         ).filter(id=student_id).first()
         if student is None:
             return Response({'error': 'Student not found'}, status=status.HTTP_404_NOT_FOUND)
@@ -64,7 +64,7 @@ class BulkIDCardView(FeatureGatedViewSetMixin, APIView):
         if section is None:
             return Response({'error': 'Section not found'}, status=status.HTTP_404_NOT_FOUND)
 
-        students = Student.all_objects.filter(
+        students = Student.objects.filter(
             current_section=section, status='active', organization=organization
         ).order_by('roll_number', 'first_name')
 
@@ -142,9 +142,10 @@ class IDCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin,
         if role in (PARENT, STUDENT):
             if self.request.method != 'GET':
                 return qs.none()
+            from academics.models_safety import parent_links_q
             qs = qs.filter(
                 Q(student__user_profile__user=user)
-                | Q(student__studentparent__parent__user_profile__user=user)
+                | Q(student_id__in=parent_links_q(user.profile).values('student_id'))
             ).distinct()
         elif not is_staff_or_admin(user):
             return qs.none()

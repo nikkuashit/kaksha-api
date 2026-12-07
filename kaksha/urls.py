@@ -6,9 +6,11 @@ from django.contrib import admin
 from django.urls import path, include, re_path
 from django.conf import settings
 from django.conf.urls.static import static
+from .private_files import serve_private_file, serve_public_media
 from accounts.permissions import IsSuperAdminOrDebug
 from . import auth_views
 from .views import health
+from .search import GlobalSearchView
 from drf_yasg.views import get_schema_view
 from drf_yasg import openapi
 
@@ -50,6 +52,13 @@ schema_view = get_schema_view(
 
 urlpatterns = [
     path("health/", health, name="health"),
+    # Global people search (students / parents / staff), scoped by school and role
+    path("search/", GlobalSearchView.as_view(), name="global-search"),
+    # Private uploads: signed, short-lived, school-scoped links (kaksha/private_files.py)
+    path("files/<str:token>/<path:name>", serve_private_file, name="private-file"),
+    path("files/<str:token>/", serve_private_file, name="private-file-noname"),
+    # /media/ serves ONLY PUBLIC_MEDIA_PATH_PREFIXES (logos/banners); never the rest.
+    re_path(r"^media/(?P<path>.+)$", serve_public_media, name="public-media"),
     # Admin panel
     path("admin/", admin.site.urls),
     # API Documentation - Swagger UI
@@ -76,6 +85,7 @@ urlpatterns = [
         name="rest_password_reset_confirm",
     ),
     path("auth/password/change/", auth_views.PasswordChangeView.as_view(), name="rest_password_change"),
+    path("auth/logout/", auth_views.LogoutView.as_view(), name="rest_logout"),
     path("auth/", include("dj_rest_auth.urls")),
     # Accounts API endpoints (User Management)
     path("accounts/", include("accounts.urls")),
@@ -109,10 +119,11 @@ urlpatterns = [
     path("inventory/", include("inventory.urls")),
     # ID Cards API endpoints (Student ID card PDF generation)
     path("id-cards/", include("id_cards.urls")),
+    # Student health records (FR147-FR150). NB: /health/ exactly is the uptime probe.
+    path("health/", include("health.urls")),
 ]
 
 urlpatterns += static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)
-urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
 # Serve static and media files
 # In production, whitenoise middleware handles static files

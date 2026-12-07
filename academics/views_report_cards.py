@@ -31,6 +31,7 @@ from .models import (
     Exam, StudentMark, ExamType, Student, Section, AcademicYear,
     Attendance, ExamResult, GradingScale, Parent, StudentParent
 )
+from .models_safety import students_of_parent_profile
 from .permissions import IsAdminOrStaff
 from accounts.permissions import is_staff_or_admin
 import logging
@@ -125,7 +126,7 @@ class ReportCardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
             if hasattr(user, 'profile') and user.profile.role == 'parent':
                 try:
                     parent = Parent.objects.get(user_profile=user.profile)
-                    if not parent.students.filter(id=student_id).exists():
+                    if not students_of_parent_profile(user.profile).filter(id=student_id).exists():
                         return Response(
                             {'error': 'You do not have permission to view this report card'},
                             status=status.HTTP_403_FORBIDDEN
@@ -320,7 +321,7 @@ class ReportCardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
         """Get father's name from parent records"""
         try:
             father = Parent.objects.filter(
-                students=student,
+                pk__in=StudentParent.objects.filter(student=student).values('parent_id'),
                 relation='father',
                 is_active=True
             ).first()
@@ -665,7 +666,7 @@ class AnalyticsViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
             if hasattr(user, 'profile') and user.profile.role == 'parent':
                 try:
                     parent = Parent.objects.get(user_profile=user.profile)
-                    if not parent.students.filter(id=student_id).exists():
+                    if not students_of_parent_profile(user.profile).filter(id=student_id).exists():
                         return Response(
                             {'error': 'You do not have permission to view this data'},
                             status=status.HTTP_403_FORBIDDEN
@@ -844,7 +845,7 @@ class ParentMarksViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
         if hasattr(user, 'profile') and user.profile.role == 'parent':
             try:
                 parent = Parent.objects.get(user_profile=user.profile)
-                if not parent.students.filter(id=student_id).exists():
+                if not students_of_parent_profile(user.profile).filter(id=student_id).exists():
                     return Response(
                         {'error': 'You do not have permission to view this student\'s marks'},
                         status=status.HTTP_403_FORBIDDEN

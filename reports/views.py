@@ -1396,7 +1396,8 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
         if role == 'parent':
             parent = getattr(user_profile, 'parent_record', None)
             if parent:
-                child_ids = parent.students.values_list('id', flat=True)
+                from academics.models_safety import students_of_parent_profile
+                child_ids = students_of_parent_profile(user_profile).values_list('id', flat=True)
                 queryset = queryset.filter(student_id__in=child_ids, is_published=True)
             else:
                 return queryset.none()
@@ -1862,7 +1863,8 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
         profile = getattr(request.user, 'profile', None)
         if role == 'parent':
             record = getattr(profile, 'parent_record', None)
-            if record is None or not record.students.filter(id=student.id).exists():
+            from academics.models_safety import students_of_parent_profile
+            if record is None or not students_of_parent_profile(profile).filter(id=student.id).exists():
                 return Response({'error': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
         elif role == 'student':
             own = getattr(profile, 'student_record', None)

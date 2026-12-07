@@ -75,7 +75,7 @@ def test_admission_number_sequence_passes_999(org_a, make_client):
     r1 = c.post(URL, body(sec, parents=[dict(first_name='a', last_name='b', relation='father', phone='9333333331')]), format='json')
     assert r1.status_code == 201, r1.content
     assert r1.data['admission_number'] == f'{yp}1000'
-    r2 = c.post(URL, body(sec, parents=[dict(first_name='a', last_name='b', relation='father', phone='9333333332')]), format='json')
+    r2 = c.post(URL, body(sec, parents=[dict(first_name='a', last_name='b', relation='father', phone='9333333332')], confirm_not_duplicate=True), format='json')
     assert r2.data['admission_number'] == f'{yp}1001'
 
 

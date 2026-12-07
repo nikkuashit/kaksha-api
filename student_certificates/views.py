@@ -337,7 +337,7 @@ class CertificateViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
         from academics.models import Student
 
         student = get_object_or_404(
-            Student.all_objects, id=serializer.validated_data['student_id'],
+            Student.objects, id=serializer.validated_data['student_id'],
             organization=organization
         )
         template = get_object_or_404(

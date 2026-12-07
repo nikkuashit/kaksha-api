@@ -24,6 +24,7 @@ Safety: refuses to run when DEBUG is False (i.e. on a production-like server)
 unless --allow-production-i-know is passed, so test accounts with guessable
 passwords are not created on a real deployment by accident.
 """
+from tenants.audit import suspend_audit
 import os
 from datetime import date, timedelta
 
@@ -53,6 +54,7 @@ class Command(BaseCommand):
         parser.add_argument('--allow-production-i-know', action='store_true',
                             help='Run even though DEBUG is False. Never do this on a real deployment.')
 
+    @suspend_audit
     def handle(self, *args, **o):
         if not settings.DEBUG and not o['allow_production_i_know']:
             raise CommandError(

@@ -14,6 +14,7 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
 from .models import UserProfile
+from tenants.audit import record_sign_in_event
 from django.http import HttpResponse
 from .serializers import (
     UserSerializer, UserProfileSerializer, UserListSerializer,
@@ -271,6 +272,29 @@ class UserViewSet(viewsets.ModelViewSet):
                 'role': 'super_admin' if request.user.is_superuser else None
             })
 
+    @action(detail=True, methods=['get'], permission_classes=[IsAuthenticated], url_path='login-history')
+    def login_history(self, request, pk=None):
+        """Last 50 sign-in events (incl. failures, with IPs) of one user. School admins
+        (own school) and super admins may read anyone's; a user may read their own."""
+        from tenants.audit_views import AuditLogSerializer, SIGN_IN_ACTIONS
+        from tenants.models import AuditLog
+        own = getattr(request.user, 'profile', None)
+        target = None
+        if own is not None and str(pk) in (str(request.user.pk), str(own.pk)):
+            target = own
+        elif get_role(request.user) in ('school_admin', 'super_admin'):
+            target = self._find_profile(pk)
+        if target is None:
+            if get_role(request.user) in ('school_admin', 'super_admin'):
+                return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+            return Response({'detail': 'You do not have permission to do this.'}, status=status.HTTP_403_FORBIDDEN)
+        username = target.user.username
+        rows = AuditLog.objects.filter(action__in=SIGN_IN_ACTIONS).filter(
+            Q(user=target) | Q(model_name='accounts.UserProfile', object_id=str(target.pk))
+            | Q(object_repr__iexact=username, model_name='accounts.UserProfile', user__isnull=True)
+        ).select_related('user__user').order_by('-created_at')[:50]
+        return Response(AuditLogSerializer(rows, many=True).data)
+
     @action(detail=False, methods=['post'], permission_classes=[IsAuthenticated], url_path='change-password')
     def change_password(self, request):
         """
@@ -284,6 +308,7 @@ class UserViewSet(viewsets.ModelViewSet):
         )
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        record_sign_in_event(request, 'password_change', user=request.user)
 
         return Response({
             'message': 'Password changed successfully',

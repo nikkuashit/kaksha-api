@@ -411,7 +411,7 @@ class StudentFeeViewSet(OwnStudentScopeMixin, viewsets.ModelViewSet):
             fee_structures = fee_structures.filter(fee_type_id__in=data['fee_types'])
 
         # Get students
-        students = Student.all_objects.filter(status='active', organization=organization)
+        students = Student.objects.filter(status='active', organization=organization)
 
         if data.get('students'):
             students = students.filter(id__in=data['students'])

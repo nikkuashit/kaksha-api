@@ -1,6 +1,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 
+from .audit_views import AuditLogViewSet
 from .views import (
     OrganizationViewSet,
     SchoolViewSet,
@@ -14,6 +15,7 @@ from .views import (
 router = DefaultRouter()
 router.register(r'organizations', OrganizationViewSet, basename='organization')
 router.register(r'schools', SchoolViewSet, basename='school')
+router.register(r'audit-log', AuditLogViewSet, basename='audit-log')
 router.register(r'plans', SubscriptionPlanViewSet, basename='subscription-plan')
 
 urlpatterns = [

@@ -101,6 +101,8 @@ INSTALLED_APPS = [
     "visitors",  # Visitor management system
     "inventory",  # Inventory & Asset management system
     "id_cards",  # Student ID card generation
+    "health",  # Student basic health record (sensitive; see health/models.py)
+    "kaksha.apps.KakshaConfig",  # global signed-URL file fields (kaksha/private_files.py)
 ]
 
 SITE_ID = 1
@@ -110,6 +112,7 @@ MIDDLEWARE = [
     "whitenoise.middleware.WhiteNoiseMiddleware",  # Must be right after SecurityMiddleware
     "corsheaders.middleware.CorsMiddleware",  # CORS middleware - must be before CommonMiddleware
     "tenants.middleware.TenantMiddleware",  # Resolves request.organization before auth/views run
+    "tenants.audit.AuditContextMiddleware",  # remembers the request for audit signals (O(1))
     "tenants.middleware.BlockDemoWritesMiddleware",  # Blocks writes for is_demo accounts, unconditionally
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -283,6 +286,13 @@ STATICFILES_FINDERS = [
 # Media files
 MEDIA_URL = "/media/"
 MEDIA_ROOT = Path(config("MEDIA_ROOT", default=str(BASE_DIR / "media")))
+
+# Private files (kaksha/private_files.py): every upload is served only through
+# signed, school-scoped /files/<token>/<name> links. Only these storage-path
+# prefixes stay publicly loadable (served by /media/ for these paths alone).
+PUBLIC_MEDIA_PATH_PREFIXES = ("branding/", "public/", "school/logo/", "schools/logos/", "schools/banners/")
+PRIVATE_FILE_URL_TTL_SECONDS = config("PRIVATE_FILE_URL_TTL_SECONDS", default=3600, cast=int)
+PRIVATE_FILE_RATE = config("PRIVATE_FILE_RATE", default="300/min")
 
 # Announcement attachments (multiple files per announcement)
 ANNOUNCEMENT_ATTACHMENT_MAX_MB = config("ANNOUNCEMENT_ATTACHMENT_MAX_MB", default=10, cast=int)
@@ -609,6 +619,11 @@ SECURE_HSTS_INCLUDE_SUBDOMAINS = config("SECURE_HSTS_INCLUDE_SUBDOMAINS", defaul
 
 # Only if the server sits behind a proxy that terminates HTTPS (Cloudflare,
 # a load balancer). Plain cPanel + Passenger does NOT need this.
+# Audit trail (tenants/audit.py): trust X-Forwarded-For for the client IP ONLY when a proxy
+# you control sets it; retention in days for `manage.py purge_audit_log`.
+AUDIT_TRUST_X_FORWARDED_FOR = config("AUDIT_TRUST_X_FORWARDED_FOR", default=False, cast=bool)
+AUDIT_RETENTION_DAYS = config("AUDIT_RETENTION_DAYS", default=730, cast=int)
+
 if config("TRUST_X_FORWARDED_PROTO", default=False, cast=bool):
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
@@ -625,7 +640,7 @@ _APP_LOGGERS = (
     "kaksha", "tenants", "accounts", "config", "academics", "communications",
     "workflows", "notifications", "hr", "transport", "fees",
     "student_certificates", "timetable", "reports", "library",
-    "visitors", "inventory", "id_cards",
+    "visitors", "inventory", "id_cards", "health",
 )
 
 LOGGING = {

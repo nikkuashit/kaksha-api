@@ -2,6 +2,8 @@
 Views for Academics App - Students, Classes, Academic Years, Attendance, Grades
 """
 
+from tenants.audit import audit_batch
+from kaksha.private_files import sign_file_url
 from datetime import datetime, timedelta
 from decimal import Decimal
 from collections import defaultdict
@@ -17,6 +19,7 @@ from django.db import transaction
 from django.http import HttpResponse
 from django.core.exceptions import ValidationError
 
+from .soft_delete import SoftDeleteActionsMixin, deleted_mode
 from tenants.mixins import (
     TenantScopedViewSetMixin, scope_by_organization, require_organization,
     ensure_same_organization,
@@ -209,9 +212,17 @@ class GradeTypeViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         })
 
 
-class StudentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
-    """ViewSet for Student management"""
+class StudentViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, viewsets.ModelViewSet):
+    """ViewSet for Student management. DELETE is a soft delete; POST <id>/restore/ undoes it (admin)."""
     permission_classes = [IsAdminOrStaff]
+    soft_delete_label = 'student'
+
+    def get_permissions(self):
+        if self.action in ('destroy', 'restore'):
+            self.permission_classes = [IsSchoolAdmin]
+        else:
+            self.permission_classes = [IsAdminOrStaff]
+        return super().get_permissions()
 
     def get_serializer_class(self):
         if self.action == 'create':
@@ -223,9 +234,15 @@ class StudentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         return StudentListSerializer
 
     def get_queryset(self):
-        queryset = Student.objects.select_related(
+        mode = deleted_mode(self.request, self.action)
+        base = Student.all_objects if mode else Student.objects
+        queryset = base.select_related(
             'current_section', 'current_section__grade', 'academic_year', 'user_profile', 'user_profile__user'
         ).all()
+        if mode:
+            queryset = scope_by_organization(queryset, self.request)
+            if mode == 'only':
+                queryset = queryset.filter(deleted_at__isnull=False)
 
         # Filters
         current_section = self.request.query_params.get('current_section', None)
@@ -257,6 +274,10 @@ class StudentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         """Create a new student with auto-generated credentials"""
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        from .duplicates import duplicate_conflict
+        conflict = duplicate_conflict(request, request.organization, serializer.validated_data)
+        if conflict is not None:
+            return conflict
         student = serializer.save(organization=request.organization)
 
         # Return response with generated credentials
@@ -445,8 +466,9 @@ class StudentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         })
 
 
-class ParentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
-    """ViewSet for Parent management"""
+class ParentViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, viewsets.ModelViewSet):
+    """ViewSet for Parent management. DELETE is a soft delete; POST <id>/restore/ undoes it (admin)."""
+    soft_delete_label = 'parent'
     queryset = Parent.objects.all()
     serializer_class = ParentSerializer
     # Note: permission_classes removed from class level to enable action-specific permissions
@@ -460,6 +482,8 @@ class ParentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         """
         if self.action in ['my_children', 'link_student']:
             self.permission_classes = [IsAuthenticated]
+        elif self.action in ('destroy', 'restore'):
+            self.permission_classes = [IsSchoolAdmin]
         else:
             self.permission_classes = [IsAdminOrStaff]
         return super().get_permissions()
@@ -468,12 +492,12 @@ class ParentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         """The Parent row of the logged-in parent (same school only), or None."""
         profile = request.user.profile
         organization = getattr(request, 'organization', None)
-        parent = Parent.all_objects.filter(user_profile=profile).first()
+        parent = Parent.all_objects.filter(user_profile=profile, deleted_at__isnull=True).first()
         if parent is None and request.user.email:
             # Fallback by e-mail: only a record of the same school, not yet linked to a login
             parent = Parent.all_objects.filter(
                 email__iexact=request.user.email, is_active=True,
-                organization=organization, user_profile__isnull=True,
+                organization=organization, user_profile__isnull=True, deleted_at__isnull=True,
             ).first()
             if parent is not None and link_profile:
                 parent.user_profile = profile
@@ -481,7 +505,11 @@ class ParentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         return parent
 
     def get_queryset(self):
-        queryset = scope_by_organization(Parent.objects.prefetch_related('students').all(), self.request)
+        mode = deleted_mode(self.request, self.action)
+        queryset = scope_by_organization(
+            (Parent.all_objects if mode else Parent.objects).prefetch_related('students').all(), self.request)
+        if mode == 'only':
+            queryset = queryset.filter(deleted_at__isnull=False)
 
         is_active = self.request.query_params.get('is_active', None)
         search = self.request.query_params.get('search', None)
@@ -532,7 +560,13 @@ class ParentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             )
 
         # Get all active students linked to this parent
-        students = parent.students.filter(status='active').select_related('current_section', 'current_section__grade')
+        from .models_safety import relationship_active_q
+        students = Student.objects.filter(
+            pk__in=StudentParent.objects.filter(
+                relationship_active_q(), parent=parent, portal_access=True,
+            ).values('student_id'),
+            status='active',
+        ).select_related('current_section', 'current_section__grade')
         serializer = StudentListSerializer(students, many=True)
 
         return Response({
@@ -595,7 +629,7 @@ class ParentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
 
         # Find the student by admission number (only in the parent's own school)
         student = scope_by_organization(
-            Student.all_objects.all(), request
+            Student.objects.all(), request
         ).filter(admission_number__iexact=admission_number).first()
         if student is None:
             return Response(
@@ -865,7 +899,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         created_count = 0
         updated_count = 0
 
-        with transaction.atomic():
+        with transaction.atomic(), audit_batch(request, 'attendance bulk-create', extra={'date': str(date)}):
             for record in records:
                 student_id = record['student_id']
                 attendance_status = record['status']
@@ -919,7 +953,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         students = Student.objects.filter(current_section=section_obj, status='active')
         count = 0
 
-        with transaction.atomic():
+        with transaction.atomic(), audit_batch(request, 'attendance mark-all-present', extra={'date': str(date)}):
             for student in students:
                 Attendance.objects.update_or_create(
                     student=student,
@@ -1023,7 +1057,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             photo_url = None
             photo = student.photos.filter(is_current=True, status='approved').first()
             if photo and photo.image:
-                photo_url = request.build_absolute_uri(photo.image.url)
+                photo_url = sign_file_url(request, photo.image)
             result.append({
                 'student_id': str(student.id),
                 'student_name': f"{student.first_name} {student.last_name}",
@@ -1540,7 +1574,7 @@ class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         """In-app notification to the parents of the exam's students (same school only)."""
         from notifications.models import Notification
         from notifications.targets import parent_user_ids_of_students
-        students = Student.all_objects.filter(organization=exam.academic_year.organization, status='active')
+        students = Student.objects.filter(organization=exam.academic_year.organization, status='active')
         if exam.section_id:
             students = students.filter(current_section_id=exam.section_id)
         elif exam.grade_id:
@@ -1722,9 +1756,14 @@ class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         return Response(serializer.data)
 
 
-class StudentMarkViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
-    """ViewSet for StudentMark management"""
+class StudentMarkViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, viewsets.ModelViewSet):
+    """ViewSet for StudentMark management. DELETE is a soft delete; POST <id>/restore/ undoes it (admin)."""
     permission_classes = [IsAdminOrStaff]
+    soft_delete_label = 'student_mark'
+
+    def get_permissions(self):
+        self.permission_classes = [IsSchoolAdmin] if self.action == 'restore' else [IsAdminOrStaff]
+        return super().get_permissions()
 
     def get_serializer_class(self):
         if self.action in ['create', 'update', 'partial_update']:
@@ -1732,11 +1771,14 @@ class StudentMarkViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         return StudentMarkSerializer
 
     def get_queryset(self):
-        queryset = StudentMark.objects.select_related(
+        mode = deleted_mode(self.request, self.action)
+        queryset = (StudentMark.all_objects if mode else StudentMark.objects).select_related(
             'exam', 'exam__exam_type', 'exam__section', 'exam__subject',
             'student', 'entered_by'
         ).all()
         queryset = scope_by_organization(queryset, self.request, 'student__organization')
+        if mode == 'only':
+            queryset = queryset.filter(deleted_at__isnull=False)
 
         exam = self.request.query_params.get('exam')
         student = self.request.query_params.get('student')
@@ -1812,6 +1854,10 @@ class StudentMarkViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                     from django.utils import timezone
                     defaults['submitted_at'] = timezone.now()
 
+                # A soft-deleted mark for this exam/student is brought back by re-entering it
+                StudentMark.all_objects.filter(
+                    exam=exam, student_id=student_id, deleted_at__isnull=False,
+                ).update(deleted_at=None, deleted_by=None)
                 previous = StudentMark.objects.filter(exam=exam, student_id=student_id).first()
                 old_marks = previous.marks_obtained if previous else None
                 old_grade = previous.grade if previous else ''
@@ -2209,6 +2255,10 @@ class StudentAdmissionViewSet(viewsets.ViewSet):
         """
         serializer = StudentAdmissionSerializer(data=request.data, context={'request': request})
         serializer.is_valid(raise_exception=True)
+        from .duplicates import duplicate_conflict
+        conflict = duplicate_conflict(request, require_organization(request), serializer.validated_data)
+        if conflict is not None:
+            return conflict
         student = serializer.save(organization=require_organization(request))
 
         response_serializer = StudentAdmissionResponseSerializer(student)
@@ -3022,7 +3072,7 @@ class SectionViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         def get_student_photo_url(student):
             photo = student.photos.filter(is_current=True, status='approved').first()
             if photo and photo.image:
-                return request.build_absolute_uri(photo.image.url)
+                return sign_file_url(request, photo.image)
             return None
 
         unassigned_data = [{
@@ -3172,7 +3222,8 @@ def _restrict_to_own_students(queryset, request, student_path):
     if role == 'student':
         return queryset.filter(**{f'{student_path}user_profile__user': request.user})
     if role == 'parent':
-        return queryset.filter(**{f'{student_path}studentparent__parent__user_profile__user': request.user})
+        from .models_safety import parent_links_q
+        return queryset.filter(**{f'{student_path}pk__in': parent_links_q(request.user.profile).values('student_id')})
     return queryset
 
 
@@ -4644,7 +4695,7 @@ class SeatingAssignmentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         def get_student_photo_url(student):
             photo = student.photos.filter(is_current=True, status='approved').first()
             if photo and photo.image:
-                return request.build_absolute_uri(photo.image.url)
+                return sign_file_url(request, photo.image)
             return None
 
         return Response({
@@ -4964,7 +5015,10 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
         except Exception:
             return Student.objects.none()
 
-        parent = Parent.all_objects.filter(user_profile=profile, organization=organization).first()
+        from .models_safety import relationship_active_q
+        parent = Parent.all_objects.filter(
+            user_profile=profile, organization=organization, deleted_at__isnull=True
+        ).first()
         if parent is None:
             # Fallback for a Parent row that has no login yet: match on the account's
             # e-mail / phone, but never on blank values and never another login's row.
@@ -4976,13 +5030,19 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
             if not match:
                 return Student.objects.none()
             candidates = Parent.all_objects.filter(
-                match, organization=organization, user_profile__isnull=True, is_active=True
+                match, organization=organization, user_profile__isnull=True, is_active=True,
+                deleted_at__isnull=True,
             )
-            student_ids = candidates.values_list('students__id', flat=True)
-            return Student.all_objects.filter(
-                id__in=[s for s in student_ids if s], status='active', organization=organization
-            )
-        return parent.students.filter(status='active', organization=organization)
+            parents_q = Q(parent__in=candidates)
+        else:
+            parents_q = Q(parent=parent)
+        # Only relationships that are not ended and still have portal access.
+        links = StudentParent.objects.filter(
+            relationship_active_q(), parents_q, portal_access=True,
+        ).values('student_id')
+        return Student.all_objects.filter(
+            pk__in=links, status='active', organization=organization, deleted_at__isnull=True,
+        )
 
     @action(detail=False, methods=['get'])
     def my_children(self, request):
@@ -5001,7 +5061,7 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
                 'admission_number': child.admission_number,
                 'section': child.current_section.full_name if child.current_section else None,
                 'grade': child.current_section.grade.name if child.current_section and child.current_section.grade else None,
-                'photo_url': child.photo.url if child.photo else None,
+                'photo_url': sign_file_url(None, child.photo) if child.photo else None,
                 'status': child.status,
             })
 
@@ -5530,7 +5590,7 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
                 'admission_number': student.admission_number,
                 'section': student.current_section.full_name if student.current_section else None,
                 'grade': student.current_section.grade.name if student.current_section and student.current_section.grade else None,
-                'photo_url': student.photo.url if student.photo else None,
+                'photo_url': sign_file_url(None, student.photo) if student.photo else None,
             },
             'attendance': {
                 'current_month_percentage': round(attendance_percentage, 2),

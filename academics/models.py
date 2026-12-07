@@ -22,6 +22,7 @@ from django.db import models
 from django.core.validators import MinValueValidator, MaxValueValidator
 
 from tenants.models import TenantScopedModel
+from .soft_delete import SoftDeleteFields, SoftDeleteManager, SoftDeleteTenantManager
 
 
 # =============================================================================
@@ -976,7 +977,7 @@ class SubjectTeacher(models.Model):
         return self.section.grade
 
 
-class Student(TenantScopedModel):
+class Student(TenantScopedModel, SoftDeleteFields):
     """
     Student information with support for enrollment and photo management.
     Students are assigned to sections (e.g., "5A", "7B") which belong to grades.
@@ -1072,6 +1073,9 @@ class Student(TenantScopedModel):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = SoftDeleteTenantManager()
+    all_objects = models.Manager()
+
     class Meta:
         ordering = ['first_name', 'last_name']
         unique_together = [['organization', 'admission_number']]
@@ -1103,7 +1107,8 @@ class Student(TenantScopedModel):
     def current_photo_url(self):
         """Get URL of current approved photo"""
         photo = self.photos.filter(is_current=True, status='approved').first()
-        return photo.image.url if photo else None
+        from kaksha.private_files import sign_file_url
+        return sign_file_url(None, photo.image) if photo else None
 
     def get_current_photo(self):
         """
@@ -1141,7 +1146,7 @@ class Student(TenantScopedModel):
         return self.enrollments.all().order_by('-academic_year__start_date', '-enrolled_date')
 
 
-class Parent(TenantScopedModel):
+class Parent(TenantScopedModel, SoftDeleteFields):
     """Parent/Guardian information"""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     students = models.ManyToManyField(
@@ -1196,6 +1201,9 @@ class Parent(TenantScopedModel):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = SoftDeleteTenantManager()
+    all_objects = models.Manager()
+
     class Meta:
         ordering = ['first_name', 'last_name']
         indexes = [
@@ -1213,6 +1221,17 @@ class StudentParent(models.Model):
     student = models.ForeignKey(Student, on_delete=models.CASCADE)
     parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
     is_primary = models.BooleanField(default=False)
+
+    # Guardian-safety flags (see academics/models_safety.py for the helpers)
+    can_pickup = models.BooleanField(default=False)
+    is_emergency_contact = models.BooleanField(default=False)
+    has_custody = models.BooleanField(default=False)
+    lives_with = models.BooleanField(default=False)
+    portal_access = models.BooleanField(default=True)
+    priority = models.PositiveIntegerField(default=0, help_text='Call order, lowest first')
+    end_date = models.DateField(null=True, blank=True, help_text='Relationship ended on this date')
+    restriction_note = models.TextField(blank=True)
+    restriction_expires_on = models.DateField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -1620,7 +1639,7 @@ class Exam(models.Model):
         super().save(*args, **kwargs)
 
 
-class StudentMark(models.Model):
+class StudentMark(SoftDeleteFields):
     """Individual student marks for an exam"""
     STATUS_CHOICES = [
         ('draft', 'Draft'),
@@ -1684,6 +1703,9 @@ class StudentMark(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = SoftDeleteManager()
+    all_objects = models.Manager()
 
     class Meta:
         ordering = ['student__roll_number']
@@ -2664,3 +2686,4 @@ class LeaderboardParticipation(models.Model):
 
 # Bulk student import audit record (kept in its own module).
 from .models_student_import import StudentImportJob  # noqa: E402,F401
+from .models_safety import StudentAlert  # noqa: E402,F401

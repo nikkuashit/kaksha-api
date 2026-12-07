@@ -10,6 +10,7 @@ Public entry points:
     seed_demo_school(organization, principal_user, role_users)  idempotent
     wipe_demo_data(organization)                                demo org only
 """
+from tenants.audit import suspend_audit
 import random
 import re
 from collections import Counter, defaultdict
@@ -154,6 +155,7 @@ def _make_user(username, first, last, email=None):
 # ---------------------------------------------------------------------------
 # wipe
 # ---------------------------------------------------------------------------
+@suspend_audit
 def wipe_demo_data(organization, keep_usernames=()):
     """
     Delete every record that belongs to `organization` (and ONLY it), keeping the
@@ -197,6 +199,7 @@ def wipe_demo_data(organization, keep_usernames=()):
 # ---------------------------------------------------------------------------
 # seed
 # ---------------------------------------------------------------------------
+@suspend_audit
 def seed_demo_school(organization, principal_user, role_users):
     """
     Seed everything. `principal_user` is the existing principal User;

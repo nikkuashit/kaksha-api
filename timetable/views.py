@@ -405,7 +405,7 @@ class TimetableEntryViewSet(TimetableAccessMixin, viewsets.ModelViewSet):
             return Response({'error': 'Only students and parents can use this view'},
                             status=status.HTTP_403_FORBIDDEN)
 
-        students = Student.all_objects.filter(organization_id=org_id)
+        students = Student.all_objects.filter(organization_id=org_id, deleted_at__isnull=True)
         if role == 'student':
             student = students.filter(user_profile=profile).select_related('current_section').first()
         else:
@@ -414,8 +414,9 @@ class TimetableEntryViewSet(TimetableAccessMixin, viewsets.ModelViewSet):
                 return Response({'error': 'student parameter is required'},
                                 status=status.HTTP_400_BAD_REQUEST)
             try:
+                from academics.models_safety import parent_links_q
                 student = students.filter(
-                    pk=student_id, parents_list__user_profile=profile,
+                    pk=student_id, id__in=parent_links_q(profile).values('student_id'),
                 ).select_related('current_section').first()
             except (DjangoValidationError, ValueError):
                 student = None

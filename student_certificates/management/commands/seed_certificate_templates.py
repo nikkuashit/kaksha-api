@@ -2,6 +2,7 @@
 Management command to seed default certificate templates
 """
 
+from tenants.audit import suspend_audit
 from django.core.management.base import BaseCommand
 from student_certificates.models import CertificateTemplate
 
@@ -12,6 +13,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument('--org', help='Organization slug (default: every organization)')
 
+    @suspend_audit
     def handle(self, *args, **kwargs):
         from tenants.models import Organization
         orgs = Organization.objects.all()

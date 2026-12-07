@@ -57,10 +57,10 @@ def _user_in_school(request, user):
 def parent_student_ids(user):
     """Ids of the students linked to a parent user."""
     profile = getattr(user, 'profile', None)
-    record = getattr(profile, 'parent_record', None) if profile else None
-    if record is None:
+    if profile is None:
         return set()
-    return set(record.students.values_list('id', flat=True))
+    from academics.models_safety import students_of_parent_profile
+    return set(students_of_parent_profile(profile).values_list('id', flat=True))
 
 
 # ==============================================================================
@@ -70,9 +70,8 @@ def parent_student_ids(user):
 def _attachment_list(obj, request):
     out = []
     for a in obj.files.all():
-        url = a.file.url if a.file else None
-        if url and request is not None:
-            url = request.build_absolute_uri(url)
+        from kaksha.private_files import sign_file_url
+        url = sign_file_url(request, a.file) if a.file else None
         out.append({'id': str(a.id), 'name': a.original_name or os.path.basename(a.file.name),
                     'url': url, 'size': a.size})
     return out

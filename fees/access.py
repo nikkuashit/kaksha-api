@@ -17,9 +17,10 @@ def linked_students(user):
     if profile is None:
         return Student.all_objects.none()
     if role == 'parent':
-        return Student.all_objects.filter(parents_list__user_profile=profile).distinct()
+        from academics.models_safety import students_of_parent_profile
+        return students_of_parent_profile(profile)
     if role == 'student':
-        return Student.all_objects.filter(user_profile=profile)
+        return Student.all_objects.filter(user_profile=profile, deleted_at__isnull=True)
     return Student.all_objects.none()
 
 

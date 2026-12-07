@@ -657,7 +657,7 @@ class PushNotificationAdminViewSet(viewsets.GenericViewSet):
             from academics.models import Student
 
             # Students of this school in the section (the "class")
-            students = Student.all_objects.filter(
+            students = Student.objects.filter(
                 current_section_id=data['class_id'], organization=organization
             )
 
@@ -849,7 +849,7 @@ class BusNotificationPreferenceViewSet(viewsets.ModelViewSet):
         # Verify the student exists (in this school) and the user has access
         try:
             student = scope_by_organization(
-                Student.all_objects.all(), request
+                Student.objects.all(), request
             ).get(id=student_id)
         except (Student.DoesNotExist, DjangoValidationError, ValueError):
             return Response(

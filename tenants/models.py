@@ -308,13 +308,36 @@ class Invoice(TimeStampedModel):
 # AUDIT LOGGING
 # ==============================================================================
 
+class AppendOnlyViolation(Exception):
+    """Raised when code tries to change or delete an audit row."""
+
+
+class AuditLogQuerySet(models.QuerySet):
+    def update(self, *args, **kwargs):
+        raise AppendOnlyViolation("Audit log rows cannot be updated.")
+
+    def bulk_update(self, *args, **kwargs):
+        raise AppendOnlyViolation("Audit log rows cannot be updated.")
+
+    def delete(self, _allow_purge=False):
+        if not _allow_purge:
+            raise AppendOnlyViolation("Audit log rows cannot be deleted (retention command only).")
+        return super().delete()
+
+
 class AuditLog(TimeStampedModel):
-    """System audit logging"""
+    """System audit trail. APPEND-ONLY: rows are never updated; deleted only by the
+    retention command (purge_audit_log) which passes `_allow_purge=True`.
+
+    model_name = model label ("academics.Student"); object_id / object_repr identify the
+    row; changes = {"before": {...}, "after": {...}, "extra": {...}} with only changed
+    fields. Sign-in events use actions login, login_failed, logout, password_change."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     organization = models.ForeignKey(
         Organization,
         on_delete=models.CASCADE,
-        related_name='audit_logs'
+        related_name='audit_logs',
+        null=True, blank=True,  # failed logins for an unknown school/user
     )
     user = models.ForeignKey(
         'accounts.UserProfile',
@@ -324,13 +347,17 @@ class AuditLog(TimeStampedModel):
     )
 
     action = models.CharField(max_length=50)
-    model_name = models.CharField(max_length=100)
-    object_id = models.UUIDField()
+    model_name = models.CharField(max_length=100, blank=True)
+    object_id = models.CharField(max_length=64, blank=True)
+    object_repr = models.CharField(max_length=255, blank=True)
 
     changes = models.JSONField(default=dict)
 
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.TextField(blank=True)
+    request_id = models.CharField(max_length=64, blank=True)
+
+    objects = AuditLogQuerySet.as_manager()
 
     class Meta:
         ordering = ['-created_at']
@@ -338,7 +365,18 @@ class AuditLog(TimeStampedModel):
             models.Index(fields=['organization', 'created_at']),
             models.Index(fields=['user', 'created_at']),
             models.Index(fields=['model_name', 'object_id']),
+            models.Index(fields=['action', 'created_at']),
         ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise AppendOnlyViolation("Audit log rows cannot be updated.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, _allow_purge=False, **kwargs):
+        if not _allow_purge:
+            raise AppendOnlyViolation("Audit log rows cannot be deleted (retention command only).")
+        return super().delete(*args, **kwargs)
 
     def __str__(self):
         return f"{self.action} - {self.model_name} by {self.user}"

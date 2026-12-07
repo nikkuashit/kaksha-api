@@ -58,7 +58,7 @@ def _audience_user_ids(organization, target_audience, grades=None):
     if target_audience == 'specific_grades':
         from academics.models import Student
         from notifications.targets import parent_user_ids_of_students
-        students = Student.all_objects.filter(
+        students = Student.objects.filter(
             organization=organization, current_section__grade__in=list(grades or []))
         ids = set(parent_user_ids_of_students(students))
         ids.update(qs.filter(student_record__in=students).values_list('user_id', flat=True))

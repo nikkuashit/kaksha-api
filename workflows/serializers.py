@@ -4,6 +4,7 @@ Workflows Serializers
 Serializers for request types, workflows, requests, approvals, and clearances.
 """
 
+from kaksha.private_files import sign_file_url
 from rest_framework import serializers
 from django.contrib.auth.models import User
 
@@ -178,8 +179,8 @@ class RequestAttachmentSerializer(serializers.ModelSerializer):
         if obj.file:
             request = self.context.get('request')
             if request:
-                return request.build_absolute_uri(obj.file.url)
-            return obj.file.url
+                return sign_file_url(request, obj.file)
+            return sign_file_url(None, obj.file)
         return None
 
 
@@ -321,14 +322,15 @@ class RequestCreateSerializer(serializers.ModelSerializer):
         ids = list(dict.fromkeys(value))
         if not ids:
             return ids
-        found = {s.id: s for s in Student.all_objects.filter(id__in=ids)}
+        found = {s.id: s for s in Student.objects.filter(id__in=ids)}
         if len(found) != len(ids):
             raise serializers.ValidationError('One or more students were not found.')
         ensure_same_organization(request, *found.values())
         profile = getattr(user, 'profile', None)
         if role == 'parent':
             record = getattr(profile, 'parent_record', None)
-            own = set(record.students.values_list('id', flat=True)) if record else set()
+            from academics.models_safety import students_of_parent_profile
+            own = set(students_of_parent_profile(profile).values_list('id', flat=True)) if record else set()
             if not set(ids) <= own:
                 raise serializers.ValidationError('You can only submit requests for your own children.')
         elif role == 'student':
@@ -359,7 +361,7 @@ class RequestCreateSerializer(serializers.ModelSerializer):
 
         # Add students (ManyToMany relationship)
         if student_ids:
-            students = Student.all_objects.filter(id__in=student_ids)
+            students = Student.objects.filter(id__in=student_ids)
             request_obj.students.set(students)
 
         # Create approval records if workflow exists

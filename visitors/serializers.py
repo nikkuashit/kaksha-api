@@ -2,6 +2,7 @@
 Visitor Management Serializers
 """
 
+from kaksha.serializer_fields import SignedImageField
 from rest_framework import serializers
 from .models import VisitorPurpose, Visitor, VisitorPass, VisitorFeedback
 from hr.models import EmployeeProfile
@@ -158,7 +159,7 @@ class VisitorPassDetailSerializer(serializers.ModelSerializer):
 
 class VisitorPassCheckInSerializer(serializers.Serializer):
     """Serializer for check-in action."""
-    photo = serializers.ImageField(required=False, allow_null=True, validators=[image_upload_validator])
+    photo = SignedImageField(required=False, allow_null=True, validators=[image_upload_validator])
     items_brought_in = serializers.CharField(required=False, allow_blank=True)
     vehicle_number = serializers.CharField(max_length=20, required=False, allow_blank=True)
     vehicle_type = serializers.CharField(max_length=50, required=False, allow_blank=True)
@@ -187,7 +188,7 @@ class QuickCheckInSerializer(serializers.Serializer):
     visitor_name = serializers.CharField(max_length=200)
     visitor_phone = serializers.CharField(max_length=15)
     visitor_email = serializers.EmailField(required=False, allow_blank=True)
-    visitor_photo = serializers.ImageField(required=False, allow_null=True, validators=[image_upload_validator])
+    visitor_photo = SignedImageField(required=False, allow_null=True, validators=[image_upload_validator])
 
     # ID Proof
     id_proof_type = serializers.ChoiceField(choices=Visitor.ID_PROOF_TYPES)

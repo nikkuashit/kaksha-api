@@ -27,8 +27,15 @@ def scoped_topic(organization, topic):
 
 def parent_user_ids_of_students(students):
     """User ids of parents linked to the given Student queryset."""
+    # Only guardians who still have portal access to the child (not ended, not revoked).
+    from academics.models import StudentParent
+    from academics.models_safety import relationship_active_q
+    parent_ids = StudentParent.objects.filter(
+        relationship_active_q(), portal_access=True, student__in=students,
+        student__deleted_at__isnull=True,
+    ).values('parent_id')
     return list(
-        Parent.all_objects.filter(students__in=students, user_profile__isnull=False)
+        Parent.all_objects.filter(pk__in=parent_ids, user_profile__isnull=False, deleted_at__isnull=True)
         .values_list('user_profile__user_id', flat=True).distinct()
     )
 
@@ -48,7 +55,8 @@ def parent_children(user):
     profile = getattr(user, 'profile', None)
     if profile is None:
         return Student.all_objects.none()
-    return Student.all_objects.filter(parents_list__user_profile=profile).distinct()
+    from academics.models_safety import students_of_parent_profile
+    return students_of_parent_profile(profile)
 
 
 def parent_class_topics(user):

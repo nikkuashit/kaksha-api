@@ -503,7 +503,10 @@ def validate_rows(organization, rows, update_existing=False):
         if r.errors:
             r.action = 'error' if r.action in ('create', 'update') else r.action
 
+    from .duplicates import annotate_import_rows
+    possible_duplicates = annotate_import_rows(organization, results)
     summary = _summarise(results, new_parent_keys, existing_parent_ids)
+    summary['possible_duplicates'] = possible_duplicates
     return results, summary
 
 

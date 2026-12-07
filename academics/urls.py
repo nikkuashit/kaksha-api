@@ -120,7 +120,30 @@ from .views_student_portal import (
     StudentPortalSubmitView, StudentPortalAchievementsView,
 )
 
+from .views_duplicates import CheckDuplicatesView
+
+from .views_guardians import (
+    StudentGuardiansView, GuardianDetailView, GuardianReorderView, GuardianEndView,
+    GuardianRestoreView, GuardianRestrictionView, PickupSummaryView, StudentAlertsView,
+    CustomAlertListView, CustomAlertDetailView,
+)
+
+_S = 'students/<uuid:student_id>/'
+
 urlpatterns = [
+    # Guardian safety and student alerts (before the router so they are matched first)
+    path(_S + 'guardians/', StudentGuardiansView.as_view(), name='student-guardians'),
+    path(_S + 'guardians/reorder/', GuardianReorderView.as_view(), name='student-guardians-reorder'),
+    path(_S + 'guardians/<uuid:guardian_id>/', GuardianDetailView.as_view(), name='student-guardian-detail'),
+    path(_S + 'guardians/<uuid:guardian_id>/end/', GuardianEndView.as_view(), name='student-guardian-end'),
+    path(_S + 'guardians/<uuid:guardian_id>/restore/', GuardianRestoreView.as_view(), name='student-guardian-restore'),
+    path(_S + 'guardians/<uuid:guardian_id>/restriction/', GuardianRestrictionView.as_view(),
+         name='student-guardian-restriction'),
+    path(_S + 'pickup-summary/', PickupSummaryView.as_view(), name='student-pickup-summary'),
+    path(_S + 'alerts/', StudentAlertsView.as_view(), name='student-alerts'),
+    path(_S + 'custom-alerts/', CustomAlertListView.as_view(), name='student-custom-alerts'),
+    path(_S + 'custom-alerts/<uuid:alert_id>/', CustomAlertDetailView.as_view(), name='student-custom-alert-detail'),
+    path('students/check-duplicates/', CheckDuplicatesView.as_view(), name='student-check-duplicates'),
     # A student's own profile. Must come before the router, whose students/<pk>/ route would swallow 'me'.
     path('students/me/', StudentSelfView.as_view(), name='student-self'),
     path('student-portal/home/', StudentPortalHomeView.as_view(), name='student-portal-home'),

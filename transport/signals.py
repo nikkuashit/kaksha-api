@@ -152,9 +152,15 @@ def get_parent_device_tokens_for_student(student, notify_type='arrival'):
 
     try:
         # Get parent user profiles linked to this student
+        from academics.models import StudentParent
+        from academics.models_safety import relationship_active_q
+        linked_parents = StudentParent.objects.filter(
+            relationship_active_q(), student=student, portal_access=True,
+            parent__deleted_at__isnull=True,
+        ).values('parent_id')
         parent_profiles = UserProfile.objects.filter(
             role='parent',
-            parent_record__students=student
+            parent_record__in=linked_parents
         ).select_related('user').distinct()
 
         for profile in parent_profiles:

@@ -21,6 +21,7 @@ Rules
 - Section and subject cannot be changed after creation (delete and recreate instead).
 - The model has no allow_late flag, so none is offered; a late hand-in is recorded as 'late'.
 """
+from kaksha.private_files import sign_file_url
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Count, Exists, IntegerField, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
@@ -62,7 +63,7 @@ def can_teach(profile, section_id, subject_id):
 
 
 def _annotate_counts(qs):
-    students = (Student.all_objects.filter(current_section=OuterRef('section'), status='active')
+    students = (Student.all_objects.filter(current_section=OuterRef('section'), status='active', deleted_at__isnull=True)
                 .order_by().values('current_section').annotate(c=Count('pk')).values('c'))
     submitted = (HomeworkSubmission.objects.filter(homework=OuterRef('pk'), status__in=SUBMITTED,
                                                       student__current_section=OuterRef('section'),
@@ -179,9 +180,11 @@ class StaffHomeworkViewSet(TenantScopedViewSetMixin, viewsets.GenericViewSet):
         """Tell the section's students and their parents. Never breaks the request."""
         try:
             from notifications.push import notify_and_push
-            students = Student.all_objects.filter(organization=org, current_section=hw.section, status='active')
+            students = Student.objects.filter(organization=org, current_section=hw.section, status='active')
             ids = set(students.filter(user_profile__isnull=False).values_list('user_profile__user_id', flat=True))
+            from .models_safety import relationship_active_q
             ids |= set(StudentParent.objects.filter(
+                relationship_active_q(), portal_access=True, parent__deleted_at__isnull=True,
                 student__in=students, parent__organization=org, parent__is_active=True,
                 parent__user_profile__isnull=False,
             ).values_list('parent__user_profile__user_id', flat=True))
@@ -270,7 +273,7 @@ class StaffHomeworkViewSet(TenantScopedViewSetMixin, viewsets.GenericViewSet):
         hw = self._get(pk)
         self._check_read(hw)
         org = require_organization(request)
-        students = list(Student.all_objects.filter(organization=org, current_section=hw.section_id, status='active'))
+        students = list(Student.objects.filter(organization=org, current_section=hw.section_id, status='active'))
         subs = {s.student_id: s for s in HomeworkSubmission.objects.filter(homework=hw)}
 
         def key(s):
@@ -297,7 +300,7 @@ class StaffHomeworkViewSet(TenantScopedViewSetMixin, viewsets.GenericViewSet):
                 'status': state,
                 'submission_id': str(sub.pk) if sub else None,
                 'submitted_at': sub.submitted_at if sub and state != 'not_submitted' else None,
-                'file_url': request.build_absolute_uri(sub.submission_file.url) if sub and sub.submission_file else None,
+                'file_url': sign_file_url(request, sub.submission_file) if sub and sub.submission_file else None,
                 'submission_text': sub.submission_text if sub else '',
                 'marks_obtained': sub.marks_obtained if graded else None,
                 'max_marks': sub.max_marks if graded else None,

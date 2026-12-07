@@ -27,7 +27,7 @@ from .serializers import (
 
 
 def _pricing_response_for(organization):
-    student_count = Student.all_objects.filter(
+    student_count = Student.objects.filter(
         organization=organization, status='active'
     ).count()
     return calculate_pricing(student_count)

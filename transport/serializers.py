@@ -2,6 +2,7 @@
 Serializers for Transport App - Vehicles, Drivers, Routes, Bus Stops
 """
 
+from kaksha.private_files import sign_file_url
 from rest_framework import serializers
 
 from hr.serializers import OrgUniqueMixin
@@ -685,7 +686,7 @@ class RouteStudentSerializer(serializers.Serializer):
         if hasattr(obj, 'photo') and obj.photo:
             request = self.context.get('request')
             if request:
-                return request.build_absolute_uri(obj.photo.url)
+                return sign_file_url(request, obj.photo)
         return None
 
     def get_parent_phone(self, obj):

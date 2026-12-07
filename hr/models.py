@@ -21,6 +21,7 @@ from django.core.validators import MinValueValidator, MaxValueValidator
 from django.core.exceptions import ValidationError
 
 from tenants.models import TenantScopedModel
+from academics.soft_delete import SoftDeleteFields, SoftDeleteTenantManager
 
 
 class Department(TenantScopedModel):
@@ -90,7 +91,7 @@ class Designation(TenantScopedModel):
         return f"{self.name} (Level {self.level})"
 
 
-class EmployeeProfile(TenantScopedModel):
+class EmployeeProfile(TenantScopedModel, SoftDeleteFields):
     """
     Extended employee profile linking UserProfile with HR data.
     Manages reporting structure, department assignments, and employment details.
@@ -169,6 +170,9 @@ class EmployeeProfile(TenantScopedModel):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = SoftDeleteTenantManager()
+    all_objects = models.Manager()
 
     class Meta:
         ordering = ['user__first_name', 'user__last_name']

@@ -235,13 +235,16 @@ Check what it would do first: `python manage.py send_fee_reminders --dry-run` (a
 
 ## 6. Media files (student photos, certificates)
 
-Uploads are stored in `~/kaksha-api/media/` and survive deploys. Django does not serve them when `DEBUG=False`, so let the web server do it: in Terminal, link the folder into the API subdomain's document root.
+Uploads are stored in `~/kaksha-api/media/` and survive deploys. **Media is served only through `/files/`**: the API puts signed links like `https://api.../files/<token>/photo.jpg` in its responses. A link works for one file, for one school, and expires after one hour (`PRIVATE_FILE_URL_TTL_SECONDS`, default 3600). The link itself is the credential (browsers cannot send a login header from an `<img>` tag), so treat a freshly issued link like a short-lived password for that file. If a logged-in user of another school opens it, they get 403. Only the school logo and banner (`schools/logos/`, `schools/banners/`, plus `branding/`, `public/`; see `PUBLIC_MEDIA_PATH_PREFIXES`) stay public, via `/media/`. Every other path under `/media/` returns 404. `/files/` is limited to 300 requests/min per IP (`PRIVATE_FILE_RATE`).
+
+**Do NOT link the media folder into the web root.** If an earlier version of this guide had you do that, remove the link once (the real files are not touched, only the link):
 
 ```bash
-ln -s ~/kaksha-api/media ~/<API_DOCROOT>/media      # API_DOCROOT from step 1
+ls -ld ~/<API_DOCROOT>/media          # must show "->": it is the symlink
+rm ~/<API_DOCROOT>/media              # no trailing slash; removes the link only
 ```
 
-This depends on your host's setup. If photos don't show up, check that link first. Be aware that anyone who has a file's URL can open it; there is no login check on media files yet.
+Then deploy and restart the app. Old direct URLs (`/media/students/...`) stop working; API responses already carry the new links. Because links expire after an hour, clients must re-fetch lists/details rather than store photo URLs for days.
 
 ## 7. Check it worked
 
@@ -362,3 +365,16 @@ Add to `.env` one at a time and restart: `SECURE_SSL_REDIRECT=True`, then `SECUR
 | Web page refresh gives 404 | `.htaccess` was not uploaded (hidden file) or `mod_rewrite` is off |
 | Changes don't show after a deploy | `touch ~/kaksha-api/tmp/restart.txt`; for the web app, hard-refresh (the HTML is never cached, the JS files are) |
 | Sign-in works but every page then answers "password change required" | The user's profile still has the first-login password change pending. The web and mobile apps send them to the change-password page automatically; the API blocks everything else until it is done |
+
+## Audit log retention
+
+Every school keeps an append-only audit trail (`/tenants/audit-log/`, school admins only): record
+changes to students, fees, marks, attendance, roles, certificates and so on, plus sign-ins,
+failed sign-ins and password changes. The demo school is not audited.
+
+- Retention defaults to 730 days (`AUDIT_RETENTION_DAYS` in `.env`).
+- Purge old rows (dry run without `--yes`; this is the only way rows are ever deleted):
+  `python manage.py purge_audit_log --older-than-days 730 --yes`
+- Suggested monthly cron: `0 3 1 * * cd ~/kaksha-api && ~/venv/bin/python manage.py purge_audit_log --yes`
+- Set `AUDIT_TRUST_X_FORWARDED_FOR=True` only if a proxy you control sets `X-Forwarded-For`;
+  otherwise the recorded IP is the connection address.

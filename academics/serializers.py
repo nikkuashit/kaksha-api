@@ -2,6 +2,7 @@
 Serializers for Academics App - Students, Classes, Academic Years
 """
 
+from kaksha.private_files import sign_file_url
 from datetime import datetime
 from rest_framework import serializers
 from django.contrib.auth.models import User
@@ -107,7 +108,7 @@ class StudentListSerializer(serializers.ModelSerializer):
             'id', 'admission_number', 'roll_number', 'first_name', 'last_name',
             'full_name', 'username', 'current_section', 'section_name',
             'academic_year', 'academic_year_name', 'gender', 'status',
-            'photo', 'current_photo', 'photo_pending_approval', 'created_at'
+            'photo', 'current_photo', 'photo_pending_approval', 'created_at', 'deleted_at'
         ]
 
     def get_full_name(self, obj):
@@ -132,9 +133,9 @@ class StudentListSerializer(serializers.ModelSerializer):
         image_url = None
         if photo.image:
             if request:
-                image_url = request.build_absolute_uri(photo.image.url)
+                image_url = sign_file_url(request, photo.image)
             else:
-                image_url = photo.image.url
+                image_url = sign_file_url(None, photo.image)
 
         return {
             'id': str(photo.id),
@@ -163,9 +164,9 @@ class StudentDetailSerializer(serializers.ModelSerializer):
             'address_line1', 'address_line2', 'city', 'state', 'country', 'postal_code',
             'admission_date', 'blood_group', 'photo', 'current_photo',
             'has_current_photo', 'photo_pending_approval', 'status',
-            'must_change_password', 'created_at', 'updated_at'
+            'must_change_password', 'created_at', 'updated_at', 'deleted_at'
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'created_at', 'updated_at', 'deleted_at']
 
     def get_full_name(self, obj):
         return f"{obj.first_name} {obj.last_name}"
@@ -203,9 +204,9 @@ class StudentDetailSerializer(serializers.ModelSerializer):
         image_url = None
         if photo.image:
             if request:
-                image_url = request.build_absolute_uri(photo.image.url)
+                image_url = sign_file_url(request, photo.image)
             else:
-                image_url = photo.image.url
+                image_url = sign_file_url(None, photo.image)
 
         return {
             'id': str(photo.id),
@@ -572,9 +573,9 @@ class ParentSerializer(serializers.ModelSerializer):
             'organization_name', 'address_line1', 'address_line2',
             'city', 'state', 'country', 'postal_code', 'photo',
             'is_primary_contact', 'is_active', 'student_names',
-            'created_at', 'updated_at'
+            'created_at', 'updated_at', 'deleted_at'
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'created_at', 'updated_at', 'deleted_at']
 
     def get_full_name(self, obj):
         return f"{obj.first_name} {obj.last_name}"
@@ -1035,6 +1036,17 @@ class StudentMarkCreateUpdateSerializer(serializers.ModelSerializer):
                 validated_data['entered_by'] = request.user.profile
             except Exception:
                 pass
+        # A soft-deleted mark for the same exam/student is revived instead of colliding with it
+        gone = StudentMark.all_objects.filter(
+            exam=validated_data.get('exam'), student=validated_data.get('student'),
+            deleted_at__isnull=False).first()
+        if gone is not None:
+            gone.deleted_at = None
+            gone.deleted_by = None
+            for key, value in validated_data.items():
+                setattr(gone, key, value)
+            gone.save()
+            return gone
         return super().create(validated_data)
 
     def update(self, instance, validated_data):
@@ -2975,8 +2987,8 @@ class StudentPhotoListSerializerEnhanced(serializers.ModelSerializer):
         if obj.image:
             request = self.context.get('request')
             if request:
-                return request.build_absolute_uri(obj.image.url)
-            return obj.image.url
+                return sign_file_url(request, obj.image)
+            return sign_file_url(None, obj.image)
         return None
 
 
@@ -3050,8 +3062,8 @@ class StudentPhotoDetailSerializerEnhanced(serializers.ModelSerializer):
         if obj.image:
             request = self.context.get('request')
             if request:
-                return request.build_absolute_uri(obj.image.url)
-            return obj.image.url
+                return sign_file_url(request, obj.image)
+            return sign_file_url(None, obj.image)
         return None
 
 
@@ -3271,9 +3283,9 @@ class StudentSerializerEnhanced(serializers.ModelSerializer):
         image_url = None
         if photo.image:
             if request:
-                image_url = request.build_absolute_uri(photo.image.url)
+                image_url = sign_file_url(request, photo.image)
             else:
-                image_url = photo.image.url
+                image_url = sign_file_url(None, photo.image)
 
         return {
             'id': str(photo.id),
@@ -3945,9 +3957,9 @@ class SeatingAssignmentSerializer(serializers.ModelSerializer):
         if photo and photo.image:
             request = self.context.get('request')
             if request:
-                photo_url = request.build_absolute_uri(photo.image.url)
+                photo_url = sign_file_url(request, photo.image)
             else:
-                photo_url = photo.image.url
+                photo_url = sign_file_url(None, photo.image)
         return {
             'id': str(obj.student.id),
             'first_name': obj.student.first_name,

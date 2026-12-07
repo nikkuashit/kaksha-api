@@ -20,7 +20,7 @@ def student_saved(sender, instance, created, raw=False, **kwargs):
         if created:
             if instance.status == 'active':
                 services.issue_card(instance)
-        elif instance.status in INACTIVE_STATUSES:
+        elif instance.status in INACTIVE_STATUSES or getattr(instance, 'deleted_at', None):
             from .models import IDCard
             for card in IDCard.all_objects.filter(student=instance, status__in=IDCard.ACTIVE_STATUSES):
                 services.revoke(card)

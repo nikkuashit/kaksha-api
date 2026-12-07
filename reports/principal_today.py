@@ -407,7 +407,7 @@ def _week_section(org, today, unpaid):
     events.sort(key=lambda e: e['date'])
 
     since = today - timedelta(days=WEEK_DAYS - 1)
-    admissions = Student.all_objects.filter(organization=org).aggregate(
+    admissions = Student.objects.filter(organization=org).aggregate(
         week=Count('id', filter=Q(admission_date__gte=since, admission_date__lte=today)),
     )['week']
     return {

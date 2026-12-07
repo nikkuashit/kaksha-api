@@ -9,6 +9,7 @@ API ViewSets for HR management:
 - Leave Requests (Staff apply, Managers approve)
 """
 
+from academics.soft_delete import SoftDeleteActionsMixin, deleted_mode
 from tenants.mixins import (
     FeatureGatedViewSetMixin,
     TenantScopedViewSetMixin,
@@ -322,11 +323,14 @@ class DesignationViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
 # EMPLOYEE PROFILE VIEWSET
 # =============================================================================
 
-class EmployeeProfileViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ModelViewSet):
+class EmployeeProfileViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, FeatureGatedViewSetMixin,
+                             viewsets.ModelViewSet):
     required_feature = 'hr'
     """
-    ViewSet for managing employee profiles.
+    ViewSet for managing employee profiles. DELETE is a soft delete (deleted_at); POST <id>/restore/
+    undoes it. Deleted staff are hidden unless an admin passes ?include_deleted=1 / ?only_deleted=1.
     """
+    soft_delete_label = 'employee'
     queryset = EmployeeProfile.all_objects.select_related(
         'user', 'department', 'designation', 'reports_to'
     )
@@ -351,6 +355,11 @@ class EmployeeProfileViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin,
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        mode = deleted_mode(self.request, self.action)
+        if mode is None:
+            queryset = queryset.filter(deleted_at__isnull=True)
+        elif mode == 'only':
+            queryset = queryset.filter(deleted_at__isnull=False)
 
         # Filter by department
         department_id = self.request.query_params.get('department')
@@ -366,7 +375,7 @@ class EmployeeProfileViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin,
         status_param = self.request.query_params.get('status')
         if status_param:
             queryset = queryset.filter(employment_status=status_param)
-        else:
+        elif self.action != 'restore' and mode != 'only':
             # Default to active employees
             queryset = queryset.filter(employment_status='active')
 
