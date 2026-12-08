@@ -8,8 +8,9 @@ This module handles:
 - Bypass logic for Principal/Super Admin
 """
 
+import random
 import uuid
-from django.db import models
+from django.db import IntegrityError, models, transaction
 from django.contrib.auth.models import User
 
 from tenants.models import TenantScopedModel
@@ -377,16 +378,35 @@ class Request(TenantScopedModel):
     def __str__(self):
         return f"{self.request_number} - {self.title}"
 
+    def _new_request_number(self, attempt):
+        from django.utils import timezone
+        prefix = self.request_type.slug[:3].upper() if self.request_type_id else 'REQ'
+        timestamp = timezone.now().strftime('%Y%m%d')
+        # Four digits normally; widen once the day's short space looks crowded.
+        low, high = (1000, 9999) if attempt < 5 else (100000, 999999)
+        return f"{prefix}-{timestamp}-{random.randint(low, high)}"
+
     def save(self, *args, **kwargs):
-        # Generate request number if not set
-        if not self.request_number:
-            from django.utils import timezone
-            import random
-            prefix = self.request_type.slug[:3].upper() if self.request_type else 'REQ'
-            timestamp = timezone.now().strftime('%Y%m%d')
-            random_suffix = str(random.randint(1000, 9999))
-            self.request_number = f"{prefix}-{timestamp}-{random_suffix}"
-        super().save(*args, **kwargs)
+        # Generate a request number if not set. Numbers are random, so two requests can pick
+        # the same one: check first, and retry (inside a savepoint) if the unique index
+        # still rejects the insert (a concurrent request took it).
+        if self.request_number:
+            return super().save(*args, **kwargs)
+        attempts = 15
+        for attempt in range(attempts):
+            number = self._new_request_number(attempt)
+            if Request.all_objects.filter(request_number=number).exists():
+                continue
+            self.request_number = number
+            try:
+                with transaction.atomic():
+                    return super().save(*args, **kwargs)
+            except IntegrityError:
+                if not Request.all_objects.filter(request_number=number).exists():
+                    self.request_number = ''
+                    raise
+                self.request_number = ''
+        raise IntegrityError('Could not allocate a unique request number.')
 
 
 class RequestApproval(models.Model):
@@ -626,19 +646,18 @@ class RequestHistory(models.Model):
 def can_bypass_approval(user):
     """
     Check if user can bypass all approval steps.
-    Returns True for Super Admin and Principal (school_admin).
+    Returns True for Super Admin and Principal (school_admin), using the effective role
+    (a group_admin acting inside a school counts as school_admin; a Django superuser
+    without a profile counts as super_admin).
     """
-    if not hasattr(user, 'profile'):
-        return False
-
-    bypass_roles = ['super_admin', 'school_admin']  # Principal = school_admin
-    return user.profile.role in bypass_roles
+    from accounts.permissions import get_role
+    return get_role(user) in ('super_admin', 'school_admin')
 
 
 def process_bypass(request_obj, user, reason=''):
     """
     Process bypass for a request.
-    Marks all pending approvals and clearances as bypassed.
+    Marks all unresolved approvals and clearances (pending, or denied) as bypassed.
     """
     from django.utils import timezone
 
@@ -646,44 +665,49 @@ def process_bypass(request_obj, user, reason=''):
         raise PermissionError("User does not have bypass privileges")
 
     now = timezone.now()
+    who = user.get_full_name() or user.username
 
-    # Mark request as bypassed
-    request_obj.is_bypassed = True
-    request_obj.bypassed_by = user
-    request_obj.bypassed_at = now
-    request_obj.bypass_reason = reason
-    request_obj.status = 'approved'
-    request_obj.save()
+    with transaction.atomic():
+        previous_status = request_obj.status
 
-    # Mark all pending approvals as bypassed
-    request_obj.approvals.filter(status='pending').update(
-        status='bypassed',
-        approved_by=user,
-        actioned_at=now,
-        comments=f"Bypassed by {user.get_full_name() or user.username}: {reason}"
-    )
+        # Mark request as bypassed
+        request_obj.is_bypassed = True
+        request_obj.bypassed_by = user
+        request_obj.bypassed_at = now
+        request_obj.bypass_reason = reason
+        request_obj.status = 'approved'
+        request_obj.completed_at = now
+        request_obj.save()
 
-    # Mark all pending clearances as bypassed
-    request_obj.clearances.filter(status='pending').update(
-        status='bypassed',
-        cleared_by=user,
-        actioned_at=now,
-        verification_notes=f"Bypassed by {user.get_full_name() or user.username}: {reason}"
-    )
+        # Mark all pending approvals as bypassed
+        request_obj.approvals.filter(status='pending').update(
+            status='bypassed',
+            approved_by=user,
+            actioned_at=now,
+            comments=f"Bypassed by {who}: {reason}"
+        )
 
-    # Create history entry
-    RequestHistory.objects.create(
-        request=request_obj,
-        action='bypassed',
-        action_by=user,
-        previous_status='pending_approval',
-        new_status='approved',
-        details={
-            'bypass_reason': reason,
-            'approvals_bypassed': request_obj.approvals.filter(status='bypassed').count(),
-            'clearances_bypassed': request_obj.clearances.filter(status='bypassed').count(),
-        },
-        comments=reason
-    )
+        # Mark all unresolved clearances (pending or denied) as bypassed
+        request_obj.clearances.filter(status__in=('pending', 'not_cleared')).update(
+            status='bypassed',
+            cleared_by=user,
+            actioned_at=now,
+            verification_notes=f"Bypassed by {who}: {reason}"
+        )
+
+        # Create history entry
+        RequestHistory.objects.create(
+            request=request_obj,
+            action='bypassed',
+            action_by=user,
+            previous_status=previous_status,
+            new_status='approved',
+            details={
+                'bypass_reason': reason,
+                'approvals_bypassed': request_obj.approvals.filter(status='bypassed').count(),
+                'clearances_bypassed': request_obj.clearances.filter(status='bypassed').count(),
+            },
+            comments=reason
+        )
 
     return request_obj

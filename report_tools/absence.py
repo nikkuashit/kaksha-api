@@ -19,11 +19,13 @@ Definitions
 * chronic            marked_days >= min_marked_days AND (absent_percent >= chronic_percent
                      OR absent_days >= chronic_days); a rule set to 0 is switched off.
 """
+import math
 import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
 from django.core.cache import cache
+from django.db import IntegrityError, transaction
 
 from academics import attendance_modes as am
 from academics.models import Attendance, Student
@@ -46,7 +48,12 @@ def get_settings(org, create=False):
     if row is None:
         row = AbsenceReportSettings(organization=org)
         if create:
-            row.save()
+            # two first PUTs at once: the unique constraint makes the loser fail, so it re-reads the winner's row
+            try:
+                with transaction.atomic():
+                    row.save()
+            except IntegrityError:
+                row = AbsenceReportSettings.all_objects.get(organization=org)
     return row
 
 
@@ -60,10 +67,14 @@ def _parse_date(value, name):
 def _num(value, name, cast, lo, hi):
     try:
         out = cast(value)
+        if isinstance(out, (Decimal, float)) and not math.isfinite(out):
+            raise ValueError('not finite')  # NaN / Infinity
+        if out < lo or out > hi:
+            raise ReportParamError(f'{name} must be between {lo} and {hi}')
+    except ReportParamError:
+        raise
     except (TypeError, ValueError, ArithmeticError):
         raise ReportParamError(f'{name} must be a number')
-    if out < lo or out > hi:
-        raise ReportParamError(f'{name} must be between {lo} and {hi}')
     return out
 
 

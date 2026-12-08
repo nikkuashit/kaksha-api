@@ -1,6 +1,7 @@
 """Helpers shared by the students and parents datasets (not a dataset). Reuses academics.student_import."""
 import re
-from datetime import datetime
+
+from django.utils import timezone
 
 from academics import student_import as si
 from academics.models import Student
@@ -54,7 +55,7 @@ def students_by_admission(ctx, admissions):
 
 
 def credentials_filename():
-    return f'parent-logins-{datetime.now().strftime("%Y%m%d-%H%M")}.csv'
+    return f'parent-logins-{timezone.localtime().strftime("%Y%m%d-%H%M")}.csv'
 
 
 def declare_credentials(ctx):

@@ -53,7 +53,7 @@ class BehaviourEntryViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     http_method_names = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options']
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = super().get_queryset().filter(student__deleted_at__isnull=True)
         user = self.request.user
         if not is_counsellor_or_admin(user):
             qs = qs.exclude(entry_type='counsellor').filter(
@@ -100,6 +100,21 @@ class BehaviourEntryViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         self._check_owner(instance)
         soft_delete_instance(self.request, instance, 'behaviour_entry')
 
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        # Same read-audit as retrieve, once per request: how many of the returned entries are
+        # sensitive (counsellor sessions or entries holding private notes). Counts only, no ids/text.
+        rows = response.data.get('results', []) if isinstance(response.data, dict) else response.data
+        ids = [r.get('id') for r in rows if isinstance(r, dict) and r.get('id')]
+        if ids:
+            sensitive = BehaviourEntry.objects.filter(pk__in=ids).filter(
+                Q(entry_type='counsellor') | ~Q(private_notes='')).count()
+            if sensitive:
+                record_audit(request, require_organization(request), 'view_behaviour',
+                             ('conduct.BehaviourEntry', '', 'behaviour entries list'),
+                             extra={'scope': 'list', 'sensitive_entries': sensitive, 'returned_entries': len(ids)})
+        return response
+
     def retrieve(self, request, *args, **kwargs):
         entry = self.get_object()
         if entry.entry_type == 'counsellor' or entry.private_notes:
@@ -130,7 +145,7 @@ class FollowUpSummaryView(APIView):
 
     def get(self, request):
         org = require_organization(request)
-        qs = BehaviourEntry.objects.filter(organization=org)
+        qs = BehaviourEntry.objects.filter(organization=org, student__deleted_at__isnull=True)
         if not is_counsellor_or_admin(request.user):
             qs = qs.exclude(entry_type='counsellor').filter(
                 student__current_section_id__in=teacher_section_ids(request.user))

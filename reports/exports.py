@@ -14,10 +14,12 @@ import uuid
 from datetime import datetime
 
 from django.http import HttpResponse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
 
 from accounts.permissions import is_school_admin
+from kaksha.csv_safe import safe_cell, safe_sheet_title
 
 from .views import (
     AcademicReportViewSet, AttendanceReportViewSet, FeeReportViewSet, ReportsViewSet, StudentReportViewSet,
@@ -143,7 +145,7 @@ def _render_csv(title, rows):
     if rows:
         writer = csv.DictWriter(buf, fieldnames=list(rows[0].keys()))
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows([{k: safe_cell(v) for k, v in r.items()} for r in rows])
     return buf.getvalue().encode('utf-8')
 
 
@@ -152,14 +154,14 @@ def _render_excel(title, rows):
     from openpyxl.styles import Font
     wb = Workbook()
     ws = wb.active
-    ws.title = title[:31]
+    ws.title = safe_sheet_title(title)
     if rows:
         headers = list(rows[0].keys())
         ws.append(headers)
         for cell in ws[1]:
             cell.font = Font(bold=True)
         for r in rows:
-            ws.append(['' if r.get(h) is None else str(r.get(h)) for h in headers])
+            ws.append([safe_cell('' if r.get(h) is None else str(r.get(h))) for h in headers])
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
@@ -180,7 +182,7 @@ def _render_pdf(title, rows):
     cell.leading = 9
     story = [
         Paragraph(escape(str(title)), styles['Title']),
-        Paragraph(f'Generated {datetime.now():%Y-%m-%d %H:%M} - {len(rows)} rows', styles['Normal']),
+        Paragraph(f'Generated {timezone.localtime():%Y-%m-%d %H:%M} - {len(rows)} rows', styles['Normal']),
         Spacer(1, 10),
     ]
     if rows:

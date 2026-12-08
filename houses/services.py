@@ -20,7 +20,7 @@ def leaderboard(organization, date_from=None, date_to=None):
         total_points=Sum('point_entries__points', filter=entry_filter),
     )
     # Counted apart: joining members and entries in one query multiplies the sums.
-    member_counts = dict(StudentHouse.all_objects.filter(organization=organization)
+    member_counts = dict(StudentHouse.all_objects.filter(organization=organization, student__deleted_at__isnull=True)
                          .values_list('house_id').annotate(n=Count('id')))
     rows = [{
         'id': str(h.pk), 'name': h.name, 'colour': h.colour, 'motto': h.motto,
@@ -45,7 +45,8 @@ def auto_assign(organization, students, houses, seed=None, by_gender=True):
     houses = list(houses)
     counts = defaultdict(lambda: defaultdict(int))  # bucket -> house_id -> n
     totals = defaultdict(int)
-    for sh in StudentHouse.all_objects.filter(organization=organization, house__in=houses).select_related('student'):
+    for sh in StudentHouse.all_objects.filter(
+            organization=organization, house__in=houses, student__deleted_at__isnull=True).select_related('student'):
         counts[sh.student.gender if by_gender else 'all'][sh.house_id] += 1
         totals[sh.house_id] += 1
     students = list(students)
@@ -70,10 +71,10 @@ def publish_results(event, awarded_by=None):
     """
     event.point_entries.all().delete()
     scheme = {str(k): int(v) for k, v in (event.points_scheme or {}).items()}
-    awarded, no_house = [], []
+    awarded, no_house, inactive_house = [], [], []
     houses = {sh.student_id: sh.house for sh in StudentHouse.all_objects.filter(
         student__in=event.entries.values('student')).select_related('house')}
-    for entry in event.entries.select_related('student'):
+    for entry in event.entries.filter(student__deleted_at__isnull=True).select_related('student'):
         if entry.position:
             pts = scheme.get(str(entry.position), 0)
             reason = f"{event.name}: position {entry.position}"
@@ -86,6 +87,9 @@ def publish_results(event, awarded_by=None):
         if house is None:
             no_house.append(str(entry.student_id))
             continue
+        if not house.is_active:
+            inactive_house.append(str(entry.student_id))
+            continue
         HousePointEntry.objects.create(
             organization=event.organization, house=house, points=pts, reason=reason,
             date=event.date, event=event, student=entry.student, awarded_by=awarded_by)
@@ -93,4 +97,5 @@ def publish_results(event, awarded_by=None):
     event.results_published = True
     event.save(update_fields=['results_published', 'updated_at'])
     return {'awarded': awarded, 'students_without_house': no_house,
+            'students_in_inactive_house': inactive_house,
             'total_points': sum(a['points'] for a in awarded)}

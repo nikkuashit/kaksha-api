@@ -1,8 +1,11 @@
 """CSV / Excel / PDF output for header + rows tables, with an optional PDF watermark."""
 import csv
 import io
-from datetime import datetime
 from xml.sax.saxutils import escape
+
+from django.utils import timezone
+
+from kaksha.csv_safe import safe_cell, safe_sheet_title
 
 FORMATS = ('pdf', 'excel', 'csv')
 CONTENT = {
@@ -14,19 +17,8 @@ WATERMARK_MAX = 60
 
 
 def _safe(value):
-    """Cell text; guards CSV/Excel formula injection."""
-    if value is None:
-        return ''
-    s = str(value)
-    return "'" + s if s[:1] in ('=', '+', '-', '@') and not _is_number(s) else s
-
-
-def _is_number(s):
-    try:
-        float(s)
-        return True
-    except ValueError:
-        return False
+    """Cell value; guards CSV/Excel formula injection (shared guard in kaksha.csv_safe)."""
+    return safe_cell(value)
 
 
 def clean_watermark(raw, school_name='', user_name='', today=None):
@@ -34,7 +26,7 @@ def clean_watermark(raw, school_name='', user_name='', today=None):
     if not isinstance(raw, dict) or not raw.get('enabled'):
         return {}
     text = str(raw.get('text') or '').strip()[:WATERMARK_MAX] or (school_name or 'CONFIDENTIAL')
-    today = today or datetime.now()
+    today = today or timezone.localtime()
     return {'enabled': True, 'text': text, 'user': user_name, 'date': today.strftime('%Y-%m-%d')}
 
 
@@ -52,7 +44,7 @@ def render_excel(title, headers, rows, watermark=None):
     from openpyxl.styles import Font
     wb = Workbook()
     ws = wb.active
-    ws.title = (title or 'Report')[:31].replace('/', '-').replace(':', '-')
+    ws.title = safe_sheet_title(title)
     ws.append([_safe(h) for h in headers])
     for cell in ws[1]:
         cell.font = Font(bold=True)
@@ -78,7 +70,7 @@ def render_pdf(title, headers, rows, watermark=None):
     cell.leading = 9
     story = [
         Paragraph(escape(title or 'Report'), styles['Title']),
-        Paragraph(f'Generated {datetime.now():%Y-%m-%d %H:%M} - {len(rows)} rows', styles['Normal']),
+        Paragraph(f'Generated {timezone.localtime():%Y-%m-%d %H:%M} - {len(rows)} rows', styles['Normal']),
         Spacer(1, 10),
     ]
     if rows:

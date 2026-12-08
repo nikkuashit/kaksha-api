@@ -4,6 +4,7 @@ Serializers for Academics App - Students, Classes, Academic Years
 
 from kaksha.private_files import sign_file_url
 from datetime import datetime
+from django.utils import timezone
 from rest_framework import serializers
 from django.contrib.auth.models import User
 from django.db import transaction, models as django_models
@@ -263,7 +264,7 @@ def get_current_academic_year(organization=None):
     Get or create the current academic year based on current date.
     Format: YYYY-YYYY+1 (e.g., 2026-2027)
     """
-    today = datetime.now().date()
+    today = timezone.localdate()
     # Academic year typically starts in April/June in India
     # If current month >= June, use current year, else previous year
     if today.month >= 6:
@@ -1330,7 +1331,7 @@ class StudentAdmissionSerializer(serializers.Serializer):
         from .models import SchoolSettings
         from datetime import datetime
 
-        year = datetime.now().year
+        year = timezone.localdate().year
         org = _request_org(self)
         settings = SchoolSettings.all_objects.filter(organization=org).first()
         prefix = settings.admission_number_prefix if settings else 'SVP'

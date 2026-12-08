@@ -11,7 +11,10 @@ from .models import ENTRY_TYPES, SEVERITIES, BehaviourEntry
 
 class _Clean(serializers.CharField):
     def to_internal_value(self, data):
-        return strip_tags(super().to_internal_value(data)).strip()
+        cleaned = strip_tags(super().to_internal_value(data)).strip()
+        if not cleaned and not self.allow_blank:
+            self.fail('blank')  # markup-only text ("<b></b>") is blank once sanitised
+        return cleaned
 
 
 class BehaviourEntrySerializer(serializers.ModelSerializer):
@@ -70,6 +73,9 @@ class BehaviourEntrySerializer(serializers.ModelSerializer):
             if attrs.get('private_notes'):
                 raise serializers.ValidationError(
                     {'private_notes': 'Only counsellors and administrators can write private notes.'})
+            # An empty value from someone who may not write notes is ignored, never saved: it
+            # would wipe the notes a counsellor added.
+            attrs.pop('private_notes', None)
             etype = attrs.get('entry_type') or (self.instance.entry_type if self.instance else None)
             if etype not in STAFF_WRITABLE_TYPES:
                 raise serializers.ValidationError(

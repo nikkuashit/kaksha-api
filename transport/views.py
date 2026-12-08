@@ -1402,8 +1402,7 @@ class BusTrackingViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
             )
 
         # Determine which route to check based on time of day
-        from datetime import datetime
-        current_time = datetime.now().time()
+        current_time = timezone.localtime().time()
         is_morning = current_time.hour < 12
 
         route = assignment.pickup_route if is_morning else assignment.drop_route

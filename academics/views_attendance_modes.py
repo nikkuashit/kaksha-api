@@ -12,6 +12,7 @@ Marking itself (bulk-create / mark-all-present) lives in AttendanceViewSet. The 
 day-status rule is academics.attendance_modes.derive_day_status.
 """
 import csv
+import math
 from collections import defaultdict
 from datetime import timedelta
 
@@ -26,6 +27,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import IsSchoolAdmin, IsStaffOrAdmin, get_role
+from kaksha.csv_safe import safe_cell
 from tenants.audit import record_audit
 from tenants.mixins import require_organization
 
@@ -85,10 +87,7 @@ def _is_admin(request):
 
 
 def _csv_cell(value):
-    text = '' if value is None else str(value)
-    if text[:1] in ('=', '+', '-', '@', '\t', '\r'):
-        return "'" + text
-    return text
+    return safe_cell(value)
 
 
 # --------------------------------------------------------------------------- settings
@@ -428,6 +427,8 @@ class ChronicAbsenceView(APIView):
         try:
             threshold = float(request.query_params.get('threshold_percent') or settings_row.low_attendance_threshold)
             min_days = int(request.query_params.get('min_days') or 10)
+            if not math.isfinite(threshold):
+                raise ValueError('not finite')
         except ValueError:
             raise ValidationError({'detail': 'threshold_percent and min_days must be numbers.'})
 

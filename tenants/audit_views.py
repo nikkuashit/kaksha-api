@@ -11,6 +11,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.renderers import BaseRenderer, JSONRenderer
 
 from accounts.permissions import IsSchoolAdmin, get_group_access_for, is_super_admin
+from kaksha.csv_safe import safe_cell
 
 from .models import AuditLog
 
@@ -131,6 +132,5 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 def _safe_cell(value):
-    """Neutralise spreadsheet formula injection."""
-    s = "" if value is None else str(value)
-    return "'" + s if s[:1] in ("=", "+", "-", "@") else s
+    """Neutralise spreadsheet formula injection (shared guard)."""
+    return safe_cell(value)

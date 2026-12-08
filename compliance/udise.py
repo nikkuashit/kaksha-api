@@ -10,6 +10,7 @@ import csv
 import io
 
 from academics.models import Student, StudentParent
+from kaksha.csv_safe import safe_cell
 
 from .models import StudentStatutoryProfile
 
@@ -185,7 +186,7 @@ def export_xlsx(rows, school_name=''):
     for _, rec, _ in rows:
         ws.append([_safe(rec[k]) for k, _h in COLUMNS])
     about = wb.create_sheet('About')
-    about.append(['School', school_name])
+    about.append(['School', _safe(school_name)])
     about.append(['Notice', EXPORT_NOTICE])
     about.append(['Students', len(rows)])
     out = io.BytesIO()
@@ -194,6 +195,5 @@ def export_xlsx(rows, school_name=''):
 
 
 def _safe(value):
-    """Neutralise spreadsheet formula injection from free-text fields."""
-    value = '' if value is None else str(value)
-    return "'" + value if value[:1] in ('=', '+', '-', '@') and not value[1:2].isdigit() else value
+    """Neutralise spreadsheet formula injection from free-text fields (shared guard)."""
+    return safe_cell(value)

@@ -48,16 +48,17 @@ class SubscriptionSerializer(serializers.ModelSerializer):
 class OrganizationSerializer(serializers.ModelSerializer):
     school = SchoolSerializer(read_only=True)
     subscription = SubscriptionSerializer(read_only=True)
+    group_name = serializers.CharField(source='group.name', read_only=True, default=None)
 
     class Meta:
         model = Organization
         fields = [
             'id', 'name', 'slug', 'domain', 'email', 'phone', 'address',
             'city', 'state', 'country', 'postal_code', 'is_active',
-            'is_verified', 'settings', 'school', 'subscription',
+            'is_verified', 'settings', 'school', 'subscription', 'group', 'group_name',
             'created_at', 'updated_at',
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'group', 'created_at', 'updated_at']
 
 
 def _validate_new_slug(value):

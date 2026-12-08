@@ -166,7 +166,7 @@ def test_failed_job_and_retry(org_a, make_client, studs, monkeypatch):
     monkeypatch.setattr('report_tools.renderers.render', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('boom')))
     call_command('process_report_jobs')
     job = ReportJob.all_objects.get(pk=r.data['id'])
-    assert job.status == 'failed' and 'boom' in job.error
+    assert job.status == 'failed' and 'boom' not in job.error and job.error == jobs.GENERIC_ERROR  # detail stays in the log
     monkeypatch.undo()
     monkeypatch.setattr(jobs, 'INLINE_MAX_ROWS', 1)
     again = c.post(f"/report-tools/jobs/{job.id}/retry/")

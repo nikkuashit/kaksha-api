@@ -222,13 +222,14 @@ class OnboardingRunViewSet(viewsets.ViewSet):
             return _file_error(ImportFileError('File is larger than 5 MB.', status=413, code='file_too_large'))
         filename, data = upload.name[:255], upload.read(parsing.MAX_FILE_BYTES + 1)
         try:
-            parsed = parsing.parse_upload(filename, data, (request.data.get('dataset') or '').strip() or None)
+            dataset_key = str(request.data.get('dataset') or '').strip()[:60]
+            parsed = parsing.parse_upload(filename, data, dataset_key or None)
         except ImportFileError as exc:
             return _file_error(exc)
 
         report = engine.validate(org, request.user, parsed, request)
         run = OnboardingRun(
-            organization=org, created_by=request.user, filename=filename, file_type=parsed.file_type,
+            organization=org, created_by=request.user, filename=filename, dataset=dataset_key, file_type=parsed.file_type,
             file_sha256=hashlib.sha256(data).hexdigest(), file_data=data, status='validated',
             summary=_summary_from(parsed, report),
             row_results={k: [_row_dict(r) for r in d.rows] for k, d in report.datasets.items()},
@@ -326,9 +327,10 @@ class OnboardingRunViewSet(viewsets.ViewSet):
             run.status, run.chunk_started_at = 'committing', now
             run.save(update_fields=['status', 'chunk_started_at', 'valid_only'])
             offset, data, filename = run.next_offset, bytes(run.file_data), run.filename
+            dataset_key = run.dataset or None
 
         try:
-            parsed = parsing.parse_upload(filename, data)
+            parsed = parsing.parse_upload(filename, data, dataset_key)
             report = engine.validate(org, request.user, parsed, request, mode='commit')
             entries, total = engine.commit_chunk(report, offset, limit, run.valid_only)
         except Exception as exc:  # noqa: BLE001

@@ -512,6 +512,9 @@ SWAGGER_SETTINGS = {
     "SUPPORTED_SUBMIT_METHODS": ["get", "post", "put", "delete", "patch"],
 }
 
+# Renderer formats are "json" / "yaml" (no leading dot); kaksha/urls.py matches swagger.(json|yaml) accordingly.
+SWAGGER_USE_COMPAT_RENDERERS = False
+
 REDOC_SETTINGS = {
     "LAZY_RENDERING": True,
 }
@@ -650,6 +653,7 @@ _APP_LOGGERS = (
     "workflows", "notifications", "hr", "transport", "fees",
     "student_certificates", "timetable", "reports", "library",
     "visitors", "inventory", "id_cards", "health", "compliance", "onboarding",
+    "conduct", "houses", "welfare", "report_tools",
 )
 
 LOGGING = {

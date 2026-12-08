@@ -79,6 +79,11 @@ class ReportJob(TenantScopedModel):
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=QUEUED, db_index=True)
     attempts = models.PositiveSmallIntegerField(default=0)
     error = models.CharField(max_length=500, blank=True)
+    # Set when a group_admin queued the job while acting inside a member school (organization = that school):
+    # the background worker re-creates that context, otherwise the requester would just be a `group_admin`.
+    acting_group = models.ForeignKey('tenants.SchoolGroup', null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name='+')
+    acting_group_role = models.CharField(max_length=20, blank=True, default='')
     row_count = models.PositiveIntegerField(null=True, blank=True)
     file = models.FileField(upload_to=report_job_path, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

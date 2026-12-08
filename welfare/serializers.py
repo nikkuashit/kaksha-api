@@ -28,13 +28,21 @@ class StudentCategorySerializer(serializers.ModelSerializer):
         ensure_same_organization(self.context.get('request'), student)
         if student.deleted_at is not None:
             raise serializers.ValidationError('Student not found.')
+        # One category row per student: re-pointing a row at a student who already has one is a clash.
+        if self.instance is not None and student.pk != self.instance.student_id:
+            if StudentCategory.all_objects.filter(student=student).exclude(pk=self.instance.pk).exists():
+                raise serializers.ValidationError('This student already has an admission category.')
         return student
 
     def validate(self, attrs):
-        category = attrs.get('category', getattr(self.instance, 'category', 'general'))
-        is_rte = attrs.get('is_rte', getattr(self.instance, 'is_rte', False))
-        ref = attrs.get('rte_reference_no', getattr(self.instance, 'rte_reference_no', ''))
-        if (category == 'rte' or is_rte) and not str(ref).strip() and 'rte_reference_no' in attrs:
+        # POST is an upsert, so an existing row for the student supplies the values left out.
+        current = self.instance
+        if current is None and attrs.get('student') is not None:
+            current = StudentCategory.all_objects.filter(student=attrs['student']).first()
+        category = attrs.get('category', getattr(current, 'category', 'general'))
+        is_rte = attrs.get('is_rte', getattr(current, 'is_rte', False))
+        ref = attrs.get('rte_reference_no', getattr(current, 'rte_reference_no', ''))
+        if (category == 'rte' or is_rte) and not str(ref or '').strip():
             raise serializers.ValidationError({'rte_reference_no': 'RTE reference number is required for RTE students.'})
         return attrs
 
@@ -94,13 +102,31 @@ class StudentScholarshipSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         request = self.context.get('request')
+        inst = self.instance
+        student = attrs.get('student', getattr(inst, 'student', None))
+        sch = attrs.get('scholarship', getattr(inst, 'scholarship', None))
         ensure_same_organization(request, attrs.get('student'), attrs.get('scholarship'))
-        if self.instance is None:
-            student, sch = attrs['student'], attrs['scholarship']
-            if StudentScholarship.all_objects.filter(student=student, scholarship=sch).exclude(
-                    status='revoked').exists():
-                raise serializers.ValidationError('This student already holds this scholarship.')
-            value = attrs.get('value')
-            if value is not None and sch.scholarship_type == 'percentage' and value > 100:
+        status = attrs.get('status', getattr(inst, 'status', 'active'))
+        value = attrs['value'] if 'value' in attrs else getattr(inst, 'value', None)
+
+        creating = inst is None
+        moved = (not creating) and (student.pk != inst.student_id or sch.pk != inst.scholarship_id)
+        reopened = (not creating) and status != inst.status and status != 'revoked'
+        if status != 'revoked' and (creating or moved or reopened):
+            if student.deleted_at is not None:
+                raise serializers.ValidationError({'student': 'Student not found.'})
+            if not sch.is_active:
+                raise serializers.ValidationError({'scholarship': 'This scholarship is not active.'})
+
+        if sch.scholarship_type == 'percentage':
+            effective = value if value is not None else sch.value
+            if effective > 100:
                 raise serializers.ValidationError({'value': 'A percentage cannot exceed 100.'})
+
+        if status != 'revoked':
+            clash = StudentScholarship.all_objects.filter(student=student, scholarship=sch).exclude(status='revoked')
+            if inst is not None:
+                clash = clash.exclude(pk=inst.pk)
+            if clash.exists():
+                raise serializers.ValidationError('This student already holds this scholarship.')
         return attrs

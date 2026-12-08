@@ -44,6 +44,8 @@ def resolve_year(organization, year_id=None):
 
 
 def clean_prefix(value):
+    if value is not None and not isinstance(value, str):
+        raise ValidationError({'prefix': 'Prefix must be text (1-10 letters or digits).'})
     value = (value or '').strip().upper()
     if not re.fullmatch(r'[A-Z0-9]{1,10}', value):
         raise ValidationError({'prefix': 'Use 1-10 letters or digits.'})
@@ -107,6 +109,9 @@ def issue_certificate(request, organization, *, cert_type, student, issue_date=N
                       last_class='', conduct='Good', remarks='', acknowledge_dues=False,
                       duplicate_of=None, academic_year=None):
     year = resolve_year(organization, academic_year)
+    # Serialise issuing per student: lock the student row, then read status / existing certificates, so two
+    # concurrent requests cannot both pass the "no original issued yet" check. The series row is locked next.
+    student = Student.all_objects.select_for_update().get(pk=student.pk)
     today = timezone.localdate()
     issue_date = issue_date or today
     if issue_date > today:

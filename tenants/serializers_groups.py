@@ -9,12 +9,13 @@ from .serializers import _validate_new_slug
 
 class SchoolGroupSerializer(serializers.ModelSerializer):
     school_count = serializers.SerializerMethodField()
+    member_count = serializers.SerializerMethodField()
     schools = serializers.SerializerMethodField()
 
     class Meta:
         model = SchoolGroup
         fields = ['id', 'name', 'slug', 'contact_email', 'contact_phone', 'is_active',
-                  'school_count', 'schools', 'created_at', 'updated_at']
+                  'school_count', 'member_count', 'schools', 'created_at', 'updated_at']
         read_only_fields = ['id', 'created_at', 'updated_at']
 
     def validate_slug(self, value):
@@ -24,6 +25,9 @@ class SchoolGroupSerializer(serializers.ModelSerializer):
 
     def get_school_count(self, obj):
         return obj.organizations.count()
+
+    def get_member_count(self, obj):
+        return obj.memberships.count()
 
     def get_schools(self, obj):
         return [{'id': str(o.id), 'slug': o.slug, 'name': o.name, 'is_active': o.is_active}

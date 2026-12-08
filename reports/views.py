@@ -641,6 +641,8 @@ class AttendanceReportViewSet(ReportsViewSet):
         try:
             settings = scoped(request, AttendanceSettings).first()
             threshold = float(request.query_params.get('threshold', settings.low_attendance_threshold if settings else 75))
+            if threshold != threshold or threshold in (float('inf'), float('-inf')):
+                raise ValueError('not finite')
         except (ValueError, AttributeError):
             threshold = 75.0
 

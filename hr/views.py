@@ -346,7 +346,7 @@ class EmployeeProfileViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, F
     """
     soft_delete_label = 'employee'
     queryset = EmployeeProfile.all_objects.select_related(
-        'user', 'department', 'designation', 'reports_to'
+        'user', 'user__profile', 'department', 'designation', 'reports_to'
     )
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['employee_code', 'user__first_name', 'user__last_name', 'user__email']

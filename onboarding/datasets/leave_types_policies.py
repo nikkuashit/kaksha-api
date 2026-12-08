@@ -152,6 +152,36 @@ class LeaveTypesPoliciesDataset(Dataset):
             return index
         return ctx.memo('designations', build)
 
+    def _staged_designations(self, ctx):
+        """Names / codes of designations defined on the Departments and Designations sheet of THIS workbook
+        (they do not exist yet while validating; they are created before this sheet is applied)."""
+        def build():
+            out = set()
+            for r in ctx.rows('departments_designations'):
+                if r.values.get('type') == 'designation':
+                    out.add(r.values['name'].strip().lower())
+                    if r.values.get('code'):
+                        out.add(r.values['code'].strip().lower())
+            return out
+        return ctx.memo('staged_designations', build)
+
+    def _wanted(self, ctx, row):
+        """Designations a policy row applies to (None = not specified). Resolves names that were only staged in
+        the same workbook at apply time, when the earlier sheet has been written."""
+        wanted = row.scratch.get('designations')
+        pending = row.scratch.get('pending_designations') or []
+        if wanted is None or not pending:
+            return wanted
+        found = list(wanted)
+        for n in pending:
+            d = self._designations(ctx).get(n.lower())
+            if d is None:
+                raise RowError(f'Designation "{n}" does not exist (its row on the Departments and Designations sheet '
+                               'may have failed).')
+            found.append(d)
+        row.scratch['designations'], row.scratch['pending_designations'] = found, []
+        return found
+
     # ------------------------------------------------------------------ validation
     def validate_row(self, ctx, row):
         v = row.values
@@ -194,12 +224,15 @@ class LeaveTypesPoliciesDataset(Dataset):
         if v.get('effective_to') and v['effective_to'] < start:
             row.error('effective_to', 'Effective to cannot be before Effective from.')
         row.scratch['designations'] = None
+        row.scratch['pending_designations'] = []
         names = _split(v.get('designations'))
         if names and [n.lower() for n in names] != ['all']:
             found = []
             for n in names:
                 d = self._designations(ctx).get(n.lower())
-                if d is None:
+                if d is None and n.lower() in self._staged_designations(ctx):
+                    row.scratch['pending_designations'].append(n)   # defined in this workbook, created before us
+                elif d is None:
                     row.error('designations', f'Designation "{n}" was not found. Add it first or fix the name; '
                                               'the policy is not imported so it does not apply to everyone by mistake.')
                 else:
@@ -249,6 +282,8 @@ class LeaveTypesPoliciesDataset(Dataset):
         wanted = row.scratch.get('designations')
         v = row.values
         if wanted is not None:
+            if row.scratch.get('pending_designations'):
+                return True   # a designation that does not exist yet can never match the saved set
             return obj.applicable_to_all or set(obj.applicable_designations.values_list('pk', flat=True)) != {d.pk for d in wanted}
         if _split(v.get('designations')):    # explicit "all"
             return not obj.applicable_to_all
@@ -295,7 +330,7 @@ class LeaveTypesPoliciesDataset(Dataset):
             raise RowError(f'Leave type "{row.values["leave_type"]}" does not exist (its row may have failed or is below this row).')
         fields = self._policy_fields(row)
         obj = LeavePolicy.objects.filter(leave_type=lt, name__iexact=row.values['name'].strip()).first()
-        wanted = row.scratch.get('designations')
+        wanted = self._wanted(ctx, row)
         explicit_all = wanted is None and bool(_split(row.values.get('designations')))
         if obj is None:
             fields.setdefault('effective_from', date(ctx.today.year, 1, 1))

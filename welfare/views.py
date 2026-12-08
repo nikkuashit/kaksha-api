@@ -2,8 +2,9 @@ import csv
 from collections import defaultdict
 from decimal import Decimal
 
+from django.db import IntegrityError, transaction
 from django.http import HttpResponse
-from rest_framework import filters, status, viewsets
+from rest_framework import filters, serializers as drf_serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
@@ -12,6 +13,8 @@ from accounts.permissions import (
     get_role,
 )
 from academics.models import Student
+from kaksha.csv_safe import safe_row
+from tenants.permissions import IsSameTenant
 from tenants.mixins import TenantScopedViewSetMixin, require_organization, scope_by_organization
 
 from . import services
@@ -72,6 +75,14 @@ class StudentCategoryViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                         status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
 
+    def perform_update(self, serializer):
+        try:
+            with transaction.atomic():
+                serializer.save()
+        except IntegrityError:
+            raise drf_serializers.ValidationError({'student': 'This student already has an admission category.'})
+
+
 class ScholarshipViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     queryset = Scholarship.objects.prefetch_related('applicable_fee_heads')
     serializer_class = ScholarshipSerializer
@@ -120,9 +131,13 @@ class StudentScholarshipViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet)
     def create(self, request, *args, **kwargs):
         ser = self.get_serializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        award = ser.save(organization=require_organization(request),
-                         awarded_by=getattr(request.user, 'profile', None))
-        summary = self._apply(award)
+        try:
+            with transaction.atomic():
+                award = ser.save(organization=require_organization(request),
+                                 awarded_by=getattr(request.user, 'profile', None))
+                summary = self._apply(award)
+        except IntegrityError:
+            raise drf_serializers.ValidationError('This student already holds this scholarship.')
         return Response({**self.get_serializer(award).data, 'invoice_summary': summary},
                         status=status.HTTP_201_CREATED)
 
@@ -130,12 +145,27 @@ class StudentScholarshipViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet)
         partial = kwargs.pop('partial', False)
         award = self.get_object()
         old_status, old_value = award.status, award.effective_value
+        old_student_id, old_scholarship_id = award.student_id, award.scholarship_id
         ser = self.get_serializer(award, data=request.data, partial=partial)
         ser.is_valid(raise_exception=True)
-        award = ser.save()
-        summary = None
-        if award.status != old_status or award.effective_value != old_value:
-            summary = self._apply(award)
+        new_student = ser.validated_data.get('student')
+        if new_student is not None and new_student.pk != old_student_id:
+            # The award's discount lines belong to the old student's invoices. Unpaid ones are
+            # cleaned below; paid invoices keep their discount, so those awards cannot move.
+            if any(not services._locked(l.student_fee) for l in award.lines.select_related('student_fee')):
+                raise drf_serializers.ValidationError(
+                    {'student': 'This award already discounted paid invoices; revoke it and award it again.'})
+        try:
+            with transaction.atomic():
+                if new_student is not None and new_student.pk != old_student_id:
+                    services.remove_award_lines(award)  # old student's unpaid invoices
+                award = ser.save()
+                summary = None
+                if (award.status != old_status or award.effective_value != old_value
+                        or award.student_id != old_student_id or award.scholarship_id != old_scholarship_id):
+                    summary = self._apply(award)
+        except IntegrityError:
+            raise drf_serializers.ValidationError('This student already holds this scholarship.')
         return Response({**self.get_serializer(award).data, 'invoice_summary': summary})
 
     def destroy(self, request, *args, **kwargs):
@@ -150,7 +180,9 @@ class StudentScholarshipViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet)
     def revoke(self, request, pk=None):
         award = self.get_object()
         award.status = 'revoked'
-        award.remarks = request.data.get('remarks', award.remarks)
+        remarks = request.data.get('remarks') if hasattr(request.data, 'get') else None
+        if isinstance(remarks, str):
+            award.remarks = remarks
         award.save(update_fields=['status', 'remarks', 'updated_at'])
         summary = services.remove_award_lines(award)
         return Response({**self.get_serializer(award).data, 'invoice_summary': summary})
@@ -166,7 +198,7 @@ class StudentScholarshipViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet)
 
 class WelfareReportViewSet(viewsets.ViewSet):
     """Scholarship / RTE report: counts and amounts per class."""
-    permission_classes = [IsSchoolAdmin]
+    permission_classes = [IsSchoolAdmin, IsSameTenant]
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
@@ -232,8 +264,8 @@ class WelfareReportViewSet(viewsets.ViewSet):
             w.writerow(['Class', 'Students', 'RTE students', 'Quota/category students',
                         'Scholarship students', 'Awards', 'Scholarship amount'])
             for r in results:
-                w.writerow([r['grade'], r['students'], r['rte_students'], r['quota_students'],
-                            r['scholarship_students'], r['scholarship_awards'], r['scholarship_amount']])
+                w.writerow(safe_row([r['grade'], r['students'], r['rte_students'], r['quota_students'],
+                                     r['scholarship_students'], r['scholarship_awards'], r['scholarship_amount']]))
             w.writerow(['Total', totals['students'], totals['rte_students'], totals['quota_students'],
                         totals['scholarship_students'], totals['scholarship_awards'], totals['scholarship_amount']])
             return resp

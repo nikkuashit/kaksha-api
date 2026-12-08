@@ -6,6 +6,7 @@ Small jobs (<= INLINE_MAX_ROWS estimated rows) run inline in the request. Bigger
 no Celery/Redis). A job re-checks the requester's role when it runs.
 """
 import logging
+from contextlib import contextmanager
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
@@ -47,6 +48,41 @@ def _build(job, org, user):
     return absence.export_table(org, p)
 
 
+GENERIC_ERROR = 'The export could not be completed. Please try again, or contact support if it keeps failing.'
+FORBIDDEN_ERROR = 'You are not allowed to run this report.'
+
+
+def stamp_acting(job, user):
+    """Remember the group context the requester is acting in (None for ordinary users)."""
+    from accounts.permissions import get_group_access_for
+    access = get_group_access_for(user)
+    job.acting_group_id = access.group_id if access is not None else None
+    job.acting_group_role = access.role if access is not None else ''
+
+
+@contextmanager
+def acting_context(job):
+    """Re-establish, for a background run, the GroupAccess the requester had when the job was queued.
+
+    Re-checks that the membership is still active; otherwise the job fails as forbidden."""
+    if not job.acting_group_id:
+        yield
+        return
+    from tenants.context import GroupAccess, reset_group_access, set_group_access
+    from tenants.models import GroupMembership
+    org = job.organization
+    still_member = (org.group_id == job.acting_group_id and GroupMembership.objects.filter(
+        user_id=job.requested_by_id, group_id=job.acting_group_id, is_active=True, group__is_active=True).exists())
+    if not still_member:
+        raise PermissionError('Group access ended')
+    token = set_group_access(GroupAccess(user_id=job.requested_by_id, organization_id=job.organization_id,
+                                         group_id=job.acting_group_id, role=job.acting_group_role or 'viewer'))
+    try:
+        yield
+    finally:
+        reset_group_access(token)
+
+
 def run_job(job):
     """Execute one job now. Never raises; stores the outcome on the job."""
     job.status = ReportJob.RUNNING
@@ -57,7 +93,8 @@ def run_job(job):
     try:
         org = job.organization
         user = job.requested_by
-        title, headers, rows = _build(job, org, user)
+        with acting_context(job):
+            title, headers, rows = _build(job, org, user)
         content = renderers.render(job.file_format, title, headers, rows, job.watermark)
         ext = renderers.CONTENT[job.file_format][1]
         slug = ''.join(ch if ch.isalnum() else '-' for ch in title.lower())[:40].strip('-') or 'report'
@@ -69,10 +106,19 @@ def run_job(job):
     except Exception as exc:  # noqa: BLE001 - record any failure on the job
         logger.exception('report job %s failed', job.pk)
         job.status = ReportJob.FAILED
-        job.error = (str(exc) or exc.__class__.__name__)[:500]
+        # never hand str(exc) to the user (SQL, paths, ...): the detail is in the server log above
+        job.error = _public_error(exc)
     job.finished_at = timezone.now()
     job.save()
     return job
+
+
+def _public_error(exc):
+    if isinstance(exc, PermissionError):
+        return FORBIDDEN_ERROR
+    if isinstance(exc, (listdef.DefinitionError, absence.ReportParamError)):
+        return str(exc)[:500]   # our own validation messages, written for the user
+    return GENERIC_ERROR
 
 
 def submit(job):

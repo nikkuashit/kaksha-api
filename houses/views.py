@@ -1,7 +1,7 @@
 import uuid
 
-from django.db import transaction
-from rest_framework import filters, status, viewsets
+from django.db import IntegrityError, transaction
+from rest_framework import filters, serializers as drf_serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
@@ -19,10 +19,35 @@ from .serializers import (
 )
 
 
-def _students_in_school(request, ids):
+def _bool_param(value, name):
+    """Parse a boolean the way DRF's BooleanField does ('f', 'off', 'no', '0', ... are False);
+    anything else that is not a boolean is a 400, never silently 'true' or 'false'."""
+    try:
+        return drf_serializers.BooleanField().to_internal_value(value)
+    except drf_serializers.ValidationError:
+        raise drf_serializers.ValidationError({name: 'Must be a valid boolean.'})
+
+
+def _body(request):
+    """The JSON body as a mapping (a list / string body is a 400, not a crash)."""
+    if not hasattr(request.data, 'get'):
+        raise drf_serializers.ValidationError({'error': 'Send a JSON object.'})
+    return request.data
+
+
+def _id_list(value, name):
+    """A list of id strings (missing / null = empty). Anything else is a 400."""
+    if value in (None, ''):
+        return []
+    if not isinstance(value, (list, tuple)) or not all(isinstance(i, (str, uuid.UUID)) for i in value):
+        raise drf_serializers.ValidationError({name: 'Must be a list of ids.'})
+    return [i for i in value if i]
+
+
+def _students_in_school(request, ids, name='students'):
     """Students of this school (not deleted) among ``ids``; list of Student."""
     org = require_organization(request)
-    ids = [i for i in (ids or []) if i]
+    ids = _id_list(ids, name)
     return list(Student.objects.filter(pk__in=ids, organization=org))
 
 
@@ -37,18 +62,33 @@ class HouseViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         qs = super().get_queryset()
         is_active = self.request.query_params.get('is_active')
         if is_active is not None:
-            qs = qs.filter(is_active=is_active.lower() == 'true')
+            qs = qs.filter(is_active=_bool_param(is_active, 'is_active'))
         return qs
+
+    def perform_create(self, serializer):
+        try:
+            with transaction.atomic():
+                super().perform_create(serializer)  # stamps the school
+        except IntegrityError:
+            raise drf_serializers.ValidationError({'name': 'A house with this name already exists.'})
+
+    def perform_update(self, serializer):
+        try:
+            with transaction.atomic():
+                serializer.save()
+        except IntegrityError:
+            raise drf_serializers.ValidationError({'name': 'A house with this name already exists.'})
 
     def _members_block(self, request, house):
         """Deactivating a house with members needs a decision: ``reassign_to=<house id>`` moves them,
         ``unassign=true`` clears their house. Returns an error Response, or None when it can go ahead."""
-        count = house.members.count()
+        count = house.members.filter(student__deleted_at__isnull=True).count()
         if not count:
             return None
-        src = request.query_params if request.method == 'DELETE' else request.data
+        src = request.query_params if request.method == 'DELETE' else _body(request)
         reassign_to = src.get('reassign_to') or request.query_params.get('reassign_to')
-        unassign = str(src.get('unassign') or request.query_params.get('unassign') or '').lower() in ('1', 'true', 'yes')
+        raw_unassign = src.get('unassign') or request.query_params.get('unassign')
+        unassign = bool(raw_unassign) and _bool_param(raw_unassign, 'unassign')
         if reassign_to:
             try:
                 uuid.UUID(str(reassign_to))
@@ -59,7 +99,7 @@ class HouseViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             if target is None:
                 return Response({'error': 'reassign_to must be another active house of this school.'},
                                 status=status.HTTP_400_BAD_REQUEST)
-            house.members.update(house=target)
+            house.members.update(house=target)  # live and soft-deleted members move together
             return None
         if unassign:
             house.members.all().delete()
@@ -73,8 +113,8 @@ class HouseViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     @transaction.atomic
     def update(self, request, *args, **kwargs):
         house = self.get_object()
-        active = request.data.get('is_active')
-        if house.is_active and active is not None and str(active).lower() in ('false', '0', 'no'):
+        active = _body(request).get('is_active')
+        if active is not None and _bool_param(active, 'is_active') is False and house.is_active:
             blocked = self._members_block(request, house)
             if blocked is not None:
                 return blocked
@@ -127,7 +167,7 @@ class HouseViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=['get'], permission_classes=[IsStaffOrAdmin])
     def members(self, request, pk=None):
         house = self.get_object()
-        qs = StudentHouse.all_objects.filter(house=house).select_related(
+        qs = StudentHouse.all_objects.filter(house=house, student__deleted_at__isnull=True).select_related(
             'student', 'student__current_section', 'house').order_by('student__first_name')
         return Response(StudentHouseSerializer(qs, many=True).data)
 
@@ -141,7 +181,7 @@ class StudentHouseViewSet(TenantScopedViewSetMixin, viewsets.ReadOnlyModelViewSe
     search_fields = ['student__first_name', 'student__last_name', 'student__admission_number']
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = super().get_queryset().filter(student__deleted_at__isnull=True)
         p = self.request.query_params
         if p.get('house'):
             qs = qs.filter(house_id=p['house'])
@@ -176,21 +216,26 @@ class StudentHouseViewSet(TenantScopedViewSetMixin, viewsets.ReadOnlyModelViewSe
     @action(detail=False, methods=['post'], permission_classes=[IsSchoolAdmin])
     def assign(self, request):
         """Bulk assign: {"house": uuid, "students": [uuid, ...]} (moves students already in a house)."""
-        house = self._house(request, request.data.get('house'))
+        data = _body(request)
+        house_id = data.get('house')
+        if house_id is not None and not isinstance(house_id, (str, uuid.UUID)):
+            raise drf_serializers.ValidationError({'house': 'Must be a house id.'})
+        requested = _id_list(data.get('students'), 'students')
+        house = self._house(request, house_id)
         if house is None:
             return Response({'error': 'House not found'}, status=status.HTTP_404_NOT_FOUND)
-        students = _students_in_school(request, request.data.get('students'))
+        students = _students_in_school(request, requested)
         with transaction.atomic():
             for s in students:
                 StudentHouse.all_objects.update_or_create(
                     student=s, defaults={'house': house, 'organization': house.organization})
-        return Response({'assigned': len(students), 'requested': len(request.data.get('students') or [])})
+        return Response({'assigned': len(students), 'requested': len(requested)})
 
     @action(detail=False, methods=['post'], permission_classes=[IsSchoolAdmin])
     def unassign(self, request):
         org = require_organization(request)
-        n, _ = StudentHouse.all_objects.filter(
-            organization=org, student_id__in=request.data.get('students') or []).delete()
+        ids = _id_list(_body(request).get('students'), 'students')
+        n, _ = StudentHouse.all_objects.filter(organization=org, student_id__in=ids).delete()
         return Response({'unassigned': n})
 
     @action(detail=False, methods=['post'], permission_classes=[IsSchoolAdmin])
@@ -201,10 +246,17 @@ class StudentHouseViewSet(TenantScopedViewSetMixin, viewsets.ReadOnlyModelViewSe
          "seed"?: int, "preview"?: false}
         """
         org = require_organization(request)
-        d = request.data
+        d = _body(request)
+        house_ids = _id_list(d.get('houses'), 'houses')
+        seed = d.get('seed')
+        if seed is not None and (isinstance(seed, bool) or not isinstance(seed, (int, str))):
+            raise drf_serializers.ValidationError({'seed': 'Must be a whole number or text.'})
+        for key in ('grade', 'section'):
+            if d.get(key) is not None and not isinstance(d.get(key), (str, uuid.UUID)):
+                raise drf_serializers.ValidationError({key: 'Must be an id.'})
         houses = House.all_objects.filter(organization=org, is_active=True)
-        if d.get('houses'):
-            houses = houses.filter(pk__in=d['houses'])
+        if house_ids:
+            houses = houses.filter(pk__in=house_ids)
         houses = list(houses)
         if not houses:
             return Response({'error': 'Create at least one house first.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -213,7 +265,7 @@ class StudentHouseViewSet(TenantScopedViewSetMixin, viewsets.ReadOnlyModelViewSe
             students = students.filter(current_section_id=d['section'])
         if d.get('grade'):
             students = students.filter(current_section__grade_id=d['grade'])
-        plan = services.auto_assign(org, students, houses, seed=d.get('seed'),
+        plan = services.auto_assign(org, students, houses, seed=seed,
                                     by_gender=d.get('by_gender', True) in (True, 'true', 'True', 1, '1'))
         tally = {h.name: 0 for h in houses}
         for _, h in plan:
@@ -279,7 +331,9 @@ class HouseEventViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def add_participants(self, request, pk=None):
         event = self.get_object()
-        students = _students_in_school(request, request.data.get('students'))
+        if not event.is_active:
+            return Response({'error': 'This event is not active.'}, status=status.HTTP_400_BAD_REQUEST)
+        students = _students_in_school(request, _body(request).get('students'))
         added = 0
         for s in students:
             _, created = EventEntry.objects.get_or_create(event=event, student=s)
@@ -289,7 +343,7 @@ class HouseEventViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def remove_participants(self, request, pk=None):
         event = self.get_object()
-        n, _ = event.entries.filter(student_id__in=request.data.get('students') or []).delete()
+        n, _ = event.entries.filter(student_id__in=_id_list(_body(request).get('students'), 'students')).delete()
         return Response({'removed': n})
 
     @action(detail=True, methods=['post'])
@@ -299,7 +353,9 @@ class HouseEventViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         keep their position) then house points are (re)awarded.
         """
         event = self.get_object()
-        results = request.data.get('results') or []
+        if not event.is_active:
+            return Response({'error': 'This event is not active.'}, status=status.HTTP_400_BAD_REQUEST)
+        results = _body(request).get('results') or []
         if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
             return Response({'error': 'results must be a list of {student, position}.'},
                             status=status.HTTP_400_BAD_REQUEST)

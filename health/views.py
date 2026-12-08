@@ -209,7 +209,8 @@ class EmergencyListView(HealthBaseView):
         if not (can_manage_health(request.user) or is_class_teacher_of(request.user, section)):
             raise PermissionDenied('Only administrators and the class teacher can export this.')
         students = (Student.all_objects.select_related('current_section__grade')
-                    .filter(organization=org, current_section=section, status='active')
+                    .filter(organization=org, current_section=section, status='active',
+                            deleted_at__isnull=True)
                     .order_by('roll_number', 'first_name'))
         cards = []
         for st in students:
@@ -239,7 +240,11 @@ class EmergencyListView(HealthBaseView):
 class TripEmergencySummaryView(HealthBaseView):
     """GET /health/trip/<trip_id>/emergency-summary/: allergies and emergency
     contacts only, for students assigned to this trip. A driver only for a trip
-    they drive/help on (scheduled or in progress); admins for any trip."""
+    they drive/help on (scheduled or in progress); admins for any trip.
+
+    Design choice (documented, not a bug): the school nurse is deliberately NOT allowed here. The nurse works
+    from the nurse dashboard and student records; this view exists for the transport staff and administrators.
+    Use can_manage_health() instead of is_school_admin() below if that ever changes."""
 
     def get(self, request, trip_id):
         from transport.models import StudentStopAssignment, Trip
@@ -259,12 +264,13 @@ class TripEmergencySummaryView(HealthBaseView):
         route_field = 'pickup_route' if trip.trip_type == 'pickup' else 'drop_route'
         student_ids = list(StudentStopAssignment.objects.filter(
             **{route_field: trip.route}, is_active=True, student__organization=org,
-            student__status='active', academic_year__is_current=True,
+            student__status='active', student__deleted_at__isnull=True, academic_year__is_current=True,
         ).values_list('student_id', flat=True))
         out = []
         records = {r.student_id: r for r in StudentHealthRecord.all_objects.filter(
             organization=org, student_id__in=student_ids)}
-        for st in Student.all_objects.filter(id__in=student_ids, organization=org).order_by('first_name'):
+        for st in Student.all_objects.filter(id__in=student_ids, organization=org,
+                                             deleted_at__isnull=True).order_by('first_name'):
             rec = records.get(st.id)
             parents = parent_contacts(st)[:2]
             out.append({
@@ -286,11 +292,10 @@ class OverviewView(HealthBaseView):
     permission_classes = [IsAuthenticated, IsSameTenant, IsSchoolAdmin]
 
     def get(self, request):
+        from .views_nurse import overdue_vaccination_rows
         org = require_organization(request)
         today = timezone.localdate()
-        active = Student.all_objects.filter(organization=org, status='active')
-        if hasattr(Student, 'deleted_at'):
-            active = active.filter(deleted_at__isnull=True)
+        active = Student.all_objects.filter(organization=org, status='active', deleted_at__isnull=True)
         recs = StudentHealthRecord.all_objects.filter(organization=org)
         with_record = recs.filter(student__in=active).count()
         severe = sum(
@@ -303,6 +308,7 @@ class OverviewView(HealthBaseView):
             'unverified_parent_submissions': recs.filter(
                 submitted_by_parent=True, verified_at__isnull=True).count(),
             'students_with_severe_allergies': severe,
-            'overdue_vaccinations': VaccinationRecord.all_objects.filter(
-                organization=org, date_given__isnull=True, due_date__lt=today).count(),
+            # same definition as the nurse dashboard: a dose due and not given (due_date < today) or a given
+            # dose whose next_due_date < today with no later dose; active, not-deleted students only
+            'overdue_vaccinations': len(overdue_vaccination_rows(org, today)),
         })

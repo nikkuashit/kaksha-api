@@ -41,14 +41,18 @@ def medical_alert_summary(student):
 
 def parent_contacts(student):
     """[{name, relation, phone, alternate_phone}] primary guardian first."""
+    from django.utils import timezone
+
     from academics.models import StudentParent
+    today = timezone.localdate()
     links = StudentParent.objects.filter(
         student=student, parent__is_active=True).select_related('parent')
     ordered = sorted(links, key=lambda l: (not l.is_primary, str(l.created_at)))
     out = []
     for link in ordered:
-        if getattr(link, 'end_date', None) is not None:
-            continue
+        ended = getattr(link, 'end_date', None)
+        if ended is not None and ended <= today:
+            continue  # a link ending in the future is still a current guardian
         p = link.parent
         out.append({
             'name': f'{p.first_name} {p.last_name}'.strip(), 'relation': p.relation,

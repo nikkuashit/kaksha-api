@@ -5,15 +5,7 @@ from xml.sax.saxutils import escape
 
 from django.utils import timezone
 
-_FORMULA_START = ('=', '+', '-', '@', '\t', '\r')
-
-
-def safe_cell(value):
-    """Neutralise spreadsheet formula injection."""
-    text = '' if value is None else str(value)
-    if text.startswith(_FORMULA_START):
-        return "'" + text
-    return text
+from kaksha.csv_safe import safe_cell  # noqa: F401  (re-exported: shared formula-injection guard)
 
 
 def _allergy_text(card):

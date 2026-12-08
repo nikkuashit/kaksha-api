@@ -9,10 +9,11 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
 from django.utils import timezone
+from django.db import transaction
 from django.db.models import Q
 from rest_framework.exceptions import PermissionDenied
 
-from accounts.permissions import get_role, is_school_admin
+from accounts.permissions import SUPER_ADMIN, get_role, is_school_admin
 from tenants.mixins import (
     TenantScopedViewSetMixin,
     FeatureGatedViewSetMixin,
@@ -36,6 +37,7 @@ from .models import (
     process_bypass,
 )
 from notifications.models import send_request_notification
+from .approvers import approver_visibility_q, user_can_act_on_step, user_can_clear
 from .serializers import (
     RequestTypeListSerializer,
     RequestTypeDetailSerializer,
@@ -87,8 +89,8 @@ class RequestTypeViewSet(FeatureGatedViewSetMixin, viewsets.ReadOnlyModelViewSet
             queryset = queryset.filter(category=category)
 
         # Filter by user role (only show allowed request types)
-        if self.request.user.is_authenticated and hasattr(self.request.user, 'profile'):
-            user_role = self.request.user.profile.role
+        user_role = get_role(self.request.user) if self.request.user.is_authenticated else None
+        if user_role is not None and user_role != SUPER_ADMIN:
             # Filter request types that include this role in allowed_roles
             # or have empty allowed_roles (available to all)
             # Note: Using Python filtering for SQLite compatibility (JSON contains not supported)
@@ -161,22 +163,24 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
         user = self.request.user
         queryset = super().get_queryset()
 
-        # Role-based filtering
-        if hasattr(user, 'profile'):
-            role = user.profile.role
-            if role in ['super_admin', 'school_admin']:
-                # Admins see all requests
-                pass
-            elif role == 'school_staff':
-                # Staff see requests they need to approve or their own
-                queryset = queryset.filter(
-                    Q(submitted_by=user) |
-                    Q(approvals__approval_step__approver_role=role, approvals__status='pending') |
-                    Q(clearances__clearance_type__clearance_role=role, clearances__status='pending')
-                ).distinct()
-            else:
-                # Parents/students see only their own requests
-                queryset = queryset.filter(submitted_by=user)
+        # Role-based filtering (effective role: a group_admin acting in a school is a school_admin)
+        role = get_role(user)
+        if role in ['super_admin', 'school_admin']:
+            # Admins see all requests
+            pass
+        elif role == 'school_staff':
+            # Staff see requests they need to approve (by role, or as the named user / class
+            # teacher / department head) or their own
+            queryset = queryset.filter(
+                Q(submitted_by=user) |
+                Q(approvals__approval_step__approver_type='role',
+                  approvals__approval_step__approver_role=role, approvals__status='pending') |
+                Q(clearances__clearance_type__clearance_role=role, clearances__status__in=('pending', 'not_cleared')) |
+                approver_visibility_q(user)
+            ).distinct()
+        elif role in ('parent', 'student'):
+            # Parents see their own requests, plus ones awaiting their approval as a guardian
+            queryset = queryset.filter(Q(submitted_by=user) | approver_visibility_q(user)).distinct()
         else:
             queryset = queryset.filter(submitted_by=user)
 
@@ -195,20 +199,21 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
 
         # Filter for pending approvals (staff dashboard)
         pending_my_approval = self.request.query_params.get('pending_my_approval')
-        if pending_my_approval == 'true' and hasattr(user, 'profile'):
-            role = user.profile.role
+        if pending_my_approval == 'true' and get_role(user):
+            role = get_role(user)
             queryset = queryset.filter(
-                approvals__approval_step__approver_role=role,
-                approvals__status='pending'
+                Q(approvals__approval_step__approver_type='role',
+                  approvals__approval_step__approver_role=role, approvals__status='pending') |
+                approver_visibility_q(user)
             ).distinct()
 
         # Filter for pending clearances (staff dashboard)
         pending_my_clearance = self.request.query_params.get('pending_my_clearance')
-        if pending_my_clearance == 'true' and hasattr(user, 'profile'):
-            role = user.profile.role
+        if pending_my_clearance == 'true' and get_role(user):
+            role = get_role(user)
             queryset = queryset.filter(
                 clearances__clearance_type__clearance_role=role,
-                clearances__status='pending'
+                clearances__status__in=('pending', 'not_cleared')
             ).distinct()
 
         return queryset
@@ -251,41 +256,58 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
 
     @action(detail=True, methods=['post'])
     def approve(self, request, pk=None):
-        """Approve or reject a pending approval step"""
+        """Approve, reject or skip the pending approval step the caller is the approver of"""
         instance = self.get_object()
         serializer = ApprovalActionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         action_type = serializer.validated_data['action']
         comments = serializer.validated_data.get('comments', '')
-
-        # Find the pending approval for this user
         user = request.user
-        user_role = getattr(user.profile, 'role', None) if hasattr(user, 'profile') else None
 
-        if instance.status not in ('pending_approval', 'pending_clearance'):
+        # Phase order: clearances come first; approvals only run once the request reached
+        # the approval phase.
+        if instance.status != 'pending_approval':
+            if instance.status == 'pending_clearance':
+                msg = 'Department clearances must be completed before approval'
+            else:
+                msg = f'Cannot act on a request that is {instance.get_status_display().lower()}'
+            return Response({'error': msg}, status=status.HTTP_400_BAD_REQUEST)
+
+        # A denied (or still open) clearance blocks approval, whatever the status says.
+        if instance.clearances.exclude(status__in=('cleared', 'bypassed')).exists() and action_type != 'reject':
             return Response(
-                {'error': f'Cannot act on a request that is {instance.get_status_display().lower()}'},
+                {'error': 'Outstanding or denied clearances must be resolved before approval'},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        pending_approval = instance.approvals.filter(
-            status='pending',
-            approval_step__approver_role=user_role
-        ).order_by('approval_step__step_order').first()
+        if instance.submitted_by_id == user.id:
+            return Response(
+                {'error': 'You cannot approve your own request'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # Find the earliest pending approval this user is the approver of
+        pending_approval = None
+        for candidate in instance.approvals.filter(status='pending').select_related(
+                'approval_step', 'approval_step__approver_user').order_by('approval_step__step_order'):
+            if user_can_act_on_step(user, candidate.approval_step, instance):
+                pending_approval = candidate
+                break
 
         if not pending_approval:
             return Response(
-                {'error': 'No pending approval found for your role'},
+                {'error': 'No pending approval found for you'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+        step = pending_approval.approval_step
 
         # Steps are processed in order: earlier pending steps must be actioned first
         workflow = instance.request_type.approval_workflow
         if workflow is None or workflow.is_sequential:
             earlier_pending = instance.approvals.filter(
                 status='pending',
-                approval_step__step_order__lt=pending_approval.approval_step.step_order
+                approval_step__step_order__lt=step.step_order
             ).exists()
             if earlier_pending:
                 return Response(
@@ -293,64 +315,73 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
+        if action_type == 'reject' and not step.can_reject:
+            return Response(
+                {'error': 'This step does not allow rejection'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        if step.requires_comment and not (comments or '').strip():
+            return Response(
+                {'error': 'A comment is required for this step'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        if action_type == 'skip' and not step.is_optional:
+            return Response(
+                {'error': 'This step cannot be skipped'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         previous_status = instance.status
 
-        # Process the action
-        if action_type == 'approve':
-            pending_approval.status = 'approved'
-            history_action = 'approval_given'
-        elif action_type == 'reject':
-            pending_approval.status = 'rejected'
-            instance.status = 'rejected'
-            history_action = 'approval_rejected'
-        elif action_type == 'skip':
-            if not pending_approval.approval_step.is_optional:
-                return Response(
-                    {'error': 'This step cannot be skipped'},
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-            pending_approval.status = 'skipped'
-            history_action = 'approval_given'
+        with transaction.atomic():
+            # Process the action
+            if action_type == 'approve':
+                pending_approval.status = 'approved'
+                history_action = 'approval_given'
+            elif action_type == 'reject':
+                pending_approval.status = 'rejected'
+                instance.status = 'rejected'
+                history_action = 'approval_rejected'
+            else:
+                pending_approval.status = 'skipped'
+                history_action = 'approval_given'
 
-        pending_approval.approved_by = user
-        pending_approval.actioned_at = timezone.now()
-        pending_approval.comments = comments
-        pending_approval.save()
+            pending_approval.approved_by = user
+            pending_approval.actioned_at = timezone.now()
+            pending_approval.comments = comments
+            pending_approval.save()
 
-        # Check if all approvals are done
-        if action_type != 'reject':
-            pending_count = instance.approvals.filter(status='pending').count()
-            if pending_count == 0:
-                # Check clearances
-                if instance.request_type.requires_clearance:
-                    pending_clearances = instance.clearances.filter(status='pending').count()
-                    if pending_clearances > 0:
+            # Check if all approvals are done
+            if action_type != 'reject':
+                pending_count = instance.approvals.filter(status='pending').count()
+                if pending_count == 0:
+                    # Any clearance that is not cleared/bypassed keeps the request in clearance
+                    if instance.clearances.exclude(status__in=('cleared', 'bypassed')).exists():
                         instance.status = 'pending_clearance'
                     else:
                         instance.status = 'approved'
+
+                    if instance.status == 'approved':
+                        instance.completed_at = timezone.now()
                 else:
-                    instance.status = 'approved'
+                    # Move to next step
+                    next_approval = instance.approvals.filter(status='pending').order_by(
+                        'approval_step__step_order').first()
+                    if next_approval:
+                        instance.current_step = next_approval.approval_step
 
-                if instance.status == 'approved':
-                    instance.completed_at = timezone.now()
-            else:
-                # Move to next step
-                next_approval = instance.approvals.filter(status='pending').order_by('approval_step__step_order').first()
-                if next_approval:
-                    instance.current_step = next_approval.approval_step
+            instance.save()
 
-        instance.save()
-
-        # Create history entry
-        RequestHistory.objects.create(
-            request=instance,
-            action=history_action,
-            action_by=user,
-            previous_status=previous_status,
-            new_status=instance.status,
-            comments=comments,
-            details={'approval_step': pending_approval.approval_step.name}
-        )
+            # Create history entry
+            RequestHistory.objects.create(
+                request=instance,
+                action=history_action,
+                action_by=user,
+                previous_status=previous_status,
+                new_status=instance.status,
+                comments=comments,
+                details={'approval_step': step.name}
+            )
 
         # Send notification to the requester about status change
         if instance.status == 'approved':
@@ -373,19 +404,29 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
         pending_items = serializer.validated_data.get('pending_items', '')
 
         user = request.user
-        user_role = getattr(user.profile, 'role', None) if hasattr(user, 'profile') else None
 
-        if instance.status not in ('pending_approval', 'pending_clearance'):
+        # Phase order: clearances are processed before approvals start
+        if instance.status != 'pending_clearance':
             return Response(
                 {'error': f'Cannot act on a request that is {instance.get_status_display().lower()}'},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Find pending clearance for this user's role
-        pending_clearance = instance.clearances.filter(
-            status='pending',
-            clearance_type__clearance_role=user_role
-        ).order_by('clearance_type__clearance_order').first()
+        if instance.submitted_by_id == user.id:
+            return Response(
+                {'error': 'You cannot clear your own request'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # Find the clearance for this user's role: open ones first, then a denied one the
+        # department can now clear (e.g. dues paid)
+        pending_clearance = None
+        open_clearances = instance.clearances.filter(status__in=('pending', 'not_cleared')).select_related(
+            'clearance_type').order_by('clearance_type__clearance_order')
+        candidates = [c for c in open_clearances if user_can_clear(user, c)]
+        candidates.sort(key=lambda c: c.status != 'pending')  # stable: pending before not_cleared
+        if candidates:
+            pending_clearance = candidates[0]
 
         if not pending_clearance:
             return Response(
@@ -394,56 +435,51 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
             )
         previous_status = instance.status
 
-        # Process the action
-        if action_type == 'clear':
-            pending_clearance.status = 'cleared'
-            history_action = 'clearance_given'
-        else:
-            pending_clearance.status = 'not_cleared'
-            history_action = 'clearance_denied'
+        with transaction.atomic():
+            # Process the action
+            if action_type == 'clear':
+                pending_clearance.status = 'cleared'
+                history_action = 'clearance_given'
+            else:
+                pending_clearance.status = 'not_cleared'
+                history_action = 'clearance_denied'
 
-        pending_clearance.cleared_by = user
-        pending_clearance.actioned_at = timezone.now()
-        pending_clearance.verification_notes = verification_notes
-        pending_clearance.pending_dues = pending_dues
-        pending_clearance.pending_items = pending_items
-        pending_clearance.save()
+            pending_clearance.cleared_by = user
+            pending_clearance.actioned_at = timezone.now()
+            pending_clearance.verification_notes = verification_notes
+            pending_clearance.pending_dues = pending_dues
+            pending_clearance.pending_items = pending_items
+            pending_clearance.save()
 
-        # Check if all clearances are done
-        if action_type == 'clear':
-            pending_count = instance.clearances.filter(status='pending').count()
-            if pending_count == 0:
+            # Advance only when every clearance is cleared (or bypassed); a denied or
+            # still-pending one keeps the request in the clearance phase.
+            unresolved = instance.clearances.exclude(status__in=('cleared', 'bypassed')).exists()
+            if not unresolved:
                 # Move to approval workflow or complete
-                if instance.request_type.approval_workflow:
-                    pending_approvals = instance.approvals.filter(status='pending').count()
-                    if pending_approvals > 0:
-                        instance.status = 'pending_approval'
-                    else:
-                        instance.status = 'approved'
-                        instance.completed_at = timezone.now()
+                if instance.request_type.approval_workflow and instance.approvals.filter(status='pending').exists():
+                    instance.status = 'pending_approval'
                 else:
                     instance.status = 'approved'
                     instance.completed_at = timezone.now()
-        else:
-            # Clearance denied - request needs attention
-            instance.status = 'pending_clearance'
+            else:
+                instance.status = 'pending_clearance'
 
-        instance.save()
+            instance.save()
 
-        # Create history entry
-        RequestHistory.objects.create(
-            request=instance,
-            action=history_action,
-            action_by=user,
-            previous_status=previous_status,
-            new_status=instance.status,
-            comments=verification_notes,
-            details={
-                'clearance_type': pending_clearance.clearance_type.name,
-                'pending_dues': str(pending_dues) if pending_dues else None,
-                'pending_items': pending_items
-            }
-        )
+            # Create history entry
+            RequestHistory.objects.create(
+                request=instance,
+                action=history_action,
+                action_by=user,
+                previous_status=previous_status,
+                new_status=instance.status,
+                comments=verification_notes,
+                details={
+                    'clearance_type': pending_clearance.clearance_type.name,
+                    'pending_dues': str(pending_dues) if pending_dues else None,
+                    'pending_items': pending_items
+                }
+            )
 
         # Send notification to the requester about status change
         if instance.status == 'approved':
@@ -494,11 +530,15 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        if instance.status in ['completed', 'cancelled']:
+        if instance.status in ['completed', 'cancelled', 'approved', 'rejected']:
             return Response(
                 {'error': f'Cannot cancel a {instance.status} request'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+        reason = request.data.get('reason') if hasattr(request.data, 'get') else None
+        if not isinstance(reason, str) or not reason.strip():
+            reason = 'Request cancelled by user'
 
         previous_status = instance.status
         instance.status = 'cancelled'
@@ -510,7 +550,7 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
             action_by=request.user,
             previous_status=previous_status,
             new_status='cancelled',
-            comments=request.data.get('reason', 'Request cancelled by user')
+            comments=reason
         )
 
         return Response(RequestDetailSerializer(instance, context={'request': request}).data)
@@ -519,6 +559,17 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
     def add_attachment(self, request, pk=None):
         """Add an attachment to a request"""
         instance = self.get_object()
+
+        if instance.submitted_by_id != request.user.id and not is_school_admin(request.user):
+            return Response(
+                {'error': 'Only the requester or an administrator can add attachments'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        if instance.status in ('approved', 'rejected', 'cancelled', 'completed'):
+            return Response(
+                {'error': f'Cannot add attachments to a {instance.status} request'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
         if 'file' not in request.FILES:
             return Response(
@@ -531,7 +582,7 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
             validate_upload(file, DOCUMENT_EXTENSIONS, max_mb=10)
         except drf_serializers.ValidationError as exc:
             return Response({'error': exc.detail[0] if exc.detail else 'Invalid file'}, status=status.HTTP_400_BAD_REQUEST)
-        description = request.data.get('description', '')
+        description = request.data.get('description') or ''
 
         attachment = RequestAttachment.objects.create(
             request=instance,
@@ -571,22 +622,23 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
     def pending_actions(self, request):
         """Get requests pending user's action (approval or clearance)"""
         user = request.user
-        user_role = getattr(user.profile, 'role', None) if hasattr(user, 'profile') else None
+        user_role = get_role(user)
 
         if not user_role:
             return Response([])
 
         # Get requests pending approval
         pending_approvals = self._scoped().filter(
-            approvals__approval_step__approver_role=user_role,
-            approvals__status='pending',
+            Q(approvals__approval_step__approver_type='role',
+              approvals__approval_step__approver_role=user_role, approvals__status='pending') |
+            approver_visibility_q(user),
             status='pending_approval'
         ).distinct()
 
         # Get requests pending clearance
         pending_clearances = self._scoped().filter(
             clearances__clearance_type__clearance_role=user_role,
-            clearances__status='pending',
+            clearances__status__in=('pending', 'not_cleared'),
             status='pending_clearance'
         ).distinct()
 
@@ -599,7 +651,7 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
     def stats(self, request):
         """Get request statistics for dashboard"""
         user = request.user
-        user_role = getattr(user.profile, 'role', None) if hasattr(user, 'profile') else None
+        user_role = get_role(user)
 
         # Base queryset based on role
         if user_role in ['super_admin', 'school_admin']:
@@ -632,7 +684,7 @@ class RequestViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewset
 
             stats['pending_my_clearance'] = self._scoped().filter(
                 clearances__clearance_type__clearance_role=user_role,
-                clearances__status='pending',
+                clearances__status__in=('pending', 'not_cleared'),
                 status='pending_clearance'
             ).distinct().count()
 

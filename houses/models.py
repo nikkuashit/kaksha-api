@@ -23,7 +23,9 @@ class House(TenantScopedModel):
     class Meta:
         ordering = ['name']
         constraints = [
-            models.UniqueConstraint(fields=['organization', 'name'], name='uniq_house_name_per_org'),
+            # Unique among active houses only, so a deactivated house frees its name.
+            models.UniqueConstraint(fields=['organization', 'name'], condition=models.Q(is_active=True),
+                                    name='uniq_active_house_name_per_org'),
         ]
 
     def __str__(self):
@@ -36,6 +38,9 @@ class StudentHouse(TenantScopedModel):
     student = models.OneToOneField('academics.Student', on_delete=models.CASCADE, related_name='house_membership')
     house = models.ForeignKey(House, on_delete=models.CASCADE, related_name='members')
     assigned_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-assigned_at', 'id']
 
     def __str__(self):
         return f"{self.student_id} -> {self.house_id}"

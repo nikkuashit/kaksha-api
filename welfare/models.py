@@ -36,6 +36,7 @@ class StudentCategory(TenantScopedModel):
 
     class Meta:
         verbose_name = "Student admission category"
+        ordering = ['-created_at', 'id']
         verbose_name_plural = "Student admission categories"
         indexes = [models.Index(fields=['organization', 'category'])]
 

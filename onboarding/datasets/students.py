@@ -248,6 +248,8 @@ class StudentsDataset(Dataset):
                            'Sections sheet may have failed).')
         existing = Student.all_objects.filter(organization=ctx.organization,
                                               admission_number__iexact=res.raw['admission_number'].strip()).first()
+        if existing is not None and getattr(existing, 'deleted_at', None) is not None:
+            raise RowError(si.REMOVED_STUDENT_MESSAGE)  # never update (or silently keep deleted) a removed student
         res.section, res.existing = section, existing
         res.action = 'update' if existing is not None else 'create'
         parents = people.parent_index(ctx)

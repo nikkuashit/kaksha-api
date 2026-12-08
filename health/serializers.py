@@ -16,7 +16,10 @@ class CleanCharField(serializers.CharField):
 
     def to_internal_value(self, data):
         value = super().to_internal_value(data)
-        return strip_tags(value).strip()
+        cleaned = strip_tags(value).strip()
+        if not cleaned and value.strip() and not self.allow_blank:
+            self.fail('blank')  # HTML-only input such as "<b></b>" is blank once sanitised
+        return cleaned
 
 
 def _clean(max_length, **kw):

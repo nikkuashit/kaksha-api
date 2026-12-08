@@ -31,12 +31,12 @@ import mimetypes
 import os
 import posixpath
 import uuid
-from datetime import datetime
 from urllib.parse import quote
 
 from django.conf import settings
 from django.core import signing
 from django.http import FileResponse, Http404, HttpResponse
+from django.utils import timezone
 from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
 
@@ -55,7 +55,7 @@ def private_upload_path(prefix):
 
     def _upload_to(instance, filename):
         ext = os.path.splitext(filename or '')[1].lower()[:10]
-        now = datetime.now()
+        now = timezone.now()
         return f'{prefix}/{now:%Y}/{now:%m}/{uuid.uuid4().hex}{ext}'
 
     return _upload_to

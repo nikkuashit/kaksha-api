@@ -52,6 +52,8 @@ def _create_job(request, org, kind, params, fmt, title=''):
     job = ReportJob.all_objects.create(
         organization=org, requested_by=request.user, kind=kind, params=params, file_format=fmt,
         watermark=_wm(request, org) if fmt == 'pdf' else {}, title=title)
+    jobs.stamp_acting(job, request.user)
+    job.save(update_fields=['acting_group', 'acting_group_role'])
     job = jobs.submit(job)
     _audit(request, org, 'export', job, extra={'kind': kind, 'format': fmt, 'status': job.status})
     return Response(ReportJobSerializer(job, context={'request': request}).data, status=status.HTTP_201_CREATED)
@@ -258,6 +260,7 @@ class ReportJobViewSet(FeatureGatedViewSetMixin, mixins.ListModelMixin, mixins.R
         jobs.delete_file(job)
         job.status, job.attempts, job.error = ReportJob.QUEUED, 0, ''
         job.expires_at = None
+        jobs.stamp_acting(job, request.user)
         job.save()
         job = jobs.submit(job)
         return Response(self.get_serializer(job).data)
@@ -275,11 +278,7 @@ class ActiveBannersView(APIView):
 
     def get(self, request):
         role = get_role(request.user)
-        if is_super_admin(request.user):
-            org = getattr(request, 'organization', None)
-        else:
-            profile = getattr(request.user, 'profile', None)
-            org = getattr(profile, 'organization', None)
+        org = getattr(request, 'organization', None)
         scope = Q(organization__isnull=True)
         if org is not None:
             scope |= Q(organization=org)
@@ -296,8 +295,14 @@ class ActiveBannersView(APIView):
 
 
 class IsBannerManager(IsAuthenticated):
+    """School admins (incl. a group_admin acting in a member school) of the school in context; super_admin anywhere."""
+
     def has_permission(self, request, view):
-        return super().has_permission(request, view) and is_school_admin(request.user)
+        if not (super().has_permission(request, view) and is_school_admin(request.user)):
+            return False
+        if is_super_admin(request.user):
+            return True  # may manage platform-wide banners with no school selected
+        return IsSameTenant().has_permission(request, view)
 
 
 class BannerViewSet(viewsets.ModelViewSet):
@@ -311,10 +316,9 @@ class BannerViewSet(viewsets.ModelViewSet):
     pagination_class = None
 
     def _own_org(self):
-        if is_super_admin(self.request.user):
-            return getattr(self.request, 'organization', None)
-        profile = getattr(self.request.user, 'profile', None)
-        return getattr(profile, 'organization', None)
+        # request.organization is the school in context (validated by TenantMiddleware), which is also the
+        # school a group_admin is acting in; their own profile has no school.
+        return getattr(self.request, 'organization', None)
 
     def get_queryset(self):
         org = self._own_org()
@@ -342,8 +346,9 @@ class BannerViewSet(viewsets.ModelViewSet):
         instance.delete()
 
 
-class ChronicSummaryView(APIView):
-    """GET: chronic-absence summary for the Today banner (staff/admin)."""
+class ChronicSummaryView(FeatureGatedViewSetMixin, APIView):
+    """GET: chronic-absence summary for the Today banner (staff/admin). Part of the 'reports' plan feature."""
+    required_feature = 'reports'
     permission_classes = [IsStaffOrAdmin, IsSameTenant]
 
     def get(self, request):

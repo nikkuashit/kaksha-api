@@ -90,7 +90,7 @@ class MyGroupsView(APIView):
         else:
             pairs = [(m.group, m.role) for m in svc.memberships_for(request.user).order_by('group__name')]
         orgs_by_group = {}
-        all_orgs = Organization.objects.filter(group__in=[g for g, _ in pairs]).select_related(
+        all_orgs = Organization.objects.filter(group__in=[g for g, _ in pairs], is_active=True).select_related(
             'school', 'subscription').order_by('name')
         for o in all_orgs:
             orgs_by_group.setdefault(o.group_id, []).append(o)

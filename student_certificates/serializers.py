@@ -259,6 +259,7 @@ class CertificateListSerializer(serializers.ModelSerializer):
             'id', 'certificate_number', 'student', 'student_name',
             'template', 'certificate_type', 'certificate_type_display',
             'issued_date', 'valid_until', 'is_valid', 'is_expired',
+            'revoked_at', 'revocation_reason',
             'verification_count', 'created_at'
         ]
 

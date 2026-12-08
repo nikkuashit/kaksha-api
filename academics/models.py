@@ -1499,6 +1499,7 @@ class AttendanceSettings(TenantScopedModel):
 
     class Meta:
         verbose_name_plural = 'Attendance Settings'
+        ordering = ['created_at', 'id']
         constraints = [models.UniqueConstraint(fields=['organization'], name='unique_attendance_settings_per_org')]
 
     def __str__(self):

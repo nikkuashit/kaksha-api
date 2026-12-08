@@ -7,6 +7,7 @@ Serializers for request types, workflows, requests, approvals, and clearances.
 from kaksha.private_files import sign_file_url
 from rest_framework import serializers
 from django.contrib.auth.models import User
+from django.db import transaction
 
 from accounts.permissions import get_role
 from tenants.mixins import ensure_same_organization
@@ -344,6 +345,11 @@ class RequestCreateSerializer(serializers.ModelSerializer):
         return RequestListSerializer(instance, context=self.context).data
 
     def create(self, validated_data):
+        # The request row, its students, approval rows, clearance rows and history are one unit.
+        with transaction.atomic():
+            return self._create(validated_data)
+
+    def _create(self, validated_data):
         from academics.models import Student
 
         user = self.context['request'].user

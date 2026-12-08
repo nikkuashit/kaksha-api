@@ -80,20 +80,46 @@ def apply_award_to_fee(award, fee):
 
 
 def apply_award_to_open_fees(award):
-    """Apply to the student's invoices, earliest due first. Returns a summary dict."""
+    """
+    Apply the award to the student's invoices, earliest due first. Returns a summary dict.
+
+    The award's lines on UNPAID invoices are recomputed from scratch, so nothing stale is left
+    behind: lines on invoices that are no longer eligible (or belong to another student) are
+    dropped, and a fixed-amount award is re-distributed over the earliest unpaid invoices from
+    its current value, after subtracting what paid invoices already kept.
+    """
     applied, skipped_paid, total = 0, 0, ZERO
-    fees = StudentFee.objects.filter(student_id=award.student_id).select_related(
-        'fee_structure').order_by('due_date')
-    for fee in fees:
-        if not is_eligible(award, fee):
-            continue
-        if not _locked(fee):
-            skipped_paid += 1
-            continue
-        amount = apply_award_to_fee(award, fee)
-        if amount:
-            applied += 1
-            total += amount
+    fixed = award.scholarship.scholarship_type == 'fixed'
+    with transaction.atomic():
+        # Stale lines: on another student's unpaid invoice, or on one that is no longer eligible.
+        for line in list(award.lines.select_related('student_fee')):
+            fee = StudentFee.objects.select_for_update().get(pk=line.student_fee_id)
+            if not _locked(fee):
+                continue
+            if fee.student_id != award.student_id or not is_eligible(award, fee):
+                line.delete()
+                fee.recalculate_discount()
+
+        fees = list(StudentFee.objects.filter(student_id=award.student_id).select_related(
+            'fee_structure').order_by('due_date', 'created_at'))
+
+        if fixed:
+            # Fixed total: clear this award's lines on unpaid invoices, then hand the value out again.
+            for fee in fees:
+                if _locked(fee) and fee.scholarship_lines.filter(award=award).exists():
+                    FeeScholarshipLine.objects.filter(student_fee=fee, award=award).delete()
+                    fee.recalculate_discount()
+
+        for fee in fees:
+            if not is_eligible(award, fee):
+                continue
+            if not _locked(fee):
+                skipped_paid += 1
+                continue
+            amount = apply_award_to_fee(award, fee)
+            if amount:
+                applied += 1
+                total += amount
     return {'applied_invoices': applied, 'skipped_paid_invoices': skipped_paid,
             'discount_total': str(total)}
 

@@ -9,6 +9,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from kaksha.csv_safe import safe_cell
 from accounts.permissions import IsSchoolAdminOrAccountant, IsSchoolAdminOrAccountantOrReadOnly
 from tenants.mixins import TenantScopedViewSetMixin, require_organization, scope_by_organization
 from tenants.permissions import IsSameTenant
@@ -106,8 +107,9 @@ class FeeHeadViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             w = csv.writer(resp)
             w.writerow(['Head', 'Code', 'GST %', 'Payments', 'Billed', 'Collected', 'Net', 'GST', 'Outstanding'])
             for r in rows:
-                w.writerow([r['name'], r['code'], r['gst_percent'], r['payments'], r['billed'],
-                            r['collected'], r['net_collected'], r['gst_collected'], r['outstanding']])
+                w.writerow([safe_cell(c) for c in (
+                    r['name'], r['code'], r['gst_percent'], r['payments'], r['billed'],
+                    r['collected'], r['net_collected'], r['gst_collected'], r['outstanding'])])
             w.writerow(['Total', '', '', totals['payments'], totals['billed'], totals['collected'],
                         totals['net_collected'], totals['gst_collected'], totals['outstanding']])
             return resp

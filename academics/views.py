@@ -4,6 +4,7 @@ Views for Academics App - Students, Classes, Academic Years, Attendance, Grades
 
 from tenants.audit import audit_batch
 from kaksha.private_files import sign_file_url
+from kaksha.csv_safe import safe_cell
 from datetime import datetime, timedelta
 from decimal import Decimal
 from collections import defaultdict
@@ -16,6 +17,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, BasePermission
 from django.db.models import Q, Count, Avg, Max, Min
 from django.db import transaction
+from django.utils import timezone
 from django.http import HttpResponse
 from django.core.exceptions import ValidationError
 
@@ -1185,7 +1187,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='analytics/daily')
     def analytics_daily(self, request):
         """Get daily attendance analytics"""
-        date = request.query_params.get('date', datetime.now().date().isoformat())
+        date = request.query_params.get('date', timezone.localdate().isoformat())
         class_id = request.query_params.get('class_id')
 
         queryset = self.get_queryset().filter(date=date)
@@ -1209,7 +1211,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='analytics/weekly')
     def analytics_weekly(self, request):
         """Get weekly attendance trends"""
-        date_str = request.query_params.get('date', datetime.now().date().isoformat())
+        date_str = request.query_params.get('date', timezone.localdate().isoformat())
         class_id = request.query_params.get('class_id')
 
         try:
@@ -1267,8 +1269,8 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='analytics/monthly')
     def analytics_monthly(self, request):
         """Get monthly attendance report"""
-        month = request.query_params.get('month', datetime.now().month)
-        year = request.query_params.get('year', datetime.now().year)
+        month = request.query_params.get('month', timezone.localdate().month)
+        year = request.query_params.get('year', timezone.localdate().year)
         class_id = request.query_params.get('class_id')
 
         try:
@@ -1323,7 +1325,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
 
         if not date_from or not date_to:
             # Default to current month
-            today = datetime.now().date()
+            today = timezone.localdate()
             date_from = today.replace(day=1).isoformat()
             from calendar import monthrange
             _, last_day = monthrange(today.year, today.month)
@@ -1453,7 +1455,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
 
         # Default date range to current academic year or last 30 days
         if not date_from or not date_to:
-            today = datetime.now().date()
+            today = timezone.localdate()
             date_to = today.isoformat()
             date_from = (today - timedelta(days=30)).isoformat()
 
@@ -1519,13 +1521,13 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
 
         if format_type == 'csv':
             response = HttpResponse(content_type='text/csv')
-            response['Content-Disposition'] = f'attachment; filename="attendance_export_{datetime.now().strftime("%Y%m%d")}.csv"'
+            response['Content-Disposition'] = f'attachment; filename="attendance_export_{timezone.localdate().strftime("%Y%m%d")}.csv"'
 
             writer = csv.writer(response)
             writer.writerow(['Date', 'Student Name', 'Roll No', 'Class', 'Session', 'Status', 'Remarks', 'Marked By', 'Period'])
 
             for attendance in queryset:
-                writer.writerow([
+                writer.writerow([safe_cell(c) for c in (
                     attendance.date.isoformat(),
                     f"{attendance.student.first_name} {attendance.student.last_name}",
                     attendance.student.roll_number,
@@ -1535,7 +1537,7 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                     attendance.remarks,
                     attendance.marked_by.full_name if attendance.marked_by else '',
                     attendance.period.name if attendance.period_id else ''
-                ])
+                )])
 
             return response
 
@@ -3787,7 +3789,7 @@ class StudentPhotoViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             photo.status = 'approved'
             photo.is_current = True
             photo.approved_by = request.user.profile if hasattr(request.user, 'profile') else None
-            photo.approved_at = datetime.now()
+            photo.approved_at = timezone.now()
             photo.save()
 
             # Update student's photo field (for backward compatibility)
@@ -3834,7 +3836,7 @@ class StudentPhotoViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         photo.is_current = False
         photo.rejection_reason = reason
         photo.approved_by = request.user.profile if hasattr(request.user, 'profile') else None
-        photo.approved_at = datetime.now()
+        photo.approved_at = timezone.now()
         photo.save()
 
         from .serializers import StudentPhotoSerializer
@@ -4008,7 +4010,7 @@ class StudentPhotoMixin:
         # Get year from request or use current year
         year = request.data.get('year')
         if not year:
-            year = datetime.now().year
+            year = timezone.localdate().year
 
         # Get school settings
         settings = SchoolSettings.objects.first()

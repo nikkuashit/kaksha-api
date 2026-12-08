@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 
 from academics.models import AcademicYear, Student
 from accounts.permissions import SCHOOL_STAFF, IsSchoolAdmin, IsStaffOrAdmin, get_role
+from kaksha.csv_safe import safe_cell
 from conduct.access import teacher_section_ids
 from health.access import teaches_section
 from tenants.audit import record_audit
@@ -92,7 +93,8 @@ class StudentProfileViewSet(viewsets.ViewSet):
             student=student, organization=org)
         ser = StatutoryProfileSerializer(prof, data=request.data, partial=True)
         ser.is_valid(raise_exception=True)
-        before = StatutoryProfileSerializer(prof).data if prof.pk else None
+        # prof.pk is a UUID default, always set: an unsaved profile is detected through _state.adding
+        before = None if prof._state.adding else StatutoryProfileSerializer(prof).data
         ser.save()
         record_audit(request, org, 'statutory_profile_update', student, before=before, after=ser.data)
         return Response(ser.data)
@@ -108,7 +110,7 @@ class CoScholasticViewSet(TenantScopedViewSetMixin, mixins.ListModelMixin, views
     pagination_class = None
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = super().get_queryset().filter(student__deleted_at__isnull=True)
         if get_role(self.request.user) == SCHOOL_STAFF:  # teachers: only the sections they teach
             qs = qs.filter(student__current_section_id__in=teacher_section_ids(self.request.user))
         for param in ('student', 'academic_year', 'term'):
@@ -210,7 +212,7 @@ class CertificateRegisterViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMi
         data = [[c.number, c.cert_type.upper(), c.issue_date.isoformat(), c.student.full_name,
                  c.student.admission_number, c.last_class, c.reason, c.conduct, 'Y' if c.is_duplicate else 'N',
                  str(c.dues_amount), c.status, c.cancel_reason] for c in rows]
-        data = [[udise._safe(v) for v in r] for r in data]
+        data = [[safe_cell(v) for v in r] for r in data]
         if request.query_params.get('file_format', 'csv') == 'xlsx':
             from openpyxl import Workbook
             wb = Workbook()

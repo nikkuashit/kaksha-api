@@ -134,17 +134,28 @@ class EmployeeMinimalSerializer(serializers.ModelSerializer):
         return obj.full_name
 
 
+def _user_profile_id(employee):
+    """accounts.UserProfile pk of the employee's login (what SubjectTeacher.teacher etc. point at)."""
+    profile = getattr(employee.user, 'profile', None) if employee.user_id else None
+    return str(profile.pk) if profile else None
+
+
 class EmployeeDirectorySerializer(serializers.ModelSerializer):
     """Minimal staff directory for non-HR roles (pickers): no contact, salary or exit data."""
     name = serializers.SerializerMethodField()
     full_name = serializers.SerializerMethodField()
     department_name = serializers.CharField(source='department.name', read_only=True, default=None)
     designation_name = serializers.CharField(source='designation.name', read_only=True, default=None)
+    user_profile_id = serializers.SerializerMethodField()
 
     class Meta:
         model = EmployeeProfile
-        fields = ['id', 'employee_code', 'name', 'full_name', 'department_name', 'designation_name']
+        fields = ['id', 'employee_code', 'name', 'full_name', 'department_name', 'designation_name',
+                  'user_profile_id']
         read_only_fields = fields
+
+    def get_user_profile_id(self, obj):
+        return _user_profile_id(obj)
 
     def get_name(self, obj):
         return obj.full_name
@@ -164,11 +175,12 @@ class EmployeeProfileSerializer(OrgUniqueMixin, serializers.ModelSerializer):
     tenure_months = serializers.IntegerField(read_only=True)
     tenure_years = serializers.IntegerField(read_only=True)
     subordinate_count = serializers.SerializerMethodField()
+    user_profile_id = serializers.SerializerMethodField()
 
     class Meta:
         model = EmployeeProfile
         fields = [
-            'id', 'employee_code', 'name', 'email',
+            'id', 'employee_code', 'name', 'email', 'user_profile_id',
             'department', 'department_name',
             'designation', 'designation_name',
             'is_department_head',
@@ -184,6 +196,9 @@ class EmployeeProfileSerializer(OrgUniqueMixin, serializers.ModelSerializer):
 
     def get_name(self, obj):
         return obj.full_name
+
+    def get_user_profile_id(self, obj):
+        return _user_profile_id(obj)
 
     def get_reports_to_name(self, obj):
         if obj.reports_to:

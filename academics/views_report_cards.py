@@ -555,6 +555,8 @@ class AnalyticsViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
             return Response({'error': 'class_id is required'}, status=status.HTTP_400_BAD_REQUEST)
         try:
             threshold = float(request.query_params.get('threshold', 40))
+            if threshold != threshold or threshold in (float('inf'), float('-inf')):
+                raise ValueError('not finite')
         except (TypeError, ValueError):
             return Response({'error': 'threshold must be a number'}, status=status.HTTP_400_BAD_REQUEST)
         try:

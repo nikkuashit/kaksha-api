@@ -21,6 +21,8 @@ class OnboardingRun(TenantScopedModel):
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name='onboarding_runs')
     filename = models.CharField(max_length=255)
+    # Dataset chosen at upload (needed for a CSV, which has no sheet names); '' = detect from the file.
+    dataset = models.CharField(max_length=60, blank=True, default='')
     file_type = models.CharField(max_length=10)
     file_sha256 = models.CharField(max_length=64, blank=True)
     # Raw upload: needed to resume the chunked commit; cleared when the run ends (done / cancelled).

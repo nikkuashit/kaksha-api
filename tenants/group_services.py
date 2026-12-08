@@ -5,6 +5,7 @@ See tenants/GROUPS.md. Nothing here ever reads another group's data: every query
 restricted to the organization ids of ONE group the caller has an active membership in
 (or any group for a super_admin).
 """
+import hashlib
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -134,7 +135,9 @@ def dashboard_cache_key(group, orgs, today):
     latest = (AttendanceSettings.all_objects.filter(organization__in=[o.id for o in orgs])
               .aggregate(m=models.Max('updated_at'))['m'])
     ids = ','.join(sorted(str(o.id) for o in orgs))
-    return f'group-dash:{group.id}:{hash(ids)}:{latest.timestamp() if latest else 0}:{today.isoformat()}'
+    # hashlib, not hash(): str hashes differ per process, which made every worker miss the shared cache
+    ids_digest = hashlib.sha1(ids.encode()).hexdigest()[:16]
+    return f'group-dash:{group.id}:{ids_digest}:{latest.timestamp() if latest else 0}:{today.isoformat()}'
 
 
 def build_dashboard(group, today=None):
@@ -242,7 +245,7 @@ def report_students(orgs, owner):
 def report_fees(orgs):
     from fees.models import StudentFee
     by_id = {o.id: o for o in orgs}
-    qs = (StudentFee.objects.filter(student__organization_id__in=list(by_id))
+    qs = (StudentFee.objects.filter(student__organization_id__in=list(by_id), student__deleted_at__isnull=True)
           .select_related('student__current_section__grade', 'fee_structure__fee_type')
           .order_by('student__organization__name', 'student__first_name', 'due_date'))
     headers = STUDENT_IDENTITY + ['Fee', 'Due date', 'Billed', 'Paid', 'Balance', 'Fee status']

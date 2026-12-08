@@ -27,7 +27,7 @@ class HouseSerializer(serializers.ModelSerializer):
         return obj.house_master.full_name if obj.house_master_id else None
 
     def get_member_count(self, obj):
-        return obj.members.count()
+        return obj.members.filter(student__deleted_at__isnull=True).count()
 
     def get_total_points(self, obj):
         return sum(e.points for e in obj.point_entries.all())
@@ -36,9 +36,11 @@ class HouseSerializer(serializers.ModelSerializer):
         request = self.context.get('request')
         ensure_same_organization(request, attrs.get('house_master'))
         org = getattr(request, 'organization', None)
-        name = attrs.get('name')
-        if org is not None and name:
-            qs = House.all_objects.filter(organization=org, name__iexact=name)
+        name = attrs.get('name', getattr(self.instance, 'name', None))
+        active = attrs.get('is_active', getattr(self.instance, 'is_active', True))
+        # A name is unique among ACTIVE houses; a deactivated house gives its name up.
+        if org is not None and name and active:
+            qs = House.all_objects.filter(organization=org, name__iexact=name, is_active=True)
             if self.instance is not None:
                 qs = qs.exclude(pk=self.instance.pk)
             if qs.exists():
@@ -87,6 +89,9 @@ class HousePointEntrySerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         ensure_same_organization(self.context.get('request'), attrs.get('house'))
+        house = attrs.get('house')
+        if house is not None and not house.is_active:
+            raise serializers.ValidationError({'house': 'This house is not active.'})
         return attrs
 
 

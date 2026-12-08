@@ -161,7 +161,10 @@ class NurseDashboardView(NurseBaseView):
         overdue = overdue_vaccination_rows(org, today)
         visits = (SickBayVisit.all_objects.select_related('student__current_section__grade')
                   .filter(organization=org, student__deleted_at__isnull=True))
-        recent = visits.filter(visited_at__gte=timezone.now() - datetime.timedelta(days=14))[:30]
+        recent_qs = visits.filter(visited_at__gte=timezone.now() - datetime.timedelta(days=14))
+        recent = list(recent_qs[:15])
+        # filter BEFORE slicing, so an uninformed visit is not hidden behind 30 informed ones
+        not_informed = list(recent_qs.filter(parent_informed=False)[:30])
 
         def vrow(v):
             return {'id': str(v.id), 'student_id': str(v.student_id), 'student_name': _name(v.student),
@@ -170,7 +173,8 @@ class NurseDashboardView(NurseBaseView):
                     'parent_informed': v.parent_informed}
         upcoming_end = today + datetime.timedelta(days=30)
         upcoming = VaccinationRecord.all_objects.filter(
-            organization=org, student__status='active', date_given__isnull=True,
+            organization=org, student__status='active', student__deleted_at__isnull=True,
+            date_given__isnull=True,
             due_date__gte=today, due_date__lte=upcoming_end).count()
         audit(request, org, 'view_health', request.user, extra={'part': 'nurse_dashboard'})
         return Response({
@@ -178,6 +182,6 @@ class NurseDashboardView(NurseBaseView):
             'overdue_count': len(overdue),
             'upcoming_immunisations_30d': upcoming,
             'visits_today': visits.filter(visited_at__date=today).count(),
-            'visits_parent_not_informed': [vrow(v) for v in recent if not v.parent_informed],
-            'recent_visits': [vrow(v) for v in recent[:15]],
+            'visits_parent_not_informed': [vrow(v) for v in not_informed],
+            'recent_visits': [vrow(v) for v in recent],
         })

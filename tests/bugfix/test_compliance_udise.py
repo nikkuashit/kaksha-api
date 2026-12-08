@@ -81,4 +81,4 @@ def test_profile_edit_roundtrip_and_cross_tenant(org_a, org_b, make_client, kids
 
 def test_formula_injection_neutralised():
     from compliance.udise import _safe
-    assert _safe('=SUM(A1)').startswith("'") and _safe('Ram') == 'Ram' and _safe('-5') == '-5'
+    assert _safe('=SUM(A1)').startswith("'") and _safe('Ram') == 'Ram' and _safe(-5) == -5

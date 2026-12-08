@@ -387,6 +387,10 @@ class _Result:
 
 
 # --------------------------------------------------------------------------- validation
+REMOVED_STUDENT_MESSAGE = ('This admission number belongs to a removed student. Restore that student or use '
+                           'another admission number.')
+
+
 def validate_rows(organization, rows, update_existing=False, section_lookup=None):
     """Validate parsed rows against this school. Writes nothing. -> (results, summary).
 
@@ -437,7 +441,9 @@ def validate_rows(organization, rows, update_existing=False, section_lookup=None
                 seen_adm[adm_key] = number
             if adm_key in existing:
                 r.existing = existing[adm_key]
-                if update_existing:
+                if getattr(r.existing, 'deleted_at', None) is not None:
+                    r.error('admission_number', REMOVED_STUDENT_MESSAGE)
+                elif update_existing:
                     r.action = 'update'
                     r.warn('admission_number', 'Already exists - the student will be updated')
                 else:
