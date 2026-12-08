@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from django.db import IntegrityError, transaction
 from django.db.models import Sum
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from academics.models import AcademicYear, SchoolSettings, Student, StudentEnrollment
@@ -106,7 +107,10 @@ def issue_certificate(request, organization, *, cert_type, student, issue_date=N
                       last_class='', conduct='Good', remarks='', acknowledge_dues=False,
                       duplicate_of=None, academic_year=None):
     year = resolve_year(organization, academic_year)
-    issue_date = issue_date or date.today()
+    today = timezone.localdate()
+    issue_date = issue_date or today
+    if issue_date > today:
+        raise ValidationError({'issue_date': 'The issue date cannot be in the future.'})
     original = None
     if duplicate_of is not None:
         original = IssuedCertificate.all_objects.filter(

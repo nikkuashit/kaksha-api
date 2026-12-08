@@ -166,3 +166,18 @@ def test_tenant_isolation_and_roles(org_a, org_b, make_client, world):
     for role in ('parent', 'student', 'school_staff'):
         assert make_client(org_a, role).get(URL).status_code == 403
         assert make_client(org_a, role).post(URL, {}, format='json').status_code == 403
+
+
+def test_future_issue_date_is_rejected(org_a, make_client, world):
+    from datetime import timedelta
+    from django.utils import timezone
+    year, section = world
+    s = make_student(org_a, section)
+    admin = make_client(org_a, 'school_admin')
+    tomorrow = (timezone.localdate() + timedelta(days=1)).isoformat()
+    r = admin.post(URL, {'cert_type': 'cc', 'student': str(s.id), 'issue_date': tomorrow}, format='json')
+    assert r.status_code == 400 and 'issue_date' in r.json()
+    assert not IssuedCertificate.objects.filter(student=s).exists()
+    # today and the past are fine (back-dating a register entry is legitimate)
+    today = timezone.localdate().isoformat()
+    assert admin.post(URL, {'cert_type': 'cc', 'student': str(s.id), 'issue_date': today}, format='json').status_code == 201
