@@ -93,6 +93,7 @@ def sample_context():
 
 def render_receipt(ctx, organization, template=None):
     """Render a receipt context to PDF bytes using the school's ReceiptTemplate (if any)."""
+    from kaksha.pdf_text import safe_para, safe_text
     from tenants.branding import get_school_name
 
     color = _theme_color()
@@ -112,7 +113,8 @@ def render_receipt(ctx, organization, template=None):
         ('Grade / Section', ctx['grade_section']),
         ('Fee type', ctx['fee_type']),
     ]
-    show_breakdown = bool(template and template.show_head_breakdown and ctx.get('head_name'))
+    # No saved template row: same default as the API (breakdown shown).
+    show_breakdown = bool((template.show_head_breakdown if template is not None else True) and ctx.get('head_name'))
     if show_breakdown:
         rows.append(('Fee head', ctx['head_name']))
         rows.append(('Amount (excl. tax)', money(ctx['net'])))
@@ -130,7 +132,7 @@ def render_receipt(ctx, organization, template=None):
         rows.append(('Late fee included in total payable', money(ctx['late_fee'])))
     rows.append(('Balance remaining', money(ctx['balance'])))
     if ctx['remarks']:
-        rows.append(('Remarks', Paragraph(ctx['remarks'], styles['Normal'])))
+        rows.append(('Remarks', Paragraph(safe_para(ctx['remarks']), styles['Normal'])))
 
     story = []
     logo = None
@@ -146,11 +148,11 @@ def render_receipt(ctx, organization, template=None):
             story.append(Image(logo, width=20 * mm, height=20 * mm, kind='proportional'))
         except Exception:
             pass
-    story.append(Paragraph(get_school_name(organization), title))
+    story.append(Paragraph(safe_text(get_school_name(organization)), title))
     if template is not None and template.header_text:
         for line in template.header_text.splitlines():
             if line.strip():
-                story.append(Paragraph(line.strip(), sub))
+                story.append(Paragraph(safe_text(line.strip()), sub))
     story += [Paragraph('Fee Receipt', sub), Spacer(1, 10 * mm)]
     table = Table(rows, colWidths=[65 * mm, 100 * mm])
     table.setStyle(TableStyle([
@@ -167,12 +169,12 @@ def render_receipt(ctx, organization, template=None):
         sig = template.signatory_name
         if template.signatory_title:
             sig += f', {template.signatory_title}'
-        story += [Spacer(1, 8 * mm), Paragraph('______________________', sub), Paragraph(sig, sub),
+        story += [Spacer(1, 8 * mm), Paragraph('______________________', sub), Paragraph(safe_text(sig), sub),
                   Spacer(1, 4 * mm)]
     if template is not None and template.terms:
-        story.append(Paragraph('Terms: ' + template.terms.replace('\n', '<br/>'), small))
+        story.append(Paragraph('Terms: ' + safe_para(template.terms), small))
     if template is not None and template.footer_text:
-        story.append(Paragraph(template.footer_text.replace('\n', '<br/>'), sub))
+        story.append(Paragraph(safe_para(template.footer_text), sub))
     story.append(Paragraph('This is a computer generated receipt.', sub))
 
     buffer = BytesIO()

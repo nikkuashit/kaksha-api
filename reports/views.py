@@ -1226,7 +1226,7 @@ class DashboardViewSet(ReportsViewSet):
                 'id': f'payment-{pay.id}', 'type': 'payment',
                 'description': f'Payment of {pay.amount} from {pay.student_fee.student.full_name}',
                 'timestamp': pay.created_at,
-                'user_name': pay.created_by.get_full_name() or pay.created_by.username if pay.created_by else None,
+                'user_name': (pay.created_by.full_name or pay.created_by.user.username) if pay.created_by else None,
             })
         items.sort(key=lambda i: i['timestamp'], reverse=True)
         return [{**i, 'timestamp': i['timestamp'].isoformat()} for i in items[:8]]
@@ -1635,12 +1635,17 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
             response['Content-Disposition'] = f'attachment; filename="{filename}"'
             return response
 
-        if not report_card.pdf_file:
-            from .pdf_generator import ReportCardPDFGenerator
-            generator = ReportCardPDFGenerator(report_card, report_card.template)
-            pdf_content = generator.generate()
-            report_card.pdf_file = pdf_content
-            report_card.save()
+        # The cached copy is only valid for the board/language it was rendered
+        # in; the tag is part of the stored file name so a settings change
+        # (board or language) triggers a fresh render.
+        from .pdf_generator import ReportCardPDFGenerator, resolve_board_language
+        eff_board, eff_lang = resolve_board_language(report_card)
+        tag = f'_{eff_board}_{eff_lang}.pdf'
+        if not report_card.pdf_file or not report_card.pdf_file.name.endswith(tag):
+            generator = ReportCardPDFGenerator(report_card, report_card.template, eff_board, eff_lang)
+            rendered = generator.generate()
+            from django.core.files.base import ContentFile
+            report_card.pdf_file.save(f'report_card_{report_card.id}{tag}', ContentFile(rendered.read()), save=True)
 
         report_card.pdf_file.open('rb')
         try:
@@ -1747,10 +1752,8 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
         """Calculate total marks and percentage."""
         from academics.models import StudentMark, Exam
 
-        exams = list(Exam.objects.filter(
-            academic_year=academic_year,
-            exam_type__in=exam_types
-        ))
+        from .exam_scope import exams_for_section
+        exams = list(exams_for_section(academic_year, exam_types, student.current_section))
 
         total_obtained = Decimal('0.00')
         total_max = Decimal('0.00')

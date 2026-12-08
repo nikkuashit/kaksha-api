@@ -16,7 +16,10 @@ from tenants.mixins import (
     scope_by_organization,
     require_organization,
 )
-from accounts.permissions import IsSchoolAdmin, is_school_admin
+from accounts.permissions import (
+    ACCOUNTANT, CLERK, COUNSELLOR, NURSE, SCHOOL_STAFF, IsSchoolAdmin, get_role, is_school_admin,
+)
+from rest_framework.permissions import BasePermission
 from decimal import Decimal
 from datetime import date
 from math import radians, sin, cos, sqrt, atan2
@@ -323,6 +326,17 @@ class DesignationViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
 # EMPLOYEE PROFILE VIEWSET
 # =============================================================================
 
+class StaffDirectoryAccess(BasePermission):
+    """Employee list/retrieve/hierarchy: HR admins fully; other school staff roles get a minimal
+    directory (see EmployeeProfileViewSet); parents, students and drivers get nothing."""
+    message = 'You do not have access to the staff directory.'
+    DIRECTORY_ROLES = (SCHOOL_STAFF, CLERK, ACCOUNTANT, COUNSELLOR, NURSE)
+
+    def has_permission(self, request, view):
+        role = get_role(request.user)
+        return is_school_admin(request.user) or role in self.DIRECTORY_ROLES
+
+
 class EmployeeProfileViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, FeatureGatedViewSetMixin,
                              viewsets.ModelViewSet):
     required_feature = 'hr'
@@ -344,17 +358,28 @@ class EmployeeProfileViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, F
             return EmployeeCreateSerializer
         if self.action == 'hierarchy':
             return EmployeeHierarchySerializer
+        if self.action == 'list' and not is_school_admin(self.request.user):
+            from .serializers import EmployeeDirectorySerializer
+            return EmployeeDirectorySerializer
         return EmployeeProfileSerializer
 
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'hierarchy', 'my_profile', 'my_subordinates']:
+        if self.action in ['my_profile', 'my_subordinates']:
             self.permission_classes = [IsAuthenticated]
+        elif self.action in ['list', 'retrieve', 'hierarchy']:
+            self.permission_classes = [StaffDirectoryAccess]
         else:
             self.permission_classes = [IsSchoolAdmin]
         return super().get_permissions()
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        if not is_school_admin(self.request.user):
+            # Non-HR roles: the active-staff directory (list) or their own record, never exits/deleted.
+            queryset = queryset.filter(deleted_at__isnull=True)
+            if self.action in ('retrieve', 'hierarchy'):
+                return queryset.filter(user=self.request.user)
+            return queryset.filter(employment_status='active')
         mode = deleted_mode(self.request, self.action)
         if mode is None:
             queryset = queryset.filter(deleted_at__isnull=True)

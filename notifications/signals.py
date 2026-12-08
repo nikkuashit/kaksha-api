@@ -62,12 +62,15 @@ def notify_parent_of_absence(sender, instance, created, **kwargs):
     ).exclude(pk=instance.pk).exists():
         return
 
-    if not FCMService.is_available():
-        logger.debug("FCM not available, skipping absence notification")
-        return
-
     if not absence_notices_enabled(instance.student.organization_id):
         logger.debug("notify_parents_on_absent is off for this school, skipping absence notification")
+        return
+
+    # In-app notice first: visible in the parent's notification list even when push is not configured.
+    _create_absence_inapp_notices(instance)
+
+    if not FCMService.is_available():
+        logger.debug("FCM not available, skipping absence push")
         return
 
     try:
@@ -90,6 +93,36 @@ def notify_parent_of_absence(sender, instance, created, **kwargs):
 
     except Exception as e:
         logger.error(f"Failed to send absence notification: {e}")
+
+
+def _create_absence_inapp_notices(attendance):
+    """One in-app Notification row per parent user with portal access (honours their preferences)."""
+    try:
+        from django.contrib.auth import get_user_model
+        from academics.models import Student
+        from .models import Notification
+        from .targets import parent_user_ids_of_students
+
+        student = attendance.student
+        user_ids = parent_user_ids_of_students(Student.objects.filter(pk=student.pk))
+        if not user_ids:
+            return
+        date_text = attendance.date.strftime('%B %d, %Y')
+        rows = []
+        for user in get_user_model().objects.filter(pk__in=user_ids):
+            prefs = getattr(user, 'notification_preferences', None)
+            if prefs is not None and not prefs.is_channel_enabled('in_app', 'attendance_absent'):
+                continue
+            rows.append(Notification(
+                user=user, title='Absence recorded',
+                body=f'{student.full_name} was marked absent on {date_text}.',
+                channel='in_app', event_type='attendance_absent', related_model='academics.Attendance',
+                related_object_id=attendance.id, status='sent', priority='high',
+                metadata={'student_id': str(student.id), 'date': attendance.date.isoformat()},
+            ))
+        Notification.objects.bulk_create(rows)
+    except Exception as e:  # a notification problem must never break marking attendance
+        logger.error(f"Failed to create in-app absence notification: {e}")
 
 
 # ==============================================================================

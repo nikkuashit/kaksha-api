@@ -118,6 +118,12 @@ class IsStaffOrAdmin(_RolePermission):
     roles = STAFF_ROLES
 
 
+class IsStaffOrStudent(_RolePermission):
+    """Staff/admins, or a student (the view must scope the student to their own data)."""
+    message = 'Only school staff can do this.'
+    roles = STAFF_ROLES + (STUDENT,)
+
+
 class IsParent(_RolePermission):
     roles = (PARENT,)
 
@@ -164,6 +170,11 @@ class IsSchoolAdminOrCounsellor(_RolePermission):
 class IsSchoolAdminOrAccountant(_RolePermission):
     message = 'Only school administrators and accountants can do this.'
     roles = ACCOUNTANT_ROLES
+
+
+class IsSchoolAdminOrAccountantOrReadOnly(_RoleOrReadOnly):
+    """Any authenticated user may read; school admin and accountant may write."""
+    write_roles = ACCOUNTANT_ROLES
 
 
 class IsSchoolAdminOrNurse(_RolePermission):

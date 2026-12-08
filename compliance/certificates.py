@@ -72,9 +72,23 @@ def format_number(prefix, year, serial):
 
 
 def _apply_transfer(student, issue_date, reason):
-    """Mirror academics StudentEnrollment.withdraw: mark the student as transferred."""
+    """Mirror academics StudentEnrollment.withdraw: mark the student as transferred.
+
+    Returns a snapshot of everything that was changed so a cancellation can undo it.
+    """
     enrollment = StudentEnrollment.objects.filter(student=student, is_current=True).first()
+    snapshot = {
+        'student_status': student.status,
+        'student_section': str(student.current_section_id) if student.current_section_id else None,
+        'enrollment': None,
+    }
     if enrollment is not None:
+        snapshot['enrollment'] = {
+            'id': str(enrollment.id), 'status': enrollment.status, 'exit_reason': enrollment.exit_reason,
+            'is_current': enrollment.is_current,
+            'exit_date': enrollment.exit_date.isoformat() if enrollment.exit_date else None,
+            'notes': enrollment.notes,
+        }
         enrollment.status = 'transferred'
         enrollment.exit_reason = 'transferred'
         enrollment.is_current = False
@@ -84,6 +98,7 @@ def _apply_transfer(student, issue_date, reason):
     student.status = 'transferred'
     student.current_section = None
     student.save(update_fields=['status', 'current_section'])
+    return snapshot
 
 
 @transaction.atomic
@@ -124,12 +139,11 @@ def issue_certificate(request, organization, *, cert_type, student, issue_date=N
         remarks=remarks, is_duplicate=original is not None, duplicate_of=original,
         dues_amount=dues, dues_acknowledged=bool(dues > 0 and acknowledge_dues),
         issued_by=request.user if request.user.is_authenticated else None)
+    if cert_type == 'tc' and original is None:
+        cert.transfer_snapshot = _apply_transfer(student, issue_date, reason)
     cert.save()
     series.last_number = serial
     series.save(update_fields=['last_number'])
-
-    if cert_type == 'tc' and original is None:
-        _apply_transfer(student, issue_date, reason)
 
     record_audit(request, organization, f'{cert_type}_issue', cert, after={
         'number': cert.number, 'student': str(student.id), 'duplicate': cert.is_duplicate,
@@ -144,8 +158,49 @@ def cancel_certificate(request, cert, reason):
     if not reason:
         raise ValidationError({'reason': 'A reason is required.'})
     cert.cancel(request.user, reason)
-    record_audit(request, cert.organization, f'{cert.cert_type}_cancel', cert, extra={'reason': reason})
+    restored, warning = _revert_transfer(cert)
+    cert.transfer_warning = warning
+    record_audit(request, cert.organization, f'{cert.cert_type}_cancel', cert,
+                 extra={'reason': reason, 'transfer_reverted': restored, 'warning': warning})
     return cert
+
+
+def _revert_transfer(cert):
+    """Undo what issuing a TC did to the student, unless things changed since (never clobber).
+
+    -> (restored: bool, warning: str)
+    """
+    snap = cert.transfer_snapshot or {}
+    if cert.cert_type != 'tc' or cert.is_duplicate or not snap:
+        return False, ''
+    student = Student.all_objects.select_for_update().get(pk=cert.student_id)
+    if IssuedCertificate.all_objects.filter(student=student, cert_type='tc', status='issued').exists():
+        return False, 'Another transfer certificate is still issued for this student; status left unchanged.'
+    if student.status != 'transferred' or student.current_section_id is not None:
+        return False, ('The student record was changed after the TC was issued; status and section '
+                       'were not restored. Review the student manually.')
+    if StudentEnrollment.objects.filter(student=student, is_current=True).exists():
+        return False, ('The student has been re-enrolled since the TC was issued; status and section '
+                       'were not restored.')
+    section_id = snap.get('student_section')
+    if section_id:
+        from academics.models import Section
+        if not Section.objects.filter(pk=section_id).exists():
+            section_id = None
+    student.status = snap.get('student_status') or 'active'
+    student.current_section_id = section_id
+    student.save(update_fields=['status', 'current_section'])
+    en = snap.get('enrollment')
+    if en:
+        enrollment = StudentEnrollment.objects.filter(pk=en['id'], student=student).first()
+        if enrollment is not None:
+            enrollment.status = en['status']
+            enrollment.exit_reason = en['exit_reason']
+            enrollment.is_current = en['is_current']
+            enrollment.exit_date = date.fromisoformat(en['exit_date']) if en['exit_date'] else None
+            enrollment.notes = en['notes']
+            enrollment.save()
+    return True, ''
 
 
 def verify_url(request, cert):

@@ -99,6 +99,8 @@ urlpatterns = [
     path("notifications/", include("notifications.urls")),
     # Academics API endpoints (Students, Classes, Academic Years)
     path("academics/", include("academics.urls")),
+    # Org onboarding data import (templates, validate, chunked commit)
+    path("onboarding/", include("onboarding.urls")),
     # HR API endpoints (Departments, Employees, Leave Management)
     path("hr/", include("hr.urls")),
     # Transport API endpoints (Vehicles, Drivers, Routes, Bus Stops)

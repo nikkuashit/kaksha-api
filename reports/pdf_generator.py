@@ -22,6 +22,7 @@ from reportlab.platypus import (
 from reportlab.pdfgen import canvas
 
 from academics.models import Student, StudentMark, Exam, Attendance, AcademicYear
+from kaksha.pdf_text import safe_para, safe_text
 from .models import ReportCard, ReportCardTemplate
 
 
@@ -252,10 +253,10 @@ class ReportCardPDFGenerator:
             except Exception:
                 pass
 
-        elements.append(Paragraph(school_name, self.styles['SchoolName']))
+        elements.append(Paragraph(safe_text(school_name), self.styles['SchoolName']))
         elements.append(Paragraph("ACADEMIC REPORT CARD", self.styles['ReportCardTitle']))
         elements.append(Paragraph(
-            f"Academic Year: {self.academic_year.name} | {self.report_card.term}",
+            f"Academic Year: {safe_text(self.academic_year.name)} | {safe_text(self.report_card.term)}",
             self.styles['StudentInfo']
         ))
 
@@ -301,11 +302,8 @@ class ReportCardPDFGenerator:
 
         # Get all marks for this report card
         exam_types = self.report_card.exam_types.all()
-        exams = Exam.objects.filter(
-            academic_year=self.academic_year,
-            exam_type__in=exam_types,
-            grade=self.section.grade if self.section else None
-        ).select_related('subject', 'exam_type').order_by('subject__name')
+        from .exam_scope import exams_for_section
+        exams = exams_for_section(self.academic_year, exam_types, self.section).select_related('subject', 'exam_type').order_by('subject__name')
 
         # Build table header
         header = ['Subject']
@@ -497,12 +495,12 @@ class ReportCardPDFGenerator:
 
         if self.template.show_class_teacher_comments and self.report_card.class_teacher_remarks:
             elements.append(Paragraph("CLASS TEACHER'S REMARKS", self.styles['SectionHeader']))
-            elements.append(Paragraph(self.report_card.class_teacher_remarks, self.styles['Remarks']))
+            elements.append(Paragraph(safe_para(self.report_card.class_teacher_remarks), self.styles['Remarks']))
             elements.append(Spacer(1, 0.1*inch))
 
         if self.report_card.principal_remarks:
             elements.append(Paragraph("PRINCIPAL'S REMARKS", self.styles['SectionHeader']))
-            elements.append(Paragraph(self.report_card.principal_remarks, self.styles['Remarks']))
+            elements.append(Paragraph(safe_para(self.report_card.principal_remarks), self.styles['Remarks']))
 
         return elements
 

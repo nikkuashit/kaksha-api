@@ -124,6 +124,9 @@ class IssuedCertificate(TenantScopedModel):
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     cancel_reason = models.CharField(max_length=255, blank=True)
 
+    # What a TC issue changed on the student/enrolment, so cancelling can restore it exactly.
+    transfer_snapshot = models.JSONField(default=dict, blank=True)
+
     issued_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     created_at = models.DateTimeField(auto_now_add=True)

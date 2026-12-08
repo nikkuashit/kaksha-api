@@ -156,7 +156,12 @@ def test_attendance_write_roles(org_a, make_client):
     for role in ('student', 'parent'):
         c = make_client(org_a, role)
         assert c.post('/academics/attendance/bulk-create/', body, format='json').status_code == 403
-        assert c.get('/academics/attendance/').status_code == 403
+        if role == 'student':
+            # a student may list ONLY their own attendance (here: none, no linked record)
+            r = c.get('/academics/attendance/')
+            assert r.status_code == 200 and r.data['results'] == []
+        else:
+            assert c.get('/academics/attendance/').status_code == 403
 
 
 def test_bulk_create_ok_and_rejects_foreign_student(org_a, org_b, make_client):

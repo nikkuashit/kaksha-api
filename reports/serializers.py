@@ -344,11 +344,8 @@ class ReportCardDetailSerializer(serializers.ModelSerializer):
         from academics.models import StudentMark, Exam
 
         exam_types = obj.exam_types.all()
-        exams = Exam.objects.filter(
-            academic_year=obj.academic_year,
-            exam_type__in=exam_types,
-            grade=obj.section.grade
-        ).select_related('subject', 'exam_type')
+        from .exam_scope import exams_for_section
+        exams = exams_for_section(obj.academic_year, exam_types, obj.section).select_related('subject', 'exam_type')
 
         marks_data = []
         for exam in exams:

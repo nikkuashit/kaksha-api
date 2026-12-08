@@ -7,7 +7,10 @@ from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from accounts.permissions import IsSchoolAdmin, IsStaffOrAdmin
+from accounts.permissions import (
+    CLERK_ROLES, SAFE_METHODS, STAFF_ROLES, CLERK, IsSchoolAdmin, IsStaffOrAdmin, SCHOOL_STAFF, _RolePermission,
+    get_role,
+)
 from academics.models import Student
 from tenants.mixins import TenantScopedViewSetMixin, require_organization, scope_by_organization
 
@@ -18,15 +21,31 @@ from .serializers import (
 )
 
 
+class StudentCategoryAccess(_RolePermission):
+    """Read: teachers (own sections only, see the view), admin, clerk. Write (RTE / quota tags feed
+    fee and statutory decisions): school admin or clerk only."""
+    message = 'Only the school office can change admission categories.'
+    roles = STAFF_ROLES + (CLERK,)
+
+    def has_permission(self, request, view):
+        role = get_role(request.user)
+        if request.method in SAFE_METHODS:
+            return role in self.roles
+        return role in CLERK_ROLES
+
+
 class StudentCategoryViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """Admission category tag per student. POST is an upsert on the student."""
     queryset = StudentCategory.objects.select_related('student')
     serializer_class = StudentCategorySerializer
-    permission_classes = [IsStaffOrAdmin]
+    permission_classes = [StudentCategoryAccess]
     http_method_names = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options']
 
     def get_queryset(self):
         qs = super().get_queryset()
+        if get_role(self.request.user) == SCHOOL_STAFF:
+            from conduct.access import teacher_section_ids
+            qs = qs.filter(student__current_section_id__in=teacher_section_ids(self.request.user))
         p = self.request.query_params
         if p.get('student'):
             qs = qs.filter(student_id=p['student'])

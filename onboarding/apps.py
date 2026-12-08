@@ -1,0 +1,11 @@
+from django.apps import AppConfig
+
+
+class OnboardingConfig(AppConfig):
+    default_auto_field = 'django.db.models.BigAutoField'
+    name = 'onboarding'
+    verbose_name = 'Onboarding data import'
+
+    def ready(self):
+        # Import the dataset modules so every dataset registers itself.
+        from . import datasets  # noqa: F401

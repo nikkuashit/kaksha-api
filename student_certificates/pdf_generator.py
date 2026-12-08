@@ -24,6 +24,7 @@ from reportlab.lib.utils import ImageReader
 from django.conf import settings
 
 
+from kaksha.pdf_text import markup_paragraph, safe_text
 from tenants.branding import get_school_name, get_school_location, get_school_display_name
 
 logger = logging.getLogger(__name__)
@@ -165,12 +166,12 @@ class CertificatePDFGenerator:
         # Header text (if any)
         if self.template.header_text:
             header = self._interpolate_template(self.template.header_text, content_data)
-            story.append(Paragraph(header, self.styles['CertBody']))
+            story.append(markup_paragraph(header, self.styles['CertBody']))
             story.append(Spacer(1, 0.2 * inch))
 
         # Body template (main content)
         body = self._interpolate_template(self.template.body_template, content_data)
-        story.append(Paragraph(body, self.styles['CertBody']))
+        story.append(markup_paragraph(body, self.styles['CertBody']))
         story.append(Spacer(1, 0.3 * inch))
 
         # Student details table
@@ -204,7 +205,7 @@ class CertificatePDFGenerator:
         # Footer text (if any)
         if self.template.footer_text:
             footer = self._interpolate_template(self.template.footer_text, content_data)
-            story.append(Paragraph(footer, self.styles['CertBody']))
+            story.append(markup_paragraph(footer, self.styles['CertBody']))
             story.append(Spacer(1, 0.3 * inch))
 
         # Signatures
@@ -214,7 +215,8 @@ class CertificatePDFGenerator:
             for sig in self.template.signature_lines:
                 sig_data.append([
                     '',  # Placeholder for signature
-                    Paragraph(f"<b>{sig.get('name', '')}</b><br/>{sig.get('title', '')}", self.styles['Normal'])
+                    Paragraph(f"<b>{safe_text(sig.get('name', ''))}</b><br/>{safe_text(sig.get('title', ''))}",
+                              self.styles['Normal'])
                 ])
 
             sig_table = Table(sig_data, colWidths=[2 * inch] * len(self.template.signature_lines))
@@ -260,7 +262,7 @@ class CertificatePDFGenerator:
         }
 
         for placeholder, value in replacements.items():
-            result = result.replace(placeholder, str(value))
+            result = result.replace(placeholder, safe_text(value))
 
         return result
 

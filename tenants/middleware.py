@@ -135,6 +135,12 @@ class TenantMiddleware:
                     return _forbidden(
                         'This account is not attached to an active school.', 'no_organization'
                     )
+                if organization is None and slug:
+                    # A school was asked for explicitly but does not exist: say so instead of
+                    # silently serving the user's own school. (super_admin is exempt: no school
+                    # context is a valid platform-level state for them.)
+                    return JsonResponse(
+                        {'detail': f'Unknown school "{slug[:60]}".', 'code': 'unknown_organization'}, status=404)
                 if organization is None:
                     organization = own_org
                 elif organization.id != own_org.id:

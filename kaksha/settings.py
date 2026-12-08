@@ -92,6 +92,7 @@ INSTALLED_APPS = [
     "workflows",  # Request & approval workflow system
     "notifications",  # Notification system
     "hr",  # HR & Leave management system
+    "onboarding",  # Org onboarding data import (Excel/CSV templates)
     "transport",  # Transport management (vehicles, routes, stops)
     "fees",  # Fee management (fee structures, payments, receipts)
     "student_certificates",  # Digital certificates with QR verification
@@ -114,6 +115,7 @@ SITE_ID = 1
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "kaksha.middleware.AcceptMissingTrailingSlashMiddleware",  # POST /x/y without the slash still works
     "whitenoise.middleware.WhiteNoiseMiddleware",  # Must be right after SecurityMiddleware
     "corsheaders.middleware.CorsMiddleware",  # CORS middleware - must be before CommonMiddleware
     "tenants.middleware.TenantMiddleware",  # Resolves request.organization before auth/views run
@@ -355,6 +357,7 @@ REST_FRAMEWORK = {
         "payment": config("THROTTLE_PAYMENT", default="20/min"),
         "import_commit": config("THROTTLE_IMPORT_COMMIT", default="60/min"),
         "report_export": config("THROTTLE_REPORT_EXPORT", default="20/min"),
+        "onboarding_upload": config("THROTTLE_ONBOARDING_UPLOAD", default="20/min"),
     },
 }
 
@@ -646,7 +649,7 @@ _APP_LOGGERS = (
     "kaksha", "tenants", "accounts", "config", "academics", "communications",
     "workflows", "notifications", "hr", "transport", "fees",
     "student_certificates", "timetable", "reports", "library",
-    "visitors", "inventory", "id_cards", "health", "compliance",
+    "visitors", "inventory", "id_cards", "health", "compliance", "onboarding",
 )
 
 LOGGING = {

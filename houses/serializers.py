@@ -6,6 +6,9 @@ from tenants.mixins import ensure_same_organization
 from .models import EventEntry, House, HouseEvent, HousePointEntry, StudentHouse
 
 
+MAX_POINTS_PER_ENTRY = 1000
+
+
 class HouseSerializer(serializers.ModelSerializer):
     house_master = serializers.PrimaryKeyRelatedField(
         queryset=EmployeeProfile.all_objects.all(), required=False, allow_null=True)
@@ -77,6 +80,9 @@ class HousePointEntrySerializer(serializers.ModelSerializer):
     def validate_points(self, value):
         if value == 0:
             raise serializers.ValidationError('Points cannot be zero.')
+        if not -MAX_POINTS_PER_ENTRY <= value <= MAX_POINTS_PER_ENTRY:
+            raise serializers.ValidationError(
+                f'Points per entry must be between -{MAX_POINTS_PER_ENTRY} and {MAX_POINTS_PER_ENTRY}.')
         return value
 
     def validate(self, attrs):
@@ -122,4 +128,11 @@ class HouseEventSerializer(serializers.ModelSerializer):
                 int(v)
             except (TypeError, ValueError):
                 raise serializers.ValidationError('Points must be whole numbers.')
+            if not -MAX_POINTS_PER_ENTRY <= int(v) <= MAX_POINTS_PER_ENTRY:
+                raise serializers.ValidationError(f'Points must be within +/-{MAX_POINTS_PER_ENTRY}.')
         return {str(k): int(v) for k, v in value.items()}
+
+    def validate_participation_points(self, value):
+        if not -MAX_POINTS_PER_ENTRY <= value <= MAX_POINTS_PER_ENTRY:
+            raise serializers.ValidationError(f'Points must be within +/-{MAX_POINTS_PER_ENTRY}.')
+        return value

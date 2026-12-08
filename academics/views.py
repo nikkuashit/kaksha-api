@@ -102,7 +102,7 @@ from .serializers import (
 
 # Role-based (UserProfile.role), never Django is_staff
 from accounts.permissions import (  # noqa: E402
-    IsParent, IsStaffOrAdmin as IsAdminOrStaff, IsSchoolAdmin, IsStaffOrAdminOrReadOnly, IsSchoolAdminOrReadOnly,
+    IsParent, IsStaffOrAdmin as IsAdminOrStaff, IsStaffOrStudent, IsSchoolAdmin, IsStaffOrAdminOrReadOnly, IsSchoolAdminOrReadOnly,
     get_role, IsStaffAdminOrClerk,
 )
 
@@ -828,10 +828,55 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     tenant_lookup = 'student__organization'
     queryset = Attendance.objects.all()
 
+    def get_permissions(self):
+        # A student may LIST their own attendance (and nothing else on this resource).
+        if self.action == 'list':
+            self.permission_classes = [IsStaffOrStudent]
+        else:
+            self.permission_classes = [IsAdminOrStaff]
+        return super().get_permissions()
+
     def get_serializer_class(self):
         if self.action == 'create':
             return AttendanceCreateSerializer
         return AttendanceSerializer
+
+    def list(self, request, *args, **kwargs):
+        profile = getattr(request.user, 'profile', None)
+        if profile is None or profile.role != 'student':
+            return super().list(request, *args, **kwargs)
+        return self._list_own_attendance(request, profile)
+
+    def _list_own_attendance(self, request, profile):
+        """Student self-view: only the caller's own student record, one derived status per day."""
+        student = getattr(profile, 'student_record', None)
+        organization = getattr(request, 'organization', None)
+        if student is None or student.organization_id != profile.organization_id or (
+                organization is not None and student.organization_id != organization.id):
+            return Response({'count': 0, 'next': None, 'previous': None, 'results': []})
+        # Any student/student_id filter in the query is ignored: it is always the caller.
+        qs = Attendance.objects.filter(student=student)
+        p = request.query_params
+        try:
+            if p.get('date'):
+                qs = qs.filter(date=p['date'])
+            if p.get('date_from'):
+                qs = qs.filter(date__gte=p['date_from'])
+            if p.get('date_to'):
+                qs = qs.filter(date__lte=p['date_to'])
+        except (ValidationError, ValueError):
+            return Response({'error': 'Invalid date filter'}, status=status.HTTP_400_BAD_REQUEST)
+        days = attendance_modes.day_objects(qs, student.organization, newest_first=True)
+        results = [{
+            'id': f'{student.id}:{d.date.isoformat()}',
+            'student': str(student.id),
+            'section': str(d.section_id) if d.section_id else None,
+            'date': d.date.isoformat(),
+            'status': d.status,
+            'present_periods': d.present_periods,
+            'total_periods': d.total_periods,
+        } for d in days]
+        return Response({'count': len(results), 'next': None, 'previous': None, 'results': results})
 
     def get_queryset(self):
         queryset = scope_by_organization(Attendance.objects.select_related(
@@ -1814,13 +1859,31 @@ class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         return Response(serializer.data)
 
 
+def _overall_grade(request, percentage):
+    """Grade label for an overall percentage, from the school's default grading scale."""
+    organization = getattr(request, 'organization', None)
+    scale = GradingScale.all_objects.filter(
+        organization=organization, is_default=True, is_active=True,
+    ).first() if organization is not None else None
+    if scale is not None:
+        rng = scale.ranges.filter(min_percentage__lte=percentage, max_percentage__gte=percentage).first()
+        return rng.grade if rng else None
+    for floor, label in ((90, 'A+'), (80, 'A'), (70, 'B+'), (60, 'B'), (50, 'C'), (40, 'D')):
+        if percentage >= floor:
+            return label
+    return 'F'
+
+
 class StudentMarkViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for StudentMark management. DELETE is a soft delete; POST <id>/restore/ undoes it (admin)."""
     permission_classes = [IsAdminOrStaff]
     soft_delete_label = 'student_mark'
 
     def get_permissions(self):
-        self.permission_classes = [IsSchoolAdmin] if self.action == 'restore' else [IsAdminOrStaff]
+        if self.action == 'my_children_results':
+            self.permission_classes = [IsParent]
+        else:
+            self.permission_classes = [IsSchoolAdmin] if self.action == 'restore' else [IsAdminOrStaff]
         return super().get_permissions()
 
     def get_serializer_class(self):
@@ -1942,6 +2005,52 @@ class StudentMarkViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, views
             'created': created_count,
             'updated': updated_count
         }, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['get'], url_path='my-children-results')
+    def my_children_results(self, request):
+        """
+        Parent portal: one summary row per linked child, built only from PUBLISHED exams.
+
+        GET /api/academics/student-marks/my-children-results/?academic_year_id=<uuid>
+        Children are the parent's own active, portal-enabled, not end-dated links in this school.
+        """
+        import uuid as _uuid
+        children = list(parent_children_for_request(request, request.user)
+                        .select_related('current_section__grade').order_by('first_name', 'last_name'))
+        year_id = request.query_params.get('academic_year_id')
+        marks = StudentMark.objects.filter(
+            student_id__in=[c.id for c in children], exam__is_published=True,
+        ).select_related('exam')
+        if year_id:
+            try:
+                _uuid.UUID(str(year_id))
+            except ValueError:
+                return Response({'error': 'academic_year_id is invalid'}, status=status.HTTP_400_BAD_REQUEST)
+            marks = marks.filter(exam__academic_year_id=year_id)
+
+        per_child = defaultdict(list)
+        for m in marks:
+            per_child[m.student_id].append(m)
+
+        data = []
+        for child in children:
+            child_marks = per_child.get(child.id, [])
+            scored = [m for m in child_marks if m.percentage is not None]
+            overall = (sum(float(m.percentage) for m in scored) / len(scored)) if scored else 0.0
+            dates = [m.exam.exam_date for m in child_marks if m.exam.exam_date]
+            grade = _overall_grade(request, overall) if scored else None
+            data.append({
+                'student_id': str(child.id),
+                'student_name': f"{child.first_name} {child.last_name}".strip(),
+                'roll_number': child.roll_number or '',
+                'class_name': child.current_section.full_name if child.current_section else '',
+                'overall_percentage': round(overall, 2),
+                'overall_grade': grade,
+                'latest_exam_date': max(dates).isoformat() if dates else None,
+                'total_exams': len(child_marks),
+                'completed_exams': len(scored),
+            })
+        return Response(data)
 
     @action(detail=False, methods=['get'], url_path='by-exam')
     def by_exam(self, request):
@@ -5053,6 +5162,46 @@ class SeatingAssignmentViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
 # PARENT DASHBOARD ANALYTICS
 # =============================================================================
 
+def parent_children_for_request(request, user):
+    """Active children linked to the parent user (same school only)."""
+    organization = getattr(request, 'organization', None)
+    if organization is None:
+        return Student.objects.none()
+    try:
+        profile = user.profile
+    except Exception:
+        return Student.objects.none()
+
+    from .models_safety import relationship_active_q
+    parent = Parent.all_objects.filter(
+        user_profile=profile, organization=organization, deleted_at__isnull=True
+    ).first()
+    if parent is None:
+        # Fallback for a Parent row that has no login yet: match on the account's
+        # e-mail / phone, but never on blank values and never another login's row.
+        match = Q()
+        if user.email:
+            match |= Q(email__iexact=user.email)
+        if profile.phone:
+            match |= Q(phone=profile.phone)
+        if not match:
+            return Student.objects.none()
+        candidates = Parent.all_objects.filter(
+            match, organization=organization, user_profile__isnull=True, is_active=True,
+            deleted_at__isnull=True,
+        )
+        parents_q = Q(parent__in=candidates)
+    else:
+        parents_q = Q(parent=parent)
+    # Only relationships that are not ended and still have portal access.
+    links = StudentParent.objects.filter(
+        relationship_active_q(), parents_q, portal_access=True,
+    ).values('student_id')
+    return Student.all_objects.filter(
+        pk__in=links, status='active', organization=organization, deleted_at__isnull=True,
+    )
+
+
 class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
     """
     Parent Dashboard Analytics ViewSet
@@ -5072,42 +5221,7 @@ class ParentDashboardViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
 
     def _get_parent_children(self, user):
         """Get all active children linked to the parent user (same school only)"""
-        organization = getattr(self.request, 'organization', None)
-        if organization is None:
-            return Student.objects.none()
-        try:
-            profile = user.profile
-        except Exception:
-            return Student.objects.none()
-
-        from .models_safety import relationship_active_q
-        parent = Parent.all_objects.filter(
-            user_profile=profile, organization=organization, deleted_at__isnull=True
-        ).first()
-        if parent is None:
-            # Fallback for a Parent row that has no login yet: match on the account's
-            # e-mail / phone, but never on blank values and never another login's row.
-            match = Q()
-            if user.email:
-                match |= Q(email__iexact=user.email)
-            if profile.phone:
-                match |= Q(phone=profile.phone)
-            if not match:
-                return Student.objects.none()
-            candidates = Parent.all_objects.filter(
-                match, organization=organization, user_profile__isnull=True, is_active=True,
-                deleted_at__isnull=True,
-            )
-            parents_q = Q(parent__in=candidates)
-        else:
-            parents_q = Q(parent=parent)
-        # Only relationships that are not ended and still have portal access.
-        links = StudentParent.objects.filter(
-            relationship_active_q(), parents_q, portal_access=True,
-        ).values('student_id')
-        return Student.all_objects.filter(
-            pk__in=links, status='active', organization=organization, deleted_at__isnull=True,
-        )
+        return parent_children_for_request(self.request, user)
 
     @action(detail=False, methods=['get'])
     def my_children(self, request):

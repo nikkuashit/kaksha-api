@@ -7,13 +7,15 @@ from django.db import transaction
 from django_ratelimit.decorators import ratelimit
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from academics.models import AcademicYear, Student
-from accounts.permissions import IsSchoolAdmin, IsStaffOrAdmin
+from accounts.permissions import SCHOOL_STAFF, IsSchoolAdmin, IsStaffOrAdmin, get_role
+from conduct.access import teacher_section_ids
+from health.access import teaches_section
 from tenants.audit import record_audit
 from tenants.branding import get_school_name
 from tenants.mixins import (
@@ -107,6 +109,8 @@ class CoScholasticViewSet(TenantScopedViewSetMixin, mixins.ListModelMixin, views
 
     def get_queryset(self):
         qs = super().get_queryset()
+        if get_role(self.request.user) == SCHOOL_STAFF:  # teachers: only the sections they teach
+            qs = qs.filter(student__current_section_id__in=teacher_section_ids(self.request.user))
         for param in ('student', 'academic_year', 'term'):
             value = self.request.query_params.get(param)
             if value:
@@ -121,6 +125,8 @@ class CoScholasticViewSet(TenantScopedViewSetMixin, mixins.ListModelMixin, views
         ser.is_valid(raise_exception=True)
         d = ser.validated_data
         student = _student_or_404(request, d['student'])
+        if get_role(request.user) == SCHOOL_STAFF and not teaches_section(request.user, student.current_section):
+            raise PermissionDenied('You can only grade students of the sections you teach.')
         year = AcademicYear.all_objects.filter(id=d['academic_year']).first()
         if year is None or year.organization_id != org.id:
             raise ValidationError({'academic_year': 'Academic year not found.'})
@@ -183,7 +189,10 @@ class CertificateRegisterViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMi
         ser = CancelSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         certs.cancel_certificate(request, cert, ser.validated_data['reason'])
-        return Response(IssuedCertificateSerializer(cert).data)
+        data = IssuedCertificateSerializer(cert).data
+        if getattr(cert, 'transfer_warning', ''):
+            data['warning'] = cert.transfer_warning
+        return Response(data)
 
     @action(detail=True, methods=['get'])
     def pdf(self, request, pk=None):
@@ -251,13 +260,18 @@ class CertificateRegisterViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMi
 
 
 # --------------------------------------------------------------------------- public verification
-@method_decorator(ratelimit(key='ip', rate='30/m', block=True), name='dispatch')
+@method_decorator(ratelimit(key='ip', rate='30/m', block=False), name='dispatch')
 class RegisterVerifyView(APIView):
     """GET /compliance/verify/?org=<school-slug>&number=<register-number> - public, minimal fields."""
     authentication_classes = []
     permission_classes = [AllowAny]
 
     def get(self, request):
+        if getattr(request._request, 'limited', False):  # set by django-ratelimit; answer 429, not 403
+            resp = Response({'detail': 'Too many requests. Please try again in a minute.'},
+                            status=status.HTTP_429_TOO_MANY_REQUESTS)
+            resp['Retry-After'] = '60'
+            return resp
         slug = (request.query_params.get('org') or '').strip()
         number = (request.query_params.get('number') or '').strip()
         cert = None

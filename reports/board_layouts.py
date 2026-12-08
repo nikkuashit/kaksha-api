@@ -169,10 +169,8 @@ def collect_marks(gen):
     from academics.models import Exam, StudentMark
     rc = gen.report_card
     exam_types = list(rc.exam_types.all().order_by('name'))
-    exams = Exam.objects.filter(
-        academic_year=gen.academic_year, exam_type__in=exam_types,
-        grade=gen.section.grade if gen.section else None,
-    ).select_related('subject', 'exam_type').order_by('subject__name')
+    from .exam_scope import exams_for_section
+    exams = exams_for_section(gen.academic_year, exam_types, gen.section).select_related('subject', 'exam_type').order_by('subject__name')
     marks = {m.exam_id: m for m in StudentMark.objects.filter(student=gen.student, exam__in=exams)}
     subjects = OrderedDict()
     for exam in exams:

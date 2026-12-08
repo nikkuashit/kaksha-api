@@ -26,7 +26,7 @@ def sch(org, **kw):
 
 def test_category_upsert_rte_flag_and_reference(org_a, make_client):
     fee = make_fee(org_a)
-    staff = make_client(org_a, 'school_staff')
+    staff = make_client(org_a, 'school_admin')  # categories are office-only writes
     r = staff.post('/welfare/student-categories/', {'student': str(fee.student_id), 'category': 'rte',
                                                    'rte_reference_no': 'RTE/2026/77'}, format='json')
     assert r.status_code == 201 and r.json()['is_rte'] is True
@@ -39,7 +39,7 @@ def test_category_upsert_rte_flag_and_reference(org_a, make_client):
 
 def test_category_requires_rte_reference_when_rte_and_roles(org_a, make_client):
     fee = make_fee(org_a)
-    staff = make_client(org_a, 'school_staff')
+    staff = make_client(org_a, 'school_admin')  # categories are office-only writes
     r = staff.post('/welfare/student-categories/', {'student': str(fee.student_id), 'category': 'rte',
                                                    'rte_reference_no': ' '}, format='json')
     assert r.status_code == 400

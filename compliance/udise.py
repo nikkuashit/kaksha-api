@@ -57,13 +57,19 @@ MANDATORY = {
 }
 
 
+def _welfare_rte(student):
+    """The welfare admission-category tag is the second source of RTE status."""
+    tag = getattr(student, 'admission_category_tag', None)
+    return bool(tag and tag.is_rte)
+
+
 def students_for(organization, section=None, grade=None):
     qs = Student.all_objects.filter(organization=organization, status='active', deleted_at__isnull=True)
     if section:
         qs = qs.filter(current_section_id=section)
     if grade:
         qs = qs.filter(current_section__grade_id=grade)
-    return qs.select_related('current_section__grade', 'statutory_profile').order_by(
+    return qs.select_related('current_section__grade', 'statutory_profile', 'admission_category_tag').order_by(
         'current_section__grade__number', 'current_section__name', 'roll_number', 'first_name')
 
 
@@ -98,7 +104,7 @@ def build_record(student, guardians=None):
         'mother_tongue': prof.mother_tongue if prof else '',
         'disability': prof.get_disability_display() if prof else 'None',
         'is_bpl': 'Y' if prof and prof.is_bpl else 'N',
-        'is_rte': 'Y' if prof and prof.is_rte else 'N',
+        'is_rte': 'Y' if (prof and prof.is_rte) or _welfare_rte(student) else 'N',
         'father_name': g.get('father', ''),
         'mother_name': g.get('mother', ''),
         'guardian_name': g.get('guardian', ''),

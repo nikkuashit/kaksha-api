@@ -387,9 +387,12 @@ class _Result:
 
 
 # --------------------------------------------------------------------------- validation
-def validate_rows(organization, rows, update_existing=False):
-    """Validate parsed rows against this school. Writes nothing. -> (results, summary)."""
-    sections = _section_index(organization)
+def validate_rows(organization, rows, update_existing=False, section_lookup=None):
+    """Validate parsed rows against this school. Writes nothing. -> (results, summary).
+
+    ``section_lookup(raw, grade_text, section_text) -> (section or None, grade_known)`` replaces the database
+    section index (the onboarding import resolves classes defined in the same workbook)."""
+    sections = _section_index(organization) if section_lookup is None else {}
     adm_keys = {values.get('admission_number', '').strip().lower() for _, values in rows}
     existing = {
         s.adm_lower: s for s in Student.all_objects.filter(organization=organization)
@@ -474,9 +477,12 @@ def validate_rows(organization, rows, update_existing=False):
         # ---- grade / section
         grade_text, section_text = raw.get('grade', '').strip(), raw.get('section', '').strip()
         if grade_text and section_text:
-            section = sections.get((norm_grade(grade_text), section_text.lower()))
+            if section_lookup is not None:
+                section, known_grade = section_lookup(raw, grade_text, section_text)
+            else:
+                section = sections.get((norm_grade(grade_text), section_text.lower()))
+                known_grade = section is None and any(k[0] == norm_grade(grade_text) for k in sections)
             if section is None:
-                known_grade = any(k[0] == norm_grade(grade_text) for k in sections)
                 r.error('section' if known_grade else 'grade',
                         f'Section "{section_text}" not found in this grade' if known_grade
                         else f'Grade "{grade_text}" not found in this school')
@@ -680,6 +686,28 @@ def execute_import(organization, acting_user, rows, update_existing=False, dry_r
     return {'rows': out, 'summary': summary, 'credentials': credentials, 'total': len(results)}
 
 
+def create_parent(organization, pinfo, address='', is_primary_contact=True):
+    """New Parent + login (the one path every import uses). pinfo: first_name, last_name, relation, phone, email.
+    -> (parent, username, plaintext password)"""
+    username = generate_username('parent', pinfo['phone'])
+    password = generate_password()
+    puser = User.objects.create_user(
+        username=username, email=pinfo['email'], password=password,
+        first_name=pinfo['first_name'][:150], last_name=pinfo['last_name'][:150], is_active=True, is_staff=False,
+    )
+    pprofile = UserProfile(user=puser, role='parent', organization=organization,
+                           phone=pinfo['phone'], must_change_password=True)
+    pprofile._skip_parent_signal = True
+    pprofile.save()
+    parent = Parent.all_objects.create(
+        organization=organization, user_profile=pprofile, first_name=pinfo['first_name'],
+        last_name=pinfo['last_name'], relation=pinfo['relation'], email=pinfo['email'], phone=pinfo['phone'],
+        address_line1=address, city='', state='', postal_code='', is_primary_contact=is_primary_contact,
+        is_active=True,
+    )
+    return parent, username, password
+
+
 def _write_row(organization, acting_profile, r, parents):
     p, raw, section = r.parsed, r.raw, r.section
     academic_year = section.academic_year
@@ -729,21 +757,7 @@ def _write_row(organization, acting_profile, r, parents):
         if parent_obj is None:
             if not pinfo['phone']:
                 raise _RowFailed('parent_phone is required to create a parent login')
-            parent_username = generate_username('parent', pinfo['phone'])
-            parent_password = generate_password()
-            puser = User.objects.create_user(
-                username=parent_username, email=pinfo['email'], password=parent_password,
-                first_name=pinfo['first_name'][:150], last_name=pinfo['last_name'][:150], is_active=True, is_staff=False,
-            )
-            pprofile = UserProfile(user=puser, role='parent', organization=organization,
-                                   phone=pinfo['phone'], must_change_password=True)
-            pprofile._skip_parent_signal = True
-            pprofile.save()
-            parent_obj = Parent.all_objects.create(
-                organization=organization, user_profile=pprofile, first_name=pinfo['first_name'],
-                last_name=pinfo['last_name'], relation=pinfo['relation'], email=pinfo['email'], phone=pinfo['phone'],
-                address_line1=address, city='', state='', postal_code='', is_primary_contact=True, is_active=True,
-            )
+            parent_obj, parent_username, parent_password = create_parent(organization, pinfo, address)
             parent_created = True
         else:
             if parent_obj.user_profile_id:

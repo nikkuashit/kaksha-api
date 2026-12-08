@@ -134,6 +134,25 @@ class EmployeeMinimalSerializer(serializers.ModelSerializer):
         return obj.full_name
 
 
+class EmployeeDirectorySerializer(serializers.ModelSerializer):
+    """Minimal staff directory for non-HR roles (pickers): no contact, salary or exit data."""
+    name = serializers.SerializerMethodField()
+    full_name = serializers.SerializerMethodField()
+    department_name = serializers.CharField(source='department.name', read_only=True, default=None)
+    designation_name = serializers.CharField(source='designation.name', read_only=True, default=None)
+
+    class Meta:
+        model = EmployeeProfile
+        fields = ['id', 'employee_code', 'name', 'full_name', 'department_name', 'designation_name']
+        read_only_fields = fields
+
+    def get_name(self, obj):
+        return obj.full_name
+
+    def get_full_name(self, obj):
+        return obj.full_name
+
+
 class EmployeeProfileSerializer(OrgUniqueMixin, serializers.ModelSerializer):
     """Full employee profile serializer."""
     org_unique = (('employee_code',),)

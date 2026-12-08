@@ -12,6 +12,7 @@ numbers, bank/salary data, custody/pickup restrictions, passwords, tokens, photo
 
 Who may use an entity: students -> any staff; staff, parents, fee_dues -> school admins only.
 """
+import math
 import uuid
 from datetime import date
 
@@ -244,9 +245,12 @@ def _clean_filter(key, spec, value):
             raise DefinitionError(f'Filter {key}: expected a valid id')
     if spec.kind == 'number':
         try:
-            return float(value)
+            number = float(value)
         except (TypeError, ValueError):
             raise DefinitionError(f'Filter {key}: expected a number')
+        if not math.isfinite(number):
+            raise DefinitionError(f'Filter {key}: expected a finite number')
+        return number
     value = str(value).strip()[:100]
     if spec.kind == 'choice' and value not in spec.choices:
         raise DefinitionError(f'Filter {key}: must be one of {", ".join(spec.choices)}')
@@ -255,7 +259,7 @@ def _clean_filter(key, spec, value):
 
 def validate_definition(user, entity, columns, filters):
     """-> clean {'entity', 'columns', 'filters'} or raises DefinitionError (also for forbidden entity)."""
-    spec = ENTITIES.get(entity)
+    spec = ENTITIES.get(entity) if isinstance(entity, str) else None
     if spec is None:
         raise DefinitionError('Unknown entity')
     if get_role(user) not in spec['roles']:

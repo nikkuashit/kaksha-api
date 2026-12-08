@@ -10,6 +10,7 @@ import logging
 import uuid
 
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler
@@ -20,6 +21,12 @@ GENERIC_MESSAGE = "Something went wrong. Please try again."
 
 
 def api_exception_handler(exc, context):
+    # Django's ValidationError (invalid UUID / date in a raw ORM filter, model.clean ...) is a
+    # client error, not a server error.
+    if isinstance(exc, DjangoValidationError):
+        messages = exc.message_dict if hasattr(exc, "error_dict") else exc.messages
+        return Response({"detail": messages}, status=status.HTTP_400_BAD_REQUEST)
+
     response = drf_exception_handler(exc, context)
     if response is not None:
         return response

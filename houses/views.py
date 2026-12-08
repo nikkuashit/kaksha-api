@@ -1,3 +1,5 @@
+import uuid
+
 from django.db import transaction
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
@@ -38,8 +40,52 @@ class HouseViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             qs = qs.filter(is_active=is_active.lower() == 'true')
         return qs
 
+    def _members_block(self, request, house):
+        """Deactivating a house with members needs a decision: ``reassign_to=<house id>`` moves them,
+        ``unassign=true`` clears their house. Returns an error Response, or None when it can go ahead."""
+        count = house.members.count()
+        if not count:
+            return None
+        src = request.query_params if request.method == 'DELETE' else request.data
+        reassign_to = src.get('reassign_to') or request.query_params.get('reassign_to')
+        unassign = str(src.get('unassign') or request.query_params.get('unassign') or '').lower() in ('1', 'true', 'yes')
+        if reassign_to:
+            try:
+                uuid.UUID(str(reassign_to))
+            except ValueError:
+                return Response({'error': 'reassign_to must be a house id.'}, status=status.HTTP_400_BAD_REQUEST)
+            target = House.objects.filter(pk=reassign_to, organization=house.organization, is_active=True).exclude(
+                pk=house.pk).first()
+            if target is None:
+                return Response({'error': 'reassign_to must be another active house of this school.'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            house.members.update(house=target)
+            return None
+        if unassign:
+            house.members.all().delete()
+            return None
+        return Response(
+            {'code': 'house_has_members', 'member_count': count,
+             'error': f'This house has {count} member(s). Pass reassign_to=<other house id> to move them, '
+                      f'or unassign=true to clear their house, then deactivate again.'},
+            status=status.HTTP_409_CONFLICT)
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        house = self.get_object()
+        active = request.data.get('is_active')
+        if house.is_active and active is not None and str(active).lower() in ('false', '0', 'no'):
+            blocked = self._members_block(request, house)
+            if blocked is not None:
+                return blocked
+        return super().update(request, *args, **kwargs)
+
+    @transaction.atomic
     def destroy(self, request, *args, **kwargs):
         house = self.get_object()
+        blocked = self._members_block(request, house) if house.is_active else None
+        if blocked is not None:
+            return blocked
         house.is_active = False
         house.save(update_fields=['is_active', 'updated_at'])
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -254,7 +300,15 @@ class HouseEventViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         """
         event = self.get_object()
         results = request.data.get('results') or []
+        if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+            return Response({'error': 'results must be a list of {student, position}.'},
+                            status=status.HTTP_400_BAD_REQUEST)
         for r in results:
+            try:
+                uuid.UUID(str(r.get('student')))
+            except ValueError:
+                return Response({'error': 'Each result needs a valid student id.'},
+                                status=status.HTTP_400_BAD_REQUEST)
             pos = r.get('position')
             if pos in (None, ''):
                 continue

@@ -299,3 +299,16 @@ def test_check_in_uses_own_schools_geofence(org_a, org_b, make_client, settings,
     body = r.json()
     assert body['check_in_within_geofence'] is False  # standing at school B's gate does not count
     assert body['geofence_info']['location_name'] == 'A campus'
+
+
+def test_primary_attendance_location_is_200_when_unconfigured(org_a, org_b, make_client):
+    staff = make_client(org_a, 'school_staff')
+    r = staff.get('/transport/attendance-locations/primary/')
+    assert r.status_code == 200 and r.json()['configured'] is False and 'id' not in r.json()
+    AttendanceLocation.all_objects.create(organization=org_b, name='B campus', latitude=10.0,
+                                          longitude=70.0, radius_meters=500, is_primary=True)
+    assert staff.get('/transport/attendance-locations/primary/').json()['configured'] is False  # other school's
+    AttendanceLocation.all_objects.create(organization=org_a, name='A campus', latitude=22.75,
+                                          longitude=82.75, radius_meters=500, is_primary=True)
+    r = staff.get('/transport/attendance-locations/primary/')
+    assert r.status_code == 200 and r.json()['name'] == 'A campus'

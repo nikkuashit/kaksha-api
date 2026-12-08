@@ -9,7 +9,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.permissions import IsSchoolAdmin, IsSchoolAdminOrReadOnly
+from accounts.permissions import IsSchoolAdminOrAccountant, IsSchoolAdminOrAccountantOrReadOnly
 from tenants.mixins import TenantScopedViewSetMixin, require_organization, scope_by_organization
 from tenants.permissions import IsSameTenant
 
@@ -23,7 +23,7 @@ class FeeHeadViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """Fee heads. DELETE deactivates (never removes) so history keeps its head."""
     queryset = FeeHead.objects.all()
     serializer_class = FeeHeadSerializer
-    permission_classes = [IsSchoolAdminOrReadOnly]
+    permission_classes = [IsSchoolAdminOrAccountantOrReadOnly]
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['name', 'code']
     ordering = ['name']
@@ -50,7 +50,7 @@ class FeeHeadViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         head.save(update_fields=['is_active', 'updated_at'])
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    @action(detail=False, methods=['get'], permission_classes=[IsSchoolAdmin])
+    @action(detail=False, methods=['get'], permission_classes=[IsSchoolAdminOrAccountant])
     def collection_report(self, request):
         """
         Collection per fee head: ?academic_year=&from_date=&to_date=&export=csv.
@@ -113,7 +113,7 @@ class FeeHeadViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             return resp
         return Response({'results': rows, 'totals': totals})
 
-    @action(detail=False, methods=['post'], permission_classes=[IsSchoolAdmin])
+    @action(detail=False, methods=['post'], permission_classes=[IsSchoolAdminOrAccountant])
     def assign_structures(self, request):
         """Set the head on structures: {"head": uuid, "structures": [uuid...]} (same school only)."""
         org = require_organization(request)
@@ -129,7 +129,7 @@ class FeeHeadViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
 
 class ReceiptTemplateView(APIView):
     """GET/PUT/PATCH the school's receipt template; GET/POST ``preview/`` returns a sample PDF."""
-    permission_classes = [IsSchoolAdmin, IsSameTenant]
+    permission_classes = [IsSchoolAdminOrAccountant, IsSameTenant]
 
     def _current(self, request):
         org = require_organization(request)
@@ -159,7 +159,7 @@ class ReceiptTemplateView(APIView):
 
 class ReceiptTemplatePreviewView(APIView):
     """Sample receipt PDF. GET uses the saved template; POST previews unsaved text fields."""
-    permission_classes = [IsSchoolAdmin, IsSameTenant]
+    permission_classes = [IsSchoolAdminOrAccountant, IsSameTenant]
 
     def _pdf(self, request, tpl):
         from .pdf_generator import generate_sample_receipt_pdf

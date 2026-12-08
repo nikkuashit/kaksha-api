@@ -213,13 +213,17 @@ class AttendanceLocationViewSet(ActionRolePermissionsMixin, TenantScopedViewSetM
 
     @action(detail=False, methods=['get'])
     def primary(self, request):
-        """Get the primary attendance location"""
+        """Get the primary attendance location.
+
+        200 with the location, or 200 `{"configured": false, "detail": ...}` when the school has not
+        set one (clients fall back to a default; a 404 would just spam every teacher's console).
+        """
         queryset = self.get_queryset().filter(is_primary=True, is_active=True)
         location = queryset.first()
         if location:
             serializer = AttendanceLocationSerializer(location)
             return Response(serializer.data)
-        return Response({'detail': 'No primary location found'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'configured': False, 'detail': 'No primary location found'})
 
 
 class VehicleViewSet(ActionRolePermissionsMixin, TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewsets.ModelViewSet):

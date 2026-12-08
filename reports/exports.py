@@ -167,6 +167,7 @@ def _render_excel(title, rows):
 
 def _render_pdf(title, rows):
     from reportlab.lib import colors
+    from xml.sax.saxutils import escape
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
@@ -178,15 +179,15 @@ def _render_pdf(title, rows):
     cell.fontSize = 7
     cell.leading = 9
     story = [
-        Paragraph(title, styles['Title']),
+        Paragraph(escape(str(title)), styles['Title']),
         Paragraph(f'Generated {datetime.now():%Y-%m-%d %H:%M} - {len(rows)} rows', styles['Normal']),
         Spacer(1, 10),
     ]
     if rows:
         headers = list(rows[0].keys())
-        data = [[Paragraph(f'<b>{h.replace("_", " ").title()}</b>', cell) for h in headers]]
+        data = [[Paragraph(f'<b>{escape(h.replace("_", " ").title())}</b>', cell) for h in headers]]
         for r in rows:
-            data.append([Paragraph('' if r.get(h) is None else str(r.get(h)).replace('&', '&amp;').replace('<', '&lt;'),
+            data.append([Paragraph('' if r.get(h) is None else escape(str(r.get(h))),
                                    cell) for h in headers])
         table = Table(data, repeatRows=1)
         table.setStyle(TableStyle([

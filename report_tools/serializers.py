@@ -9,6 +9,7 @@ class AbsenceSettingsSerializer(serializers.ModelSerializer):
     class Meta:
         model = AbsenceReportSettings
         fields = ['chronic_percent', 'chronic_days', 'min_marked_days', 'lookback_days']
+        extra_kwargs = {'lookback_days': {'min_value': 1}}
 
 
 class SavedListSerializer(serializers.ModelSerializer):
@@ -65,7 +66,9 @@ class SystemBannerSerializer(serializers.ModelSerializer):
         return 'platform' if obj.organization_id is None else 'school'
 
     def validate_audience_roles(self, value):
-        valid = {'school_admin', 'school_staff', 'parent', 'student', 'driver', 'super_admin'}
+        from accounts.models import UserProfile
+        from accounts.permissions import DRIVER
+        valid = {code for code, _ in UserProfile.ROLE_CHOICES} | {DRIVER}
         if not isinstance(value, list) or any(v not in valid for v in value):
             raise serializers.ValidationError('Unknown role in audience.')
         return sorted(set(value))

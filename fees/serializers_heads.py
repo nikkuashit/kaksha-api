@@ -41,6 +41,7 @@ class ReceiptTemplateSerializer(serializers.ModelSerializer):
                   'show_head_breakdown', 'numbering_prefix', 'signatory_name',
                   'signatory_title', 'updated_at']
         read_only_fields = ['id', 'updated_at']
+        extra_kwargs = {'numbering_prefix': {'allow_blank': True}}  # blank -> default RCP (validator)
 
     def get_logo_url(self, obj):
         if not obj.pk or not obj.logo:
