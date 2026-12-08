@@ -130,6 +130,8 @@ urlpatterns = [
     # Behaviour & counselling log
     path("conduct/", include("conduct.urls")),
     path("report-tools/", include("report_tools.urls")),
+    # School groups (chains): owner dashboards, billing roll-up, reports, add-a-school
+    path("groups/", include("tenants.urls_groups")),
 ]
 
 urlpatterns += static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)

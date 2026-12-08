@@ -18,7 +18,11 @@ from django.conf import settings
 from django.http import JsonResponse
 
 from accounts.authentication import get_jwt_user
-from .context import set_current_organization_id, reset_current_organization_id
+from .context import (
+    GroupAccess, reset_current_organization_id, reset_group_access, set_current_organization_id,
+    set_group_access,
+)
+from .context import get_group_access as request_group_access
 from .models import Organization
 
 # Hosts that never carry a tenant subdomain (bare domain, localhost, IPs)
@@ -44,6 +48,20 @@ _PASSWORD_CHANGE_ALLOWED_PATHS = _PUBLIC_PATHS + (
     '/accounts/users/change-password/',
     '/accounts/users/me/',
 )
+
+
+# Group-level (not school-scoped) paths: a group_admin's X-Org-Slug is ignored there.
+_GROUP_LEVEL_PREFIXES = ('/groups/', '/auth/', '/tenants/groups/')
+
+# A read-only group viewer may still change their own password / sign out.
+_VIEWER_WRITE_EXEMPT = _PUBLIC_PATHS + (
+    '/accounts/users/change-password/',
+    '/auth/password/change/',
+)
+
+# Clinical / pastoral apps a group viewer must never reach (medical records, behaviour log
+# with private notes and counsellor entries).
+_VIEWER_BLOCKED_PREFIXES = ('/health/', '/conduct/')
 
 
 def _forbidden(detail, code):
@@ -126,9 +144,17 @@ class TenantMiddleware:
         if request.META.get('HTTP_AUTHORIZATION') and path not in _PUBLIC_PATHS:
             user = get_jwt_user(request)
 
+        group_token = None
         if user is not None:
-            from accounts.permissions import get_role, SUPER_ADMIN
-            if get_role(user) != SUPER_ADMIN:
+            from accounts.permissions import get_raw_role, GROUP_ADMIN, SUPER_ADMIN
+            raw_role = get_raw_role(user)
+            if raw_role == GROUP_ADMIN:
+                organization, access, error = self._resolve_group_admin(request, user, slug, organization)
+                if error is not None:
+                    return error
+                if access is not None:
+                    group_token = set_group_access(access)
+            elif raw_role != SUPER_ADMIN:
                 profile = getattr(user, 'profile', None)
                 own_org = getattr(profile, 'organization', None) if profile else None
                 if own_org is None or not own_org.is_active:
@@ -153,6 +179,9 @@ class TenantMiddleware:
                 if slug:
                     organization = Organization.objects.filter(slug=slug, is_active=True).first()
 
+            if path.startswith('/groups/'):
+                organization = None  # group endpoints are never school-scoped, whatever the header says
+
             profile = getattr(user, 'profile', None)
             if (
                 profile is not None
@@ -163,6 +192,11 @@ class TenantMiddleware:
                     'You must change your password before using the app.',
                     'password_change_required',
                 )
+            if group_token is not None:
+                blocked = self._viewer_block(request, path)
+                if blocked is not None:
+                    reset_group_access(group_token)
+                    return blocked
         elif organization is None and not slug and settings.DEBUG:
             slug = getattr(settings, 'DEFAULT_DEV_ORG_SLUG', None)
             if slug:
@@ -174,7 +208,51 @@ class TenantMiddleware:
             response = self.get_response(request)
         finally:
             reset_current_organization_id(token)
+            if group_token is not None:
+                try:
+                    reset_group_access(group_token)
+                except ValueError:  # already reset on the early-return path
+                    pass
         return response
+
+    @staticmethod
+    def _resolve_group_admin(request, user, slug, organization):
+        """-> (organization, GroupAccess|None, error_response|None) for a group_admin.
+
+        Never falls back to another school: no slug means no school (school-scoped
+        endpoints then answer 403), and a slug outside the user's active groups is 403.
+        """
+        from .models import GroupMembership
+        path = request.path
+        if path.startswith(_GROUP_LEVEL_PREFIXES) or not slug:
+            return None, None, None
+        if organization is None:
+            return None, None, JsonResponse(
+                {'detail': f'Unknown school "{slug[:60]}".', 'code': 'unknown_organization'}, status=404)
+        membership = None
+        if organization.group_id:
+            membership = (GroupMembership.objects
+                          .filter(user=user, group_id=organization.group_id, is_active=True,
+                                  group__is_active=True).first())
+        if membership is None:
+            return None, None, _forbidden(
+                "This account does not have access to the requested school.", 'organization_mismatch')
+        return organization, GroupAccess(
+            user_id=user.pk, organization_id=organization.id, group_id=membership.group_id,
+            role=membership.role), None
+
+    @staticmethod
+    def _viewer_block(request, path):
+        """403 for a group viewer's writes and for clinical/pastoral apps; None otherwise."""
+        access = request_group_access()
+        if access is None or access.role != 'viewer':
+            return None
+        if request.method not in _SAFE_METHODS and path not in _VIEWER_WRITE_EXEMPT:
+            return _forbidden('Group viewers have read-only access.', 'group_viewer_read_only')
+        if path.startswith(_VIEWER_BLOCKED_PREFIXES):
+            return _forbidden(
+                'Medical and counselling records are not available to group viewers.', 'group_viewer_restricted')
+        return None
 
 
 class BlockDemoWritesMiddleware:

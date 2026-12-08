@@ -12,32 +12,14 @@ leaves to the first login: SchoolSettings and the current academic year.
 The admin gets a random one-time password (printed once, never a default)
 and must change it at first login.
 """
-import secrets
-import string
-from datetime import date
-
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 
-def generate_password(length=16):
-    """Random, no look-alike characters, always mixed case + digit + symbol."""
-    letters = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ'
-    digits = '23456789'
-    symbols = '!@#%*-_+='
-    pool = letters + digits + symbols
-    while True:
-        pw = ''.join(secrets.choice(pool) for _ in range(length))
-        if (any(c in letters.lower() for c in pw) and any(c in letters.upper() for c in pw)
-                and any(c in digits for c in pw) and any(c in symbols for c in pw)):
-            return pw
-
-
-def current_year_bounds(today=None):
-    """Indian academic year: 1 April to 31 March."""
-    today = today or date.today()
-    start = today.year if today.month >= 4 else today.year - 1
-    return f'{start}-{str(start + 1)[-2:]}', date(start, 4, 1), date(start + 1, 3, 31)
+from tenants.provisioning import (  # noqa: E402,F401  (re-exported: other code/tests import them from here)
+    create_school_with_admin, current_year_bounds, ensure_grades, ensure_year_and_settings,
+    generate_password,
+)
 
 
 def _parse_grades(value):
@@ -74,7 +56,6 @@ class Command(BaseCommand):
     def handle(self, *args, **o):
         from accounts.models import UserProfile
         from tenants.models import Organization
-        from tenants.serializers import SignupSerializer, _validate_new_slug
         from rest_framework import serializers as drf
 
         slug = o['slug']
@@ -94,31 +75,14 @@ class Command(BaseCommand):
                 org = existing
                 self.stdout.write(f'Reusing existing school "{org.name}".')
             else:
-                password = generate_password()
-                ser = SignupSerializer(data={
-                    'first_name': 'School', 'last_name': 'Admin',
-                    'email': o['admin_email'], 'username': o['admin_username'],
-                    'password': password,
-                    'organization_name': o['name'], 'slug': slug, 'school_name': o['name'],
-                    'address_line1': 'To be updated', 'city': o['city'] or 'To be updated',
-                    'state': o['state'] or 'To be updated', 'postal_code': '000000',
-                    'attendance_mode': o['attendance_mode'],
-                })
                 try:
-                    ser.is_valid(raise_exception=True)
+                    created = create_school_with_admin(
+                        name=o['name'], slug=slug, admin_username=o['admin_username'],
+                        admin_email=o['admin_email'], phone=o['phone'], city=o['city'], state=o['state'],
+                        attendance_mode=o['attendance_mode'], students_estimate=o['students_estimate'])
                 except drf.ValidationError as e:
                     raise CommandError(f'Invalid input: {e.detail}')
-                org = ser.save()['organization']
-                profile = UserProfile.objects.get(user__username=o['admin_username'])
-                profile.must_change_password = True
-                profile.phone = o['phone']
-                profile.save(update_fields=['must_change_password', 'phone', 'updated_at'])
-                org.phone = o['phone']
-                if o['students_estimate'] is not None:
-                    org.settings = {**org.settings, 'students_estimate': o['students_estimate']}
-                org.save()
-                org.school.phone = o['phone']
-                org.school.save(update_fields=['phone'])
+                org, password = created['organization'], created['password']
 
             if existing:
                 # --reuse: make sure the admin account exists, without touching a password.
@@ -158,35 +122,7 @@ class Command(BaseCommand):
             self.stdout.write('Admin account already existed; its password was not changed or shown.')
 
     def _ensure_year_and_settings(self, org, o):
-        from academics.models import AcademicYear, SchoolSettings
-        name, start, end = current_year_bounds()
-        year = AcademicYear.all_objects.filter(organization=org, name=name).first()
-        if year is None:
-            year = AcademicYear.all_objects.create(
-                organization=org, name=name, start_date=start, end_date=end,
-                status='active', is_current=True)
-        settings_obj = SchoolSettings.all_objects.filter(organization=org).first()
-        if settings_obj is None:
-            prefix = ''.join(c for c in org.slug.upper() if c.isalpha())[:3] or 'SCH'
-            SchoolSettings.all_objects.create(
-                organization=org, school_name=org.name, email=org.email, phone=org.phone,
-                admission_number_prefix=prefix, current_academic_year=year)
-        elif settings_obj.current_academic_year_id is None:
-            settings_obj.current_academic_year = year
-            settings_obj.save(update_fields=['current_academic_year'])
-        return year
+        return ensure_year_and_settings(org)
 
     def _ensure_grades(self, org, year, grades, sections):
-        from academics.models import Grade, GradeType, Section
-        created = 0
-        for n in grades:
-            gt, _ = GradeType.all_objects.get_or_create(
-                organization=org, number=n,
-                defaults={'name': f'Class {n}', 'short_name': str(n)})
-            grade = Grade.objects.filter(academic_year=year, number=n).first()
-            if grade is None:
-                grade = Grade.objects.create(grade_type=gt, academic_year=year, number=n, name=f'Class {n}')
-                created += 1
-            for s in sections:
-                Section.objects.get_or_create(grade=grade, name=s, academic_year=year)
-        return created
+        return ensure_grades(org, year, grades, sections)

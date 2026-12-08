@@ -19,11 +19,22 @@ class JWTUserDetailsSerializer(serializers.ModelSerializer):
     must_change_password = serializers.SerializerMethodField()
     organization = serializers.SerializerMethodField()
     student_id = serializers.SerializerMethodField()
+    group_memberships = serializers.SerializerMethodField()
 
     class Meta:
         model = User
-        fields = ['pk', 'username', 'email', 'first_name', 'last_name', 'is_staff', 'is_superuser', 'role', 'must_change_password', 'organization', 'student_id']
-        read_only_fields = ['pk', 'is_staff', 'is_superuser', 'role', 'must_change_password', 'organization', 'student_id']
+        fields = ['pk', 'username', 'email', 'first_name', 'last_name', 'is_staff', 'is_superuser', 'role', 'must_change_password', 'organization', 'student_id', 'group_memberships']
+        read_only_fields = ['pk', 'is_staff', 'is_superuser', 'role', 'must_change_password', 'organization', 'student_id', 'group_memberships']
+
+    def get_group_memberships(self, obj):
+        """[{group_id, group_name, role}] of a group_admin's active memberships (else [])."""
+        profile = getattr(obj, 'profile', None)
+        if profile is None or profile.role != 'group_admin':
+            return []
+        from tenants.models import GroupMembership
+        rows = (GroupMembership.objects.filter(user=obj, is_active=True, group__is_active=True)
+                .select_related('group').order_by('group__name'))
+        return [{'group_id': str(m.group_id), 'group_name': m.group.name, 'role': m.role} for m in rows]
 
     def get_student_id(self, obj):
         """id (string) of the Student row linked to a student-role profile, else null."""

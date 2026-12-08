@@ -1,6 +1,6 @@
 """Who may see/write which behaviour entries. Single source of truth."""
 from accounts.permissions import (
-    COUNSELLOR_ROLES, PARENT, SCHOOL_STAFF, get_role,
+    COUNSELLOR_ROLES, PARENT, SCHOOL_STAFF, get_role, is_group_viewer,
 )
 from health.access import parent_link, teaches_section
 
@@ -8,6 +8,8 @@ STAFF_WRITABLE_TYPES = ('discipline', 'parent_contact', 'achievement', 'other')
 
 
 def is_counsellor_or_admin(user):
+    if is_group_viewer(user):
+        return False
     return get_role(user) in COUNSELLOR_ROLES
 
 

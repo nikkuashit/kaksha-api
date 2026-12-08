@@ -113,9 +113,34 @@ class SubscriptionPlan(TimeStampedModel):
         return f"{self.name} - ${self.price}/{self.billing_period}"
 
 
+class SchoolGroup(TimeStampedModel):
+    """
+    An OWNER layer above schools (a chain / trust). Each school is still its own
+    tenant (Organization); a group only links several of them so the owner can
+    see roll-ups and act inside member schools. See tenants/GROUPS.md.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=255)
+    slug = models.SlugField(unique=True)
+    contact_email = models.EmailField(blank=True)
+    contact_phone = models.CharField(max_length=20, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+
 class Organization(TimeStampedModel):
     """Root tenant entity representing a school organization"""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    group = models.ForeignKey(
+        'tenants.SchoolGroup', null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='organizations',
+        help_text='Optional owner group (chain) this school belongs to. At most one.',
+    )
     name = models.CharField(max_length=255)
     slug = models.SlugField(unique=True)
     domain = models.CharField(max_length=255, unique=True, null=True, blank=True)
@@ -146,6 +171,30 @@ class Organization(TimeStampedModel):
 
     def __str__(self):
         return self.name
+
+
+class GroupMembership(TimeStampedModel):
+    """A group_admin user's role in a SchoolGroup: owner (acts as school_admin in every
+    member school) or viewer (read-only, no clinical/pastoral data)."""
+    OWNER = 'owner'
+    VIEWER = 'viewer'
+    ROLE_CHOICES = [(OWNER, 'Owner'), (VIEWER, 'Viewer')]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        'auth.User', on_delete=models.CASCADE, related_name='group_memberships')
+    group = models.ForeignKey(SchoolGroup, on_delete=models.CASCADE, related_name='memberships')
+    role = models.CharField(max_length=10, choices=ROLE_CHOICES, default=VIEWER)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['group__name', 'user__username']
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'group'], name='uniq_group_membership'),
+        ]
+
+    def __str__(self):
+        return f"{self.user} - {self.role} of {self.group}"
 
 
 class Subscription(TimeStampedModel):

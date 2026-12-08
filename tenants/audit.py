@@ -309,6 +309,18 @@ def record_audit(request_or_user, organization, action, obj, before=None, after=
         if _is_demo(organization):
             return None
 
+        if actor is not None and getattr(actor, "role", None) == "group_admin":
+            # "acted by group admin X": the row belongs to the school's log, the actor is the
+            # group admin, and extra says so explicitly (and in which group role).
+            from .context import get_group_access
+            access = get_group_access()
+            extra = {
+                **(extra or {}),
+                "acted_by_group_admin": getattr(getattr(actor, "user", None), "username", "") or "",
+                "group_role": access.role if access is not None else "",
+                "group_id": str(access.group_id) if access is not None else "",
+            }
+
         b, a = before, after
         if b is not None and a is not None:
             b, a = diff_dicts(dict(b), dict(a))

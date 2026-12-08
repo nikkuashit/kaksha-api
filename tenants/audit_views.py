@@ -10,7 +10,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.renderers import BaseRenderer, JSONRenderer
 
-from accounts.permissions import IsSchoolAdmin, is_super_admin
+from accounts.permissions import IsSchoolAdmin, get_group_access_for, is_super_admin
 
 from .models import AuditLog
 
@@ -97,6 +97,9 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         if is_super_admin(self.request.user):
             org = getattr(self.request, "organization", None)
             return qs.filter(organization=org) if org is not None else qs
+        acting = get_group_access_for(self.request.user)
+        if acting is not None:
+            return qs.filter(organization_id=acting.organization_id)
         profile = getattr(self.request.user, "profile", None)
         org_id = getattr(profile, "organization_id", None)
         return qs.filter(organization_id=org_id) if org_id else qs.none()

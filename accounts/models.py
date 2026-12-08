@@ -27,6 +27,7 @@ class UserProfile(models.Model):
         ('nurse', 'School Nurse'),
         ('parent', 'Parent / Guardian'),
         ('student', 'Student'),
+        ('group_admin', 'School Group Administrator'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -41,7 +42,7 @@ class UserProfile(models.Model):
         null=True,
         blank=True,
         related_name='user_profiles',
-        help_text='Which school/tenant this user belongs to. Null only for platform-level super_admins.'
+        help_text='Which school/tenant this user belongs to. Null only for platform-level super_admins and group_admins (chain owners/viewers; see tenants.GroupMembership).'
     )
     role = models.CharField(
         max_length=50,

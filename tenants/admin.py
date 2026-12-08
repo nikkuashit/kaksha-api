@@ -64,3 +64,18 @@ class AuditLogAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+from .models import GroupMembership, SchoolGroup  # noqa: E402
+
+
+@admin.register(SchoolGroup)
+class SchoolGroupAdmin(admin.ModelAdmin):
+    list_display = ('name', 'slug', 'is_active')
+    search_fields = ('name', 'slug')
+
+
+@admin.register(GroupMembership)
+class GroupMembershipAdmin(admin.ModelAdmin):
+    list_display = ('user', 'group', 'role', 'is_active')
+    list_filter = ('role', 'is_active')

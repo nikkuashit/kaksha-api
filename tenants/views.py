@@ -12,7 +12,7 @@ from django_ratelimit.decorators import ratelimit
 from academics.models import Student
 from accounts.serializers import JWTUserDetailsSerializer
 from .models import Organization, School, Subscription, SubscriptionPlan
-from accounts.permissions import is_super_admin, IsSuperAdmin
+from accounts.permissions import get_group_access_for, get_raw_role, is_super_admin, IsSuperAdmin
 from .features import FEATURE_KEYS, organization_has_feature
 from .pricing import calculate_pricing
 from .demo import get_or_create_demo_environment, DEMO_ROLES, DEFAULT_ROLE
@@ -160,7 +160,12 @@ class MyOrganizationView(APIView):
         organization = getattr(request, 'organization', None)
         # A school user always gets their OWN school, never another one
         # named by a header/subdomain; only super_admin may pick.
-        if not is_super_admin(request.user):
+        acting = get_group_access_for(request.user)
+        if acting is not None and organization is not None and organization.id == acting.organization_id:
+            pass  # group_admin acting in a member school (middleware validated the membership)
+        elif get_raw_role(request.user) == 'group_admin':
+            return Response({'detail': 'Send X-Org-Slug of a school in your group.'}, status=403)
+        elif not is_super_admin(request.user):
             profile = getattr(request.user, 'profile', None)
             own = getattr(profile, 'organization', None)
             if own is None:
@@ -171,11 +176,17 @@ class MyOrganizationView(APIView):
         if organization is None:
             return Response({'detail': 'No organization resolved for this request.'}, status=404)
 
-        return Response({
+        group = organization.group
+        data = {
             'organization': OrganizationSerializer(organization).data,
             'features': {key: organization_has_feature(organization, key) for key in FEATURE_KEYS},
             'pricing': _pricing_response_for(organization),
-        })
+            'group': {'id': str(group.id), 'name': group.name, 'slug': group.slug} if group else None,
+        }
+        if acting is not None:
+            data['acting_as_group_admin'] = True
+            data['group_role'] = acting.role
+        return Response(data)
 
 
 class BrandingView(APIView):

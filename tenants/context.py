@@ -21,3 +21,26 @@ def set_current_organization_id(organization_id):
 
 def reset_current_organization_id(token):
     _current_organization_id.reset(token)
+
+
+# --- group (chain) access ---------------------------------------------------
+# Set by TenantMiddleware when a group_admin acts inside a member school (X-Org-Slug of a
+# school in one of their groups). accounts.permissions.get_role reads it, so every permission
+# class sees the group admin as `school_admin` (owner) for that request only.
+from collections import namedtuple
+
+GroupAccess = namedtuple('GroupAccess', 'user_id organization_id group_id role')
+
+_group_access = contextvars.ContextVar('group_access', default=None)
+
+
+def get_group_access():
+    return _group_access.get()
+
+
+def set_group_access(access):
+    return _group_access.set(access)
+
+
+def reset_group_access(token):
+    _group_access.reset(token)

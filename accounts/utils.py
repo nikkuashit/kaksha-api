@@ -43,6 +43,7 @@ def generate_username(role: str, identifier: str) -> str:
         'student': 'student',
         'school_admin': 'admin',
         'super_admin': 'superadmin',
+        'group_admin': 'group',
     }
 
     prefix = prefix_map.get(role, role)

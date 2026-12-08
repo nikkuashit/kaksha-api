@@ -10,11 +10,13 @@ Levels returned by `access_level(request, student)`:
 
 Drivers have their own narrow endpoint (trip emergency summary).
 """
-from accounts.permissions import NURSE, PARENT, SCHOOL_STAFF, get_role, is_school_admin
+from accounts.permissions import NURSE, PARENT, SCHOOL_STAFF, get_role, is_group_viewer, is_school_admin
 
 
 def can_manage_health(user):
     """School admin or school nurse (role `nurse`)."""
+    if is_group_viewer(user):
+        return False
     return is_school_admin(user) or get_role(user) == NURSE
 
 

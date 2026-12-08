@@ -10,7 +10,7 @@ returning unscoped data.
 """
 from rest_framework.permissions import BasePermission
 
-from accounts.permissions import get_role, SUPER_ADMIN
+from accounts.permissions import get_role, get_group_access_for, SUPER_ADMIN
 
 from .features import organization_has_feature
 
@@ -32,6 +32,11 @@ class IsSameTenant(BasePermission):
         role = get_role(request.user)
         if role == SUPER_ADMIN:
             return True
+
+        # A group_admin acting in a member school (validated by TenantMiddleware).
+        access = get_group_access_for(request.user)
+        if access is not None:
+            return access.organization_id == organization.id
 
         profile = getattr(request.user, 'profile', None)
         if profile is None:

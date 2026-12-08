@@ -38,6 +38,7 @@ COUNSELLOR = 'counsellor'
 CLERK = 'clerk'
 ACCOUNTANT = 'accountant'
 NURSE = 'nurse'
+GROUP_ADMIN = 'group_admin'
 
 ADMIN_ROLES = (SCHOOL_ADMIN, SUPER_ADMIN)
 STAFF_ROLES = (SCHOOL_STAFF, SCHOOL_ADMIN, SUPER_ADMIN)
@@ -54,14 +55,47 @@ ACCOUNTANT_ROLES = (ACCOUNTANT, SCHOOL_ADMIN, SUPER_ADMIN)
 NURSE_ROLES = (NURSE, SCHOOL_ADMIN, SUPER_ADMIN)
 
 
-def get_role(user):
-    """The user's role, or None if anonymous / unknown."""
+def get_raw_role(user):
+    """The role stored on the profile (never the per-request effective role)."""
     if not user or not user.is_authenticated:
         return None
     profile = getattr(user, 'profile', None)  # RelatedObjectDoesNotExist is an AttributeError
     if profile is not None:
         return profile.role
     return SUPER_ADMIN if user.is_superuser else None
+
+
+def get_group_access_for(user):
+    """The GroupAccess of THIS request if `user` is the group_admin acting in a member school."""
+    from tenants.context import get_group_access
+    access = get_group_access()
+    if access is not None and user is not None and access.user_id == getattr(user, 'pk', None):
+        return access
+    return None
+
+
+def get_role(user):
+    """The user's EFFECTIVE role, or None if anonymous / unknown.
+
+    A group_admin acting inside a member school (TenantMiddleware validated the
+    X-Org-Slug against their active membership) is a `school_admin` for that request:
+    owners and viewers alike (viewers are additionally write-blocked in the middleware
+    and denied clinical/pastoral data via is_group_viewer()). Everywhere else the
+    group_admin keeps the `group_admin` role, which no school permission class accepts.
+    """
+    role = get_raw_role(user)
+    if role == GROUP_ADMIN and get_group_access_for(user) is not None:
+        return SCHOOL_ADMIN
+    return role
+
+
+def is_group_viewer(user=None):
+    """True while the request's user is a read-only group viewer acting in a school."""
+    from tenants.context import get_group_access
+    access = get_group_access()
+    if access is None or access.role != 'viewer':
+        return False
+    return user is None or access.user_id == getattr(user, 'pk', None)
 
 
 def has_role(user, *roles):
@@ -185,12 +219,16 @@ class IsSchoolAdminOrNurse(_RolePermission):
 def can_see_medical_fields(user):
     """Medical fields on student records (e.g. blood group): admin and nurse,
     plus the existing rule that teachers/staff and parents/students (own data)
-    already see them. Counsellor, clerk, accountant and driver do not."""
+    already see them. Counsellor, clerk, accountant, driver and group viewers do not."""
+    if is_group_viewer(user):
+        return False
     return get_role(user) not in (COUNSELLOR, CLERK, ACCOUNTANT, DRIVER)
 
 
 def can_see_private_behaviour_notes(user):
-    """Private counselling notes: admin and counsellor only."""
+    """Private counselling notes: admin and counsellor only (never a group viewer)."""
+    if is_group_viewer(user):
+        return False
     return get_role(user) in COUNSELLOR_ROLES
 
 

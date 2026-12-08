@@ -9,7 +9,7 @@ from rest_framework.response import Response
 import uuid
 
 from rest_framework.permissions import IsAuthenticated
-from .permissions import IsSchoolAdmin, SUPER_ADMIN, get_role, is_super_admin
+from .permissions import IsSchoolAdmin, SUPER_ADMIN, get_group_access_for, get_role, is_super_admin
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
@@ -56,6 +56,9 @@ class UserViewSet(viewsets.ModelViewSet):
         queryset = UserProfile.objects.select_related('user', 'organization')
         if is_super_admin(self.request.user):
             return queryset
+        acting = get_group_access_for(self.request.user)
+        if acting is not None:  # group owner acting inside a member school
+            return queryset.filter(organization_id=acting.organization_id)
         profile = getattr(self.request.user, 'profile', None)
         org_id = getattr(profile, 'organization_id', None)
         if org_id is None:
@@ -122,6 +125,8 @@ class UserViewSet(viewsets.ModelViewSet):
         if is_super_admin(request.user):
             if role == SUPER_ADMIN:
                 return None
+            return getattr(request, 'organization', None)
+        if get_group_access_for(request.user) is not None:
             return getattr(request, 'organization', None)
         return getattr(getattr(request.user, 'profile', None), 'organization', None)
 
@@ -470,4 +475,12 @@ class RoleViewSet(viewsets.ViewSet):
                 'description': 'View own information'
             },
         ]
+        if is_super_admin(request.user):
+            # Only a platform administrator may mint chain owners/viewers (via /tenants/groups/<id>/members/).
+            roles.append({
+                'id': 'group_admin',
+                'name': 'group_admin',
+                'display_name': 'School Group Administrator',
+                'description': 'Owner or viewer of a chain of schools (no school of their own)'
+            })
         return Response(roles)
