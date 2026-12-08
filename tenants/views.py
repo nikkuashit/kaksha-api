@@ -83,6 +83,46 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         organization = self.get_object()
         return Response(_pricing_response_for(organization))
 
+    @action(detail=True, methods=['get', 'patch'], url_path='features')
+    def features(self, request, pk=None):
+        """
+        This school's add-on switches. GET returns the effective flags, the plan's
+        flags and the school's own overrides. PATCH {features: {key: true|false|null}}
+        sets or (null) clears a per-school override; the shared plan is never touched.
+        """
+        organization = self.get_object()
+        sub = Subscription.objects.filter(organization=organization).select_related('plan').first()
+        if sub is None:
+            return Response({'detail': 'No subscription found for this organization.'}, status=404)
+        if request.method == 'PATCH':
+            incoming = request.data.get('features')
+            if not isinstance(incoming, dict) or not incoming:
+                return Response({'features': ['Send an object of feature flags.']}, status=400)
+            unknown = [k for k in incoming if k not in FEATURE_KEYS]
+            if unknown:
+                return Response({'features': [f'Unknown feature(s): {", ".join(sorted(map(str, unknown)))}']}, status=400)
+            bad = [k for k, v in incoming.items() if v is not None and not isinstance(v, bool)]
+            if bad:
+                return Response({'features': [f'Use true, false or null for: {", ".join(sorted(bad))}']}, status=400)
+            overrides = dict(sub.feature_overrides or {})
+            for key, value in incoming.items():
+                if value is None:
+                    overrides.pop(key, None)
+                else:
+                    overrides[key] = value
+            sub.feature_overrides = overrides
+            sub.save(update_fields=['feature_overrides', 'updated_at'])
+            from .audit import record_audit
+            record_audit(request, organization, 'update', sub,
+                         extra={'changed_features': sorted(incoming)})
+        plan_features = sub.plan.features or {}
+        return Response({
+            'features': {key: organization_has_feature(organization, key) for key in FEATURE_KEYS},
+            'plan_features': {key: bool(plan_features.get(key, False)) for key in FEATURE_KEYS},
+            'overrides': sub.feature_overrides or {},
+            'subscription_status': sub.status,
+        })
+
 
 class SchoolViewSet(viewsets.ModelViewSet):
     """Platform-level School profile management - super_admin only."""

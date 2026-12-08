@@ -53,6 +53,10 @@ def organization_has_feature(organization, feature_key: str) -> bool:
     if subscription.status in BLOCKING_SUBSCRIPTION_STATUSES:
         return False
 
+    overrides = subscription.feature_overrides or {}
+    if feature_key in overrides:
+        return bool(overrides[feature_key])
+
     plan = subscription.plan
     features = plan.features or {}
     return bool(features.get(feature_key, False))

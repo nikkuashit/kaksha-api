@@ -180,6 +180,10 @@ class Subscription(TimeStampedModel):
     end_date = models.DateField()
     auto_renew = models.BooleanField(default=True)
 
+    # Per-school add-on switches layered over the (shared) plan's `features`:
+    # {feature_key: bool}. A key present here wins over the plan.
+    feature_overrides = models.JSONField(default=dict, blank=True)
+
     # Usage tracking
     current_students = models.IntegerField(default=0)
     current_staff = models.IntegerField(default=0)
