@@ -198,3 +198,35 @@ the existing value; nothing is ever deleted; no invoices, student fees or leave 
   `classes_sections.class_teacher` resolves staff rows of the same workbook (teacher roles only) or the database.
 * Framework changes: `Column.min_value/max_value` also bound the YEAR of `date` columns (default 1990-2100, which rejected
   staff birth dates); `classes_sections` teacher lookup by employee code is limited to teacher roles.
+
+## Notes: inventory_items
+
+* `inventory_items` maps to `inventory.Asset` (fixed assets, one row per tagged item). Key = asset code (case-insensitive, per
+  school). The inventory module has NO consumable stock: no quantity, unit, reorder level, supplier master, opening stock or
+  stock ledger/transactions, so the sheet has none of those columns (there is nothing to overwrite or adjust).
+  Columns: asset code, item name, category, purchase date, purchase cost, vendor (free text), invoice number, serial number,
+  barcode (unique per school), manufacturer, model number, condition, status, location, warranty end date, notes.
+* Asset has no `is_active`: use Status (retired / disposed / lost). Purchase date and cost are required by the model for NEW
+  items (errors otherwise); on update blank keeps the value. Warranty before purchase date is an error (checked against the
+  existing purchase date on update). Cost max 2 decimals, at least 0.01. Current value is calculated by the model and recomputed
+  when cost, purchase date or category change. `assigned_to`, salvage value, insurance, disposal fields and photo are not imported.
+* Category (name or code) is created when missing (code generated from the name, warning shown). Location resolves an
+  `AssetLocation` by name or room number; a name that only exists as a room (`rooms` sheet of the same workbook, or a seating
+  room) creates a classroom `AssetLocation`; unknown = warning, saved without location. Feature gating (`inventory`) is not
+  enforced by the onboarding API.
+
+## Notes: library_books
+
+* `library_books` (`library.Book`, optional `BookCategory`): one row per title. Columns: title, author(s), ISBN, publisher,
+  edition, language, category, publication year, pages, number of copies, description, active. Key = ISBN (hyphens/spaces
+  stripped, `x` -> `X`, stored normalised) when present, else title + author (case-insensitive, per school; the same ISBN in
+  another school is unrelated). A bad ISBN check digit / length is only a warning (the model has no ISBN validation, max 17
+  characters is an error). A row with an ISBN that matches no book but whose title + author match a book catalogued without an
+  ISBN fills in the ISBN instead of creating a duplicate. With no ISBN and no author, a title shared by several books is an error.
+  Author is required for a new book (the model and the admin API require it). Category is matched case-insensitively and
+  created when missing. Blank cell = keep the value; new books get language English, 1 copy, active.
+* Copies: the normal create path (`BookViewSet`) only stores `total_copies` / `available_copies` and generates NO `BookCopy`
+  rows or accession numbers (copies are added one by one in the Copies screen), so the import does the same. On update the
+  number only RAISES stock (`total` and `available` both grow by the difference); a lower number is ignored with a warning,
+  issued/existing copies are never touched. Limits: `Book` has no subject, price or shelf/location field, so there are no such
+  columns; the cover image is an upload and is skipped.

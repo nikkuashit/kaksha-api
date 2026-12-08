@@ -15,3 +15,5 @@ from . import leave_types_policies  # noqa: F401
 from . import staff  # noqa: F401
 from . import students  # noqa: F401
 from . import parents  # noqa: F401
+from . import library_books  # noqa: F401
+from . import inventory_items  # noqa: F401
