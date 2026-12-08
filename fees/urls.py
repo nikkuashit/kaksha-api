@@ -17,6 +17,7 @@ from .views import (
     PaymentGatewayViewSet,
     FeeReminderViewSet,
 )
+from .views_heads import FeeHeadViewSet, ReceiptTemplateView, ReceiptTemplatePreviewView
 from .webhooks import razorpay_webhook
 
 router = DefaultRouter()
@@ -27,9 +28,12 @@ router.register(r'student-fees', StudentFeeViewSet, basename='student-fee')
 router.register(r'payments', FeePaymentViewSet, basename='fee-payment')
 router.register(r'reports', FeeReportsViewSet, basename='fee-report')
 router.register(r'fee-reminders', FeeReminderViewSet, basename='fee-reminder')
+router.register(r'fee-heads', FeeHeadViewSet, basename='fee-head')
 router.register(r'payment-gateway', PaymentGatewayViewSet, basename='payment-gateway')
 
 urlpatterns = [
+    path('receipt-template/preview/', ReceiptTemplatePreviewView.as_view(), name='receipt-template-preview'),
+    path('receipt-template/', ReceiptTemplateView.as_view(), name='receipt-template'),
     path('', include(router.urls)),
     # Razorpay webhook endpoint (no authentication required)
     path('webhooks/razorpay/', razorpay_webhook, name='razorpay-webhook'),

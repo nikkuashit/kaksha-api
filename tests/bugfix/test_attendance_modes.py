@@ -769,6 +769,7 @@ def test_one_absence_notice_per_student_per_day_in_period_mode(w):
             mock.patch('notifications.signals.send_absence_notification',
                        return_value={'success_count': 1}) as send:
         fcm.is_available.return_value = True
+        AttendanceSettings.all_objects.filter(organization=w.org).update(notify_parents_on_absent=True)
         s = w.students[0]
         for p in w.periods:
             w.admin.post(BULK, w.body(p, 'absent', students=[s]), format='json')
@@ -784,6 +785,7 @@ def test_daily_absence_notice_unchanged(wd):
             mock.patch('notifications.signals.send_absence_notification',
                        return_value={'success_count': 1}) as send:
         fcm.is_available.return_value = True
+        AttendanceSettings.all_objects.filter(organization=wd.org).update(notify_parents_on_absent=True)
         wd.admin.post(BULK, wd.body(status='absent', students=wd.students[:2]), format='json')
         assert send.call_count == 2
 

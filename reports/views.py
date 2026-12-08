@@ -1604,7 +1604,8 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
             )
 
         from .pdf_generator import generate_combined_pdf
-        pdf_content = generate_combined_pdf(report_cards, template)
+        pdf_content = generate_combined_pdf(
+            report_cards, template, request.data.get('board'), request.data.get('language'))
 
         filename = f"report_cards_{section.full_name}_{term}.pdf".replace(' ', '_').replace('/', '_')
         response = HttpResponse(pdf_content, content_type='application/pdf')
@@ -1619,6 +1620,20 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
         pattern).
         """
         report_card = self.get_object()
+
+        # ?board=cbse|icse|state|generic and/or ?language=en|en_hi render a one-off
+        # copy in that layout (not cached on the report card).
+        board = request.query_params.get('board')
+        language = request.query_params.get('language')
+        if board or language:
+            from .pdf_generator import ReportCardPDFGenerator
+            rendered = ReportCardPDFGenerator(report_card, report_card.template, board, language).generate()
+            filename = f"report_card_{report_card.student.admission_number}_{report_card.term}.pdf".replace(
+                ' ', '_'
+            ).replace('/', '_')
+            response = HttpResponse(rendered.read(), content_type='application/pdf')
+            response['Content-Disposition'] = f'attachment; filename="{filename}"'
+            return response
 
         if not report_card.pdf_file:
             from .pdf_generator import ReportCardPDFGenerator

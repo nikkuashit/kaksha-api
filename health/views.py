@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from academics.models import Section, Student
-from accounts.permissions import DRIVER, IsSchoolAdmin, get_role, is_school_admin
+from accounts.permissions import DRIVER, IsSchoolAdminOrNurse as IsSchoolAdmin, get_role, is_school_admin
 from tenants.mixins import require_organization
 from tenants.permissions import IsSameTenant
 

@@ -88,6 +88,14 @@ class FeeStructure(models.Model):
         null=True,  # Temporarily nullable for migration
         blank=True
     )
+    fee_head = models.ForeignKey(
+        'fees.FeeHead',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='fee_structures',
+        help_text="Reporting/tax head; derived from the fee type when left empty"
+    )
     academic_year = models.ForeignKey(
         'academics.AcademicYear',
         on_delete=models.CASCADE,
@@ -170,6 +178,15 @@ class FeeStructure(models.Model):
 
     def __str__(self):
         return f"{self.fee_type.name} - {self.grade.name} ({self.academic_year.name})"
+
+    def save(self, *args, **kwargs):
+        if not self.fee_head_id and self.fee_type_id:
+            from .heads import head_for_fee_type
+            self.fee_head = head_for_fee_type(self.fee_type)
+            update_fields = kwargs.get('update_fields')
+            if update_fields is not None:
+                kwargs['update_fields'] = list(update_fields) + ['fee_head']
+        super().save(*args, **kwargs)
 
     def calculate_late_fee(self, days_overdue, base_amount=None):
         """
@@ -528,6 +545,10 @@ class StudentFee(models.Model):
             (d.calculate_discount(self.amount) for d in self.applied_discounts.all()),
             Decimal('0.00'),
         )
+        # Scholarship lines (welfare app) are discount lines on top of the rules.
+        lines = getattr(self, 'scholarship_lines', None)
+        if lines is not None:
+            total += sum((l.amount for l in lines.all()), Decimal('0.00'))
         self.discount = min(total, self.amount)
         self.final_amount = self.amount - self.discount
         self.balance = self.final_amount - self.paid_amount
@@ -613,7 +634,7 @@ class FeePayment(models.Model):
     def save(self, *args, **kwargs):
         """Generate receipt number if not provided and update student fee."""
         if not self.receipt_number:
-            self.receipt_number = self.generate_receipt_number()
+            self.receipt_number = self.generate_receipt_number(self._receipt_prefix())
 
         from django.core.exceptions import ValidationError
         from django.db import transaction as db_transaction
@@ -634,14 +655,23 @@ class FeePayment(models.Model):
                 self.student_fee.paid_amount += self.amount
                 self.student_fee.update_status()
 
+    def _receipt_prefix(self):
+        """Series for this payment: head series > school ReceiptTemplate prefix > RCP."""
+        from .heads import receipt_prefix
+        try:
+            fee = self.student_fee
+            return receipt_prefix(fee.student.organization, fee.fee_structure.fee_head)
+        except Exception:
+            return 'RCP'
+
     @staticmethod
-    def generate_receipt_number():
+    def generate_receipt_number(series='RCP'):
         """Generate a unique receipt number."""
         from django.db.models import Max
 
-        # Format: RCP-YYYYMMDD-XXXX
+        # Format: <series>-YYYYMMDD-XXXX (series defaults to RCP)
         today = timezone.now().date()
-        prefix = f"RCP-{today.strftime('%Y%m%d')}"
+        prefix = f"{series or 'RCP'}-{today.strftime('%Y%m%d')}"
 
         # Get the last receipt number for today
         # (compare numerically: lexicographic Max breaks above 9999)
@@ -860,3 +890,6 @@ class FeeReminderLog(TenantScopedModel):
 
     def __str__(self):
         return f"{self.stage}/{self.channel} for {self.student_fee_id}"
+
+
+from .models_heads import FeeHead, ReceiptTemplate  # noqa: E402,F401

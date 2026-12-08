@@ -38,54 +38,120 @@ def _logo_path(organization):
     return None
 
 
-def generate_receipt_pdf(payment):
-    """Return the receipt for a FeePayment as PDF bytes."""
-    from tenants.branding import get_school_name
+def _template_for(organization):
+    try:
+        from .models_heads import ReceiptTemplate
+        if organization is None:
+            return None
+        return ReceiptTemplate.all_objects.filter(organization=organization).first()
+    except Exception:
+        return None
 
+
+def _receipt_context(payment):
+    """Plain dict of everything the receipt shows (so a sample can be rendered without a payment)."""
     student_fee = payment.student_fee
     student = student_fee.student
-    organization = getattr(student, 'organization', None)
+    structure = student_fee.fee_structure if student_fee.fee_structure_id else None
+    section = getattr(student, 'current_section', None)
+    head = getattr(structure, 'fee_head', None) if structure else None
+    late_fee = student_fee.late_fee_amount
+    gross = payment.amount
+    net, tax = head.split_tax(gross) if head else (gross, 0)
+    return {
+        'receipt_number': payment.receipt_number,
+        'date': payment.payment_date,
+        'student': student.full_name,
+        'admission_number': student.admission_number,
+        'grade_section': section.full_name if section else (structure.grade.name if structure else ''),
+        'fee_type': structure.fee_type.name if structure and structure.fee_type_id else '',
+        'head_name': head.name if head else '',
+        'gst_percent': head.gst_percent if head else 0,
+        'net': net, 'tax': tax,
+        'amount': gross,
+        'discount': student_fee.discount,
+        'method': payment.get_payment_method_display(),
+        'transaction_id': payment.transaction_id,
+        'late_fee': late_fee,
+        'balance': student_fee.amount_due,
+        'remarks': payment.remarks,
+    }
+
+
+def sample_context():
+    from datetime import date
+    from decimal import Decimal
+    return {
+        'receipt_number': 'RCP-SAMPLE-0001', 'date': date.today(), 'student': 'Aarav Sharma',
+        'admission_number': 'ADM-0001', 'grade_section': 'Class 5-A', 'fee_type': 'Tuition',
+        'head_name': 'Tuition', 'gst_percent': Decimal('0'), 'net': Decimal('4500.00'),
+        'tax': Decimal('0.00'), 'amount': Decimal('4500.00'), 'discount': Decimal('500.00'),
+        'method': 'UPI', 'transaction_id': 'UPI123456', 'late_fee': Decimal('0'),
+        'balance': Decimal('0.00'), 'remarks': '',
+    }
+
+
+def render_receipt(ctx, organization, template=None):
+    """Render a receipt context to PDF bytes using the school's ReceiptTemplate (if any)."""
+    from tenants.branding import get_school_name
+
     color = _theme_color()
     styles = getSampleStyleSheet()
     title = ParagraphStyle('RTitle', parent=styles['Title'], textColor=color, fontSize=20, spaceAfter=2)
     sub = ParagraphStyle('RSub', parent=styles['Normal'], alignment=1, textColor=colors.grey)
+    small = ParagraphStyle('RSmall', parent=styles['Normal'], fontSize=8, textColor=colors.grey)
 
-    section = getattr(student, 'current_section', None)
-    grade_section = section.full_name if section else (
-        student_fee.fee_structure.grade.name if student_fee.fee_structure_id else '')
-    fee_type = student_fee.fee_structure.fee_type.name if student_fee.fee_structure_id else ''
-    late_fee = student_fee.late_fee_amount
+    def money(v):
+        return f'Rs. {v:,.2f}'
 
     rows = [
-        ('Receipt number', payment.receipt_number),
-        ('Date', payment.payment_date.strftime('%d %b %Y')),
-        ('Student', student.full_name),
-        ('Admission number', student.admission_number),
-        ('Grade / Section', grade_section),
-        ('Fee type', fee_type),
-        ('Amount paid', f'Rs. {payment.amount:,.2f}'),
-        ('Payment method', payment.get_payment_method_display()),
+        ('Receipt number', ctx['receipt_number']),
+        ('Date', ctx['date'].strftime('%d %b %Y')),
+        ('Student', ctx['student']),
+        ('Admission number', ctx['admission_number']),
+        ('Grade / Section', ctx['grade_section']),
+        ('Fee type', ctx['fee_type']),
     ]
-    if payment.transaction_id:
-        rows.append(('Transaction ID', payment.transaction_id))
-    if late_fee and late_fee > 0:
-        rows.append(('Late fee included in total payable', f'Rs. {late_fee:,.2f}'))
-    rows.append(('Balance remaining', f'Rs. {student_fee.amount_due:,.2f}'))
-    if payment.remarks:
-        rows.append(('Remarks', Paragraph(payment.remarks, styles['Normal'])))
+    show_breakdown = bool(template and template.show_head_breakdown and ctx.get('head_name'))
+    if show_breakdown:
+        rows.append(('Fee head', ctx['head_name']))
+        rows.append(('Amount (excl. tax)', money(ctx['net'])))
+        if ctx['tax'] and ctx['tax'] > 0:
+            rows.append((f"GST @ {ctx['gst_percent']}%", money(ctx['tax'])))
+        if ctx.get('discount') and ctx['discount'] > 0:
+            rows.append(('Discount / scholarship on this fee', money(ctx['discount'])))
+    rows += [
+        ('Amount paid', money(ctx['amount'])),
+        ('Payment method', ctx['method']),
+    ]
+    if ctx['transaction_id']:
+        rows.append(('Transaction ID', ctx['transaction_id']))
+    if ctx['late_fee'] and ctx['late_fee'] > 0:
+        rows.append(('Late fee included in total payable', money(ctx['late_fee'])))
+    rows.append(('Balance remaining', money(ctx['balance'])))
+    if ctx['remarks']:
+        rows.append(('Remarks', Paragraph(ctx['remarks'], styles['Normal'])))
 
     story = []
-    logo = _logo_path(organization)
+    logo = None
+    if template is not None and template.logo:
+        try:
+            if os.path.exists(template.logo.path):
+                logo = template.logo.path
+        except Exception:
+            logo = None
+    logo = logo or _logo_path(organization)
     if logo:
         try:
             story.append(Image(logo, width=20 * mm, height=20 * mm, kind='proportional'))
         except Exception:
             pass
-    story += [
-        Paragraph(get_school_name(organization), title),
-        Paragraph('Fee Receipt', sub),
-        Spacer(1, 10 * mm),
-    ]
+    story.append(Paragraph(get_school_name(organization), title))
+    if template is not None and template.header_text:
+        for line in template.header_text.splitlines():
+            if line.strip():
+                story.append(Paragraph(line.strip(), sub))
+    story += [Paragraph('Fee Receipt', sub), Spacer(1, 10 * mm)]
     table = Table(rows, colWidths=[65 * mm, 100 * mm])
     table.setStyle(TableStyle([
         ('FONTNAME', (0, 0), (0, -1), 'Helvetica-Bold'),
@@ -96,9 +162,31 @@ def generate_receipt_pdf(payment):
         ('TOPPADDING', (0, 0), (-1, -1), 6),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
     ]))
-    story += [table, Spacer(1, 12 * mm),
-              Paragraph('This is a computer generated receipt.', sub)]
+    story += [table, Spacer(1, 12 * mm)]
+    if template is not None and template.signatory_name:
+        sig = template.signatory_name
+        if template.signatory_title:
+            sig += f', {template.signatory_title}'
+        story += [Spacer(1, 8 * mm), Paragraph('______________________', sub), Paragraph(sig, sub),
+                  Spacer(1, 4 * mm)]
+    if template is not None and template.terms:
+        story.append(Paragraph('Terms: ' + template.terms.replace('\n', '<br/>'), small))
+    if template is not None and template.footer_text:
+        story.append(Paragraph(template.footer_text.replace('\n', '<br/>'), sub))
+    story.append(Paragraph('This is a computer generated receipt.', sub))
 
     buffer = BytesIO()
-    SimpleDocTemplate(buffer, pagesize=A4, title=f'Receipt {payment.receipt_number}').build(story)
+    SimpleDocTemplate(buffer, pagesize=A4, title=f"Receipt {ctx['receipt_number']}").build(story)
     return buffer.getvalue()
+
+
+def generate_receipt_pdf(payment):
+    """Return the receipt for a FeePayment as PDF bytes (school ReceiptTemplate applied)."""
+    organization = getattr(payment.student_fee.student, 'organization', None)
+    return render_receipt(_receipt_context(payment), organization, _template_for(organization))
+
+
+def generate_sample_receipt_pdf(organization, template=None):
+    """Sample receipt with dummy data so admins can preview their template."""
+    return render_receipt(sample_context(), organization,
+                          template if template is not None else _template_for(organization))

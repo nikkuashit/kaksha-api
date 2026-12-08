@@ -201,6 +201,24 @@ class SchoolSettings(TenantScopedModel):
         help_text="Comma-separated fields for roll number sorting"
     )
 
+    # Report card layout / grading (see reports/board_layouts.py)
+    REPORT_CARD_BOARD_CHOICES = [
+        ('generic', 'Generic'),
+        ('cbse', 'CBSE'),
+        ('icse', 'ICSE'),
+        ('state', 'State board'),
+    ]
+    REPORT_CARD_LANGUAGE_CHOICES = [
+        ('en', 'English'),
+        ('en_hi', 'English + Hindi'),
+    ]
+    report_card_board = models.CharField(
+        max_length=10, choices=REPORT_CARD_BOARD_CHOICES, default='generic',
+        help_text="Board whose report card layout/grading this school uses")
+    report_card_language = models.CharField(
+        max_length=10, choices=REPORT_CARD_LANGUAGE_CHOICES, default='en',
+        help_text="Default language of report card PDFs")
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

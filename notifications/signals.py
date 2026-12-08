@@ -30,6 +30,19 @@ logger = logging.getLogger(__name__)
 # ATTENDANCE SIGNALS (FR54)
 # ==============================================================================
 
+def absence_notices_enabled(organization_id):
+    """AttendanceSettings.notify_parents_on_absent for this school.
+
+    A school with no settings row yet has never been asked, so it keeps the
+    original behaviour (notify). Once the row exists (created with the
+    settings screen, default False) the school's choice wins.
+    """
+    from academics.models import AttendanceSettings
+    row = (AttendanceSettings.all_objects.filter(organization_id=organization_id)
+           .values_list('notify_parents_on_absent', flat=True).first())
+    return True if row is None else bool(row)
+
+
 @receiver(post_save, sender='academics.Attendance')
 def notify_parent_of_absence(sender, instance, created, **kwargs):
     """
@@ -51,6 +64,10 @@ def notify_parent_of_absence(sender, instance, created, **kwargs):
 
     if not FCMService.is_available():
         logger.debug("FCM not available, skipping absence notification")
+        return
+
+    if not absence_notices_enabled(instance.student.organization_id):
+        logger.debug("notify_parents_on_absent is off for this school, skipping absence notification")
         return
 
     try:

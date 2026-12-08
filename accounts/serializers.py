@@ -168,7 +168,8 @@ class UserCreateSerializer(serializers.Serializer):
     # Profile fields
     role = serializers.ChoiceField(
         choices=[
-            'super_admin', 'school_admin', 'school_staff', 'parent', 'student'
+            'super_admin', 'school_admin', 'school_staff', 'parent', 'student',
+            'counsellor', 'clerk', 'accountant', 'nurse',
         ],
         default='student'
     )
@@ -324,7 +325,8 @@ class UserUpdateSerializer(serializers.Serializer):
     # Profile fields
     role = serializers.ChoiceField(
         choices=[
-            'super_admin', 'school_admin', 'school_staff', 'parent', 'student'
+            'super_admin', 'school_admin', 'school_staff', 'parent', 'student',
+            'counsellor', 'clerk', 'accountant', 'nurse',
         ],
         required=False
     )

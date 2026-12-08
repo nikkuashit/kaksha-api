@@ -101,7 +101,12 @@ INSTALLED_APPS = [
     "visitors",  # Visitor management system
     "inventory",  # Inventory & Asset management system
     "id_cards",  # Student ID card generation
+    "compliance",  # UDISE+-style export, TC/CC registers, co-scholastic grades
+    "conduct",  # Behaviour & counselling log
     "health",  # Student basic health record (sensitive; see health/models.py)
+    "welfare",  # Admission category / RTE tags and scholarships
+    "houses",  # House system, house points and sports events
+    "report_tools",  # Absentee report, custom lists, report queue, system banners
     "kaksha.apps.KakshaConfig",  # global signed-URL file fields (kaksha/private_files.py)
 ]
 
@@ -349,6 +354,7 @@ REST_FRAMEWORK = {
         "signup": config("THROTTLE_SIGNUP", default="5/hour"),
         "payment": config("THROTTLE_PAYMENT", default="20/min"),
         "import_commit": config("THROTTLE_IMPORT_COMMIT", default="60/min"),
+        "report_export": config("THROTTLE_REPORT_EXPORT", default="20/min"),
     },
 }
 
@@ -640,7 +646,7 @@ _APP_LOGGERS = (
     "kaksha", "tenants", "accounts", "config", "academics", "communications",
     "workflows", "notifications", "hr", "transport", "fees",
     "student_certificates", "timetable", "reports", "library",
-    "visitors", "inventory", "id_cards", "health",
+    "visitors", "inventory", "id_cards", "health", "compliance",
 )
 
 LOGGING = {

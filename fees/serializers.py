@@ -68,11 +68,12 @@ class FeeStructureSerializer(serializers.ModelSerializer):
     grade_name = serializers.CharField(source='grade.name', read_only=True)
     grade_number = serializers.IntegerField(source='grade.number', read_only=True)
     academic_year_name = serializers.CharField(source='academic_year.name', read_only=True)
+    fee_head_name = serializers.CharField(source='fee_head.name', read_only=True, default=None)
 
     class Meta:
         model = FeeStructure
         fields = [
-            'id', 'fee_type', 'fee_type_name', 'fee_type_code',
+            'id', 'fee_type', 'fee_type_name', 'fee_type_code', 'fee_head', 'fee_head_name',
             'academic_year', 'academic_year_name',
             'grade', 'grade_name', 'grade_number',
             'amount', 'due_day', 'description', 'frequency', 'is_refundable',
@@ -83,7 +84,7 @@ class FeeStructureSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         request = self.context.get('request')
-        ensure_same_organization(request, attrs.get('fee_type'), attrs.get('academic_year'))
+        ensure_same_organization(request, attrs.get('fee_type'), attrs.get('academic_year'), attrs.get('fee_head'))
         ensure_same_organization(request, attrs.get('grade'), attr='academic_year.organization_id')
         late_type = attrs.get('late_fee_type', getattr(self.instance, 'late_fee_type', 'daily_fixed'))
         value = attrs.get('late_fee_per_day', getattr(self.instance, 'late_fee_per_day', Decimal('0')))

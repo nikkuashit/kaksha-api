@@ -3,23 +3,19 @@ Who may see which part of a student's health data. Single source of truth.
 
 Levels returned by `access_level(request, student)`:
 
-    'full'     school admin (can_manage_health): everything, read + write
+    'full'     school admin or nurse (can_manage_health): everything, read + write
     'summary'  teacher who teaches this student's section: summary only
     'parent'   guardian with an active portal link to this child
     None       nobody else (other staff, students, drivers, other parents)
 
 Drivers have their own narrow endpoint (trip emergency summary).
 """
-from accounts.permissions import PARENT, SCHOOL_STAFF, get_role, is_school_admin
+from accounts.permissions import NURSE, PARENT, SCHOOL_STAFF, get_role, is_school_admin
 
 
 def can_manage_health(user):
-    """School admin. A nurse role / `health_access` flag on EmployeeProfile does
-    not exist yet (checked: no such field), so only admins manage health data.
-    When the roles workstream adds it, extend this one function."""
-    if is_school_admin(user):
-        return True
-    return False
+    """School admin or school nurse (role `nurse`)."""
+    return is_school_admin(user) or get_role(user) == NURSE
 
 
 def teaches_section(user, section):

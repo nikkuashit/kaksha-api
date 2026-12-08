@@ -272,7 +272,7 @@ def test_query_count_ceiling_and_independent_of_size(org_a, make_client, school,
     _seed_money(org_a, school, make_client)
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
-    with django_assert_max_num_queries(40):
+    with django_assert_max_num_queries(44):  # 40 + 4 for the chronic-absence section (report_tools)
         with CaptureQueriesContext(connection) as small:
             assert admin.get(URL).status_code == 200
     base = len(small.captured_queries)

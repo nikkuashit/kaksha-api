@@ -105,6 +105,8 @@ urlpatterns = [
     path("transport/", include("transport.urls")),
     # Fees API endpoints (Fee categories, structures, payments, reports)
     path("fees/", include("fees.urls")),
+    path("welfare/", include("welfare.urls")),
+    path("houses/", include("houses.urls")),
     # Student Certificates API endpoints (Digital certificates with QR verification)
     path("certificates/", include("student_certificates.urls")),
     # Timetable API endpoints (Periods, Schedules, Substitutions)
@@ -119,8 +121,13 @@ urlpatterns = [
     path("inventory/", include("inventory.urls")),
     # ID Cards API endpoints (Student ID card PDF generation)
     path("id-cards/", include("id_cards.urls")),
+    # India compliance: UDISE+-style export, TC/CC registers, co-scholastic grades
+    path("compliance/", include("compliance.urls")),
     # Student health records (FR147-FR150). NB: /health/ exactly is the uptime probe.
     path("health/", include("health.urls")),
+    # Behaviour & counselling log
+    path("conduct/", include("conduct.urls")),
+    path("report-tools/", include("report_tools.urls")),
 ]
 
 urlpatterns += static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)

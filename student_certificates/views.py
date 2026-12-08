@@ -18,8 +18,15 @@ from tenants.mixins import (
     scope_by_organization,
 )
 from accounts.permissions import (
-    IsSchoolAdminOrReadOnly, IsStaffOrAdmin, get_role, is_staff_or_admin,
+    IsSchoolAdminOrReadOnly, IsStaffAdminOrClerk as IsStaffOrAdmin, get_role,
+    is_staff_or_admin as _is_staff_or_admin,
 )
+
+
+def is_staff_or_admin(user):
+    """Staff, admins and office clerks (certificates are a clerk's document work)."""
+    return _is_staff_or_admin(user) or get_role(user) == 'clerk'
+
 from fees.access import linked_students
 from rest_framework import viewsets, status, filters
 from rest_framework.decorators import action

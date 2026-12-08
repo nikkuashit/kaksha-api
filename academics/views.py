@@ -103,7 +103,7 @@ from .serializers import (
 # Role-based (UserProfile.role), never Django is_staff
 from accounts.permissions import (  # noqa: E402
     IsParent, IsStaffOrAdmin as IsAdminOrStaff, IsSchoolAdmin, IsStaffOrAdminOrReadOnly, IsSchoolAdminOrReadOnly,
-    get_role,
+    get_role, IsStaffAdminOrClerk,
 )
 
 
@@ -222,8 +222,18 @@ class StudentViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, viewsets.
         if self.action in ('destroy', 'restore'):
             self.permission_classes = [IsSchoolAdmin]
         else:
-            self.permission_classes = [IsAdminOrStaff]
+            # staff/admin as before; counsellor read-only, clerk read+create/update
+            from accounts.permissions import StudentDirectoryAccess
+            self.permission_classes = [StudentDirectoryAccess]
         return super().get_permissions()
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        # field-level permission: medical fields only for admin/nurse (+ staff, parents as before)
+        from .field_perms import strip_medical_from_response
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if getattr(response, 'data', None) is not None and request.user.is_authenticated:
+            strip_medical_from_response(response, request.user)
+        return response
 
     def get_serializer_class(self):
         if self.action == 'create':
@@ -2243,7 +2253,14 @@ class StudentAdmissionViewSet(viewsets.ViewSet):
     - Links parents to student via StudentParent junction
     - Returns all generated credentials for SMS notification
     """
-    permission_classes = [IsAdminOrStaff, IsSameTenant]
+    permission_classes = [IsStaffAdminOrClerk, IsSameTenant]
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        from .field_perms import strip_medical_from_response
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if getattr(response, 'data', None) is not None and request.user.is_authenticated:
+            strip_medical_from_response(response, request.user)
+        return response
 
     def create(self, request):
         """

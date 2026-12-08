@@ -19,8 +19,17 @@ from rest_framework.response import Response
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 from accounts.permissions import (
-    IsSchoolAdmin, IsSchoolAdminOrReadOnly, get_role, ADMIN_ROLES,
+    # Fees are run by school admins AND accountants, so these names cover both
+    # (accounts.permissions.ACCOUNTANT_ROLES / IsSchoolAdminOrAccountant).
+    IsSchoolAdminOrAccountant as IsSchoolAdmin, get_role, ACCOUNTANT_ROLES as ADMIN_ROLES,
+    ACCOUNTANT_ROLES, _RoleOrReadOnly,
 )
+
+
+class IsSchoolAdminOrReadOnly(_RoleOrReadOnly):
+    message = 'Only school administrators and accountants can modify this.'
+    write_roles = ACCOUNTANT_ROLES
+
 from tenants.mixins import (
     TenantScopedViewSetMixin, scope_by_organization, require_organization,
 )
@@ -452,6 +461,10 @@ class StudentFeeViewSet(OwnStudentScopeMixin, viewsets.ModelViewSet):
                         final_amount=structure.amount,
                         due_date=due_date
                     )
+                    # Active scholarship awards become discount lines on the new invoice.
+                    from welfare.services import apply_scholarships_to_fee
+                    apply_scholarships_to_fee(fee)
+                    fee.refresh_from_db()
                     created_fees.append(fee)
 
         output_serializer = StudentFeeSerializer(created_fees, many=True)

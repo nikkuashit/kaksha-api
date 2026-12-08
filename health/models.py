@@ -9,11 +9,11 @@ Storage limits, read before extending:
   field-level encryption is not available. The protections are access
   control (see health/access.py), tenant isolation, audit logging of every
   non-parent read and every write, and DATA MINIMISATION.
-* Deliberately NOT stored: diagnoses or clinical notes, test results, doctor
+* Deliberately NOT stored: diagnoses or clinical notes, lab/test reports, doctor
   prescriptions or reports (no file fields), medical history narratives,
   insurance policy numbers (only a short free-text note), anything about
   mental health. Sick-bay visits are a complaint and an action taken, not
-  a clinical record.
+  a clinical record. Screenings keep a category result + short note only.
 * The audit trail never contains health values, only which fields changed.
 * Blood group is NOT duplicated here: it lives on academics.Student.
 """
@@ -83,7 +83,8 @@ class VaccinationRecord(TenantScopedModel):
     vaccine_name = models.CharField(max_length=100)
     dose_number = models.PositiveSmallIntegerField(default=1)
     date_given = models.DateField(null=True, blank=True)
-    due_date = models.DateField(null=True, blank=True)
+    due_date = models.DateField(null=True, blank=True)       # when THIS (not yet given) dose is due
+    next_due_date = models.DateField(null=True, blank=True)  # when the NEXT dose after this one is due
     note = models.CharField(max_length=300, blank=True)
     recorded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True,
@@ -118,3 +119,32 @@ class SickBayVisit(TenantScopedModel):
 
     def __str__(self):
         return f'Sick-bay visit {self.visited_at:%Y-%m-%d}'
+
+
+SCREENING_TYPES = ('vision', 'hearing', 'dental', 'growth', 'general', 'other')
+SCREENING_RESULTS = ('normal', 'needs_followup', 'referred')
+
+
+class HealthScreening(TenantScopedModel):
+    """A routine school screening (vision, hearing, dental, height/weight...).
+    The result is a category plus a short note, NOT a clinical report."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    student = models.ForeignKey(
+        'academics.Student', on_delete=models.CASCADE, related_name='health_screenings')
+    screening_type = models.CharField(max_length=20)
+    screened_on = models.DateField()
+    result = models.CharField(max_length=20, default='normal')
+    result_note = models.CharField(max_length=300, blank=True)
+    height_cm = models.DecimalField(max_digits=5, decimal_places=1, null=True, blank=True)
+    weight_kg = models.DecimalField(max_digits=5, decimal_places=1, null=True, blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-screened_on', '-created_at']
+        indexes = [models.Index(fields=['organization', 'student', 'screened_on'])]
+
+    def __str__(self):
+        return 'Health screening'  # no health detail in strings/logs

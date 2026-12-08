@@ -126,7 +126,7 @@ class VaccinationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = VaccinationRecord
-        fields = ('id', 'vaccine_name', 'dose_number', 'date_given', 'due_date', 'note', 'created_at')
+        fields = ('id', 'vaccine_name', 'dose_number', 'date_given', 'due_date', 'next_due_date', 'note', 'created_at')
         read_only_fields = ('id', 'created_at')
 
     def validate_dose_number(self, value):
@@ -135,7 +135,11 @@ class VaccinationSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
-        if not attrs.get('date_given') and not attrs.get('due_date'):
+        if self.partial and self.instance is not None:
+            merged = {k: attrs.get(k, getattr(self.instance, k)) for k in ('date_given', 'due_date')}
+        else:
+            merged = attrs
+        if not merged.get('date_given') and not merged.get('due_date'):
             raise serializers.ValidationError('Give either date_given or due_date.')
         given = attrs.get('date_given')
         if given and given > timezone.localdate():

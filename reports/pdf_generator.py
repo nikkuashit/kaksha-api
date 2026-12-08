@@ -41,18 +41,39 @@ def _get_theme_color(default='#2d3748'):
     return default
 
 
+def resolve_board_language(report_card, board=None, language=None):
+    """Explicit args win; otherwise the school's SchoolSettings; otherwise generic/en."""
+    from .board_layouts import BOARDS, LANGUAGES
+    if board not in BOARDS or language not in LANGUAGES:
+        try:
+            from academics.models import SchoolSettings
+            org_id = getattr(report_card.student, 'organization_id', None)
+            ss = SchoolSettings.all_objects.filter(organization_id=org_id).first() if org_id else None
+        except Exception:
+            ss = None
+        if board not in BOARDS:
+            board = getattr(ss, 'report_card_board', None) or 'generic'
+        if language not in LANGUAGES:
+            language = getattr(ss, 'report_card_language', None) or 'en'
+    return board, language
+
+
 class ReportCardPDFGenerator:
     """Generate report card PDFs using reportlab."""
 
-    def __init__(self, report_card, template=None):
+    def __init__(self, report_card, template=None, board=None, language=None):
         """
         Initialize PDF generator.
 
         Args:
             report_card: ReportCard instance
             template: ReportCardTemplate instance (optional, uses default if not provided)
+            board: 'generic' | 'cbse' | 'icse' | 'state'; defaults to the school's
+                SchoolSettings.report_card_board
+            language: 'en' | 'en_hi'; defaults to SchoolSettings.report_card_language
         """
         self.report_card = report_card
+        self.board, self.language = resolve_board_language(report_card, board, language)
         self.template = template or report_card.template or ReportCardTemplate.objects.filter(
             is_default=True, is_active=True
         ).first()
@@ -171,6 +192,10 @@ class ReportCardPDFGenerator:
         into one document via PageBreak, so bulk generation needs no PDF
         merge library).
         """
+        if self.board != 'generic' or self.language != 'en':
+            from .board_layouts import build_board_story
+            return build_board_story(self)
+
         story = []
 
         # Header
@@ -526,7 +551,7 @@ class ReportCardPDFGenerator:
         ).replace('/', '_')
 
 
-def generate_combined_pdf(report_cards, template=None):
+def generate_combined_pdf(report_cards, template=None, board=None, language=None):
     """
     Combine multiple students' report cards into ONE PDF, one student per
     page (via PageBreak), using a single SimpleDocTemplate.build() call.
@@ -545,7 +570,7 @@ def generate_combined_pdf(report_cards, template=None):
     if not report_cards:
         raise ValueError("No report cards provided")
 
-    first_generator = ReportCardPDFGenerator(report_cards[0], template)
+    first_generator = ReportCardPDFGenerator(report_cards[0], template, board, language)
 
     buffer = BytesIO()
     doc = SimpleDocTemplate(
@@ -560,7 +585,7 @@ def generate_combined_pdf(report_cards, template=None):
 
     story = []
     for index, report_card in enumerate(report_cards):
-        generator = first_generator if index == 0 else ReportCardPDFGenerator(report_card, template)
+        generator = first_generator if index == 0 else ReportCardPDFGenerator(report_card, template, board, language)
         story.extend(generator.build_story())
         if index < len(report_cards) - 1:
             story.append(PageBreak())

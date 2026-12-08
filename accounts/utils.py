@@ -127,7 +127,7 @@ def get_identifier_for_role(role: str, data: dict) -> str:
             raise ValueError("Admission number required for student account")
         return identifier
 
-    elif role in ('school_staff', 'school_admin'):
+    elif role in ('school_staff', 'school_admin', 'counsellor', 'clerk', 'accountant', 'nurse'):
         # Staff: use employee ID or email prefix
         identifier = data.get('employee_id', '').strip()
         if not identifier:

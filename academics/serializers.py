@@ -1699,6 +1699,7 @@ class SchoolSettingsSerializer(serializers.ModelSerializer):
             'id', 'school_name', 'school_short_name', 'email', 'phone', 'address',
             'admission_number_prefix', 'current_academic_year',
             'current_academic_year_name', 'roll_number_sort_by',
+            'report_card_board', 'report_card_language',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']

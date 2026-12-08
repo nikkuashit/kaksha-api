@@ -34,9 +34,24 @@ SCHOOL_STAFF = 'school_staff'
 PARENT = 'parent'
 STUDENT = 'student'
 DRIVER = 'driver'
+COUNSELLOR = 'counsellor'
+CLERK = 'clerk'
+ACCOUNTANT = 'accountant'
+NURSE = 'nurse'
 
 ADMIN_ROLES = (SCHOOL_ADMIN, SUPER_ADMIN)
 STAFF_ROLES = (SCHOOL_STAFF, SCHOOL_ADMIN, SUPER_ADMIN)
+
+# Specialist roles. They are deliberately NOT in STAFF_ROLES: they get only
+# the access listed here, never the teacher/staff surface.
+#   counsellor -> behaviour & counselling log, read-only student directory
+#   clerk      -> admissions, student records (no delete), certificates
+#   accountant -> fees and payments
+#   nurse      -> health records, immunisations, screenings, sick-bay
+COUNSELLOR_ROLES = (COUNSELLOR, SCHOOL_ADMIN, SUPER_ADMIN)
+CLERK_ROLES = (CLERK, SCHOOL_ADMIN, SUPER_ADMIN)
+ACCOUNTANT_ROLES = (ACCOUNTANT, SCHOOL_ADMIN, SUPER_ADMIN)
+NURSE_ROLES = (NURSE, SCHOOL_ADMIN, SUPER_ADMIN)
 
 
 def get_role(user):
@@ -139,3 +154,57 @@ class IsSuperAdminOrDebug(BasePermission):
         if settings.DEBUG:
             return True
         return get_role(request.user) == SUPER_ADMIN
+
+
+class IsSchoolAdminOrCounsellor(_RolePermission):
+    message = 'Only school administrators and counsellors can do this.'
+    roles = COUNSELLOR_ROLES
+
+
+class IsSchoolAdminOrAccountant(_RolePermission):
+    message = 'Only school administrators and accountants can do this.'
+    roles = ACCOUNTANT_ROLES
+
+
+class IsSchoolAdminOrNurse(_RolePermission):
+    message = 'Only school administrators and nurses can do this.'
+    roles = NURSE_ROLES
+
+
+def can_see_medical_fields(user):
+    """Medical fields on student records (e.g. blood group): admin and nurse,
+    plus the existing rule that teachers/staff and parents/students (own data)
+    already see them. Counsellor, clerk, accountant and driver do not."""
+    return get_role(user) not in (COUNSELLOR, CLERK, ACCOUNTANT, DRIVER)
+
+
+def can_see_private_behaviour_notes(user):
+    """Private counselling notes: admin and counsellor only."""
+    return get_role(user) in COUNSELLOR_ROLES
+
+
+class IsStaffAdminOrClerk(_RolePermission):
+    """Teachers/staff, admins and office clerks (admissions, certificates)."""
+    message = 'Only school staff can do this.'
+    roles = STAFF_ROLES + (CLERK,)
+
+
+class StudentDirectoryAccess(BasePermission):
+    """Student viewset gate. Teachers/staff/admins as before (view decides
+    admin-only actions); counsellor: read-only (list/retrieve); clerk: read plus
+    create/update (no delete, no password reset, no other actions)."""
+    message = 'You do not have access to student records.'
+
+    READ = ('list', 'retrieve')
+    CLERK_WRITE = ('create', 'update', 'partial_update')
+
+    def has_permission(self, request, view):
+        role = get_role(request.user)
+        if role in STAFF_ROLES:
+            return True
+        action = getattr(view, 'action', None)
+        if role == COUNSELLOR:
+            return action in self.READ
+        if role == CLERK:
+            return action in self.READ + self.CLERK_WRITE
+        return False

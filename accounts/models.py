@@ -21,6 +21,10 @@ class UserProfile(models.Model):
         ('super_admin', 'Super Administrator'),
         ('school_admin', 'School Administrator'),
         ('school_staff', 'School Staff / Teacher'),
+        ('counsellor', 'Counsellor'),
+        ('clerk', 'Office Clerk'),
+        ('accountant', 'Accountant'),
+        ('nurse', 'School Nurse'),
         ('parent', 'Parent / Guardian'),
         ('student', 'Student'),
     ]

@@ -64,7 +64,17 @@ def build(request, today):
         'actions': _actions_section(org),
         'week': _week_section(org, today, unpaid),
         'engagement': _engagement_section(org, today),
+        'chronic_absence': _chronic_absence(org, today),
     }
+
+
+def _chronic_absence(org, today):
+    """Students over the school's chronic-absence threshold (report_tools.absence); never breaks Today."""
+    try:
+        from report_tools.absence import chronic_summary
+        return chronic_summary(org, today)
+    except Exception:  # noqa: BLE001
+        return {'count': 0, 'top': [], 'window_days': 0}
 
 
 # ---------------------------------------------------------------- shared

@@ -434,6 +434,30 @@ class RoleViewSet(viewsets.ViewSet):
                 'description': 'Access to class management, attendance, and grades'
             },
             {
+                'id': 'counsellor',
+                'name': 'counsellor',
+                'display_name': 'Counsellor',
+                'description': 'Behaviour and counselling log; read access to students'
+            },
+            {
+                'id': 'clerk',
+                'name': 'clerk',
+                'display_name': 'Office Clerk',
+                'description': 'Admissions, student records and certificates'
+            },
+            {
+                'id': 'accountant',
+                'name': 'accountant',
+                'display_name': 'Accountant',
+                'description': 'Fees and payments'
+            },
+            {
+                'id': 'nurse',
+                'name': 'nurse',
+                'display_name': 'School Nurse',
+                'description': 'Student health records, immunisations and sick-bay visits'
+            },
+            {
                 'id': 'parent',
                 'name': 'parent',
                 'display_name': 'Parent / Guardian',
