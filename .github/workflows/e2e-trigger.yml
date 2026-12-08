@@ -1,0 +1,35 @@
+name: Trigger web E2E
+
+# The browser suite lives in the kaksha-web repo. After every push to main this asks that repo to run it
+# against THIS commit, so an API change that breaks the UI is caught. The run (and its screenshots) appear
+# under Actions in kaksha-web.
+#
+# Required repository secret: WEB_DISPATCH_TOKEN = a fine-grained token with "Actions: read and write" on
+# the kaksha-web repository. Without it this job just prints a notice and succeeds.
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  dispatch:
+    name: Ask kaksha-web to run the browser suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch
+        env:
+          TOKEN: ${{ secrets.WEB_DISPATCH_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::notice::WEB_DISPATCH_TOKEN is not set; skipping the web E2E dispatch."
+            exit 0
+          fi
+          code=$(curl -sS -o /tmp/resp.txt -w "%{http_code}" -X POST \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/nikkuashit/kaksha-web/actions/workflows/e2e.yml/dispatches \
+            -d "{\"ref\":\"develop\",\"inputs\":{\"api_ref\":\"$SHA\"}}")
+          if [ "$code" != "204" ]; then
+            echo "::error::Dispatch failed (HTTP $code)"; cat /tmp/resp.txt; exit 1
+          fi
+          echo "Dispatched kaksha-web E2E for API commit $SHA"
