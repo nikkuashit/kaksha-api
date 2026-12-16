@@ -388,29 +388,22 @@ class CertificateViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
     def download(self, request, pk=None):
         """Download certificate PDF (generates on-the-fly if not cached)"""
         from django.http import HttpResponse
-        from django.core.files.base import ContentFile
-        from .pdf_generator import generate_certificate_pdf
+        from .pdf_generator import get_current_pdf
 
         certificate = self.get_object()
 
-        # Generate PDF if not already cached
-        if not certificate.pdf_file:
-            try:
-                pdf_bytes = generate_certificate_pdf(certificate)
+        # Always the school's CURRENT logo / signature authority / theme (and revoked marking);
+        # the certificate content itself stays exactly as issued. Cached per branding version.
+        try:
+            pdf_bytes, _ = get_current_pdf(certificate, request)
+        except Exception:
+            logger.exception("Certificate PDF generation failed for %s", certificate.pk)
+            return Response(
+                {'error': 'Failed to generate PDF'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
 
-                # Save PDF to file field for future use
-                filename = f"{certificate.certificate_number}.pdf"
-                certificate.pdf_file.save(filename, ContentFile(pdf_bytes), save=True)
-
-            except Exception:
-                logger.exception("Certificate PDF generation failed for %s", certificate.pk)
-                return Response(
-                    {'error': 'Failed to generate PDF'},
-                    status=status.HTTP_500_INTERNAL_SERVER_ERROR
-                )
-
-        # Return PDF file
-        response = HttpResponse(certificate.pdf_file.read(), content_type='application/pdf')
+        response = HttpResponse(pdf_bytes, content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{certificate.certificate_number}.pdf"'
         return response
 

@@ -17,6 +17,7 @@ DEFAULT_COLOR = '#1e3a8a'
 
 
 def _theme_color():
+    """Legacy (pre school-theme) accent: the global ThemeConfig colour, else the default navy."""
     try:
         from config.models import ThemeConfig
         theme = ThemeConfig.objects.first()
@@ -25,6 +26,17 @@ def _theme_color():
     except Exception:
         pass
     return colors.HexColor(DEFAULT_COLOR)
+
+
+def _legacy_hex():
+    try:
+        from config.models import ThemeConfig
+        theme = ThemeConfig.objects.first()
+        if theme and theme.primary_color and len(theme.primary_color) == 7:
+            return theme.primary_color
+    except Exception:
+        pass
+    return DEFAULT_COLOR
 
 
 def _logo_path(organization):
@@ -96,7 +108,9 @@ def render_receipt(ctx, organization, template=None):
     from kaksha.pdf_text import safe_para, safe_text
     from tenants.branding import get_school_name
 
-    color = _theme_color()
+    from kaksha.branding_assets import get_theme
+    theme = get_theme(organization, default=_legacy_hex())   # school colour, else the previous accent
+    color = theme.ink if theme.custom else _theme_color()
     styles = getSampleStyleSheet()
     title = ParagraphStyle('RTitle', parent=styles['Title'], textColor=color, fontSize=20, spaceAfter=2)
     sub = ParagraphStyle('RSub', parent=styles['Normal'], alignment=1, textColor=colors.grey)
@@ -157,13 +171,22 @@ def render_receipt(ctx, organization, template=None):
         for line in template.header_text.splitlines():
             if line.strip():
                 story.append(Paragraph(safe_text(line.strip()), sub))
-    story += [Paragraph('Fee Receipt', sub), Spacer(1, 10 * mm)]
+    if theme.custom:
+        # Header band in the school colour; text on it uses the readable foreground.
+        band = Table([[Paragraph('Fee Receipt', ParagraphStyle(
+            'RBand', parent=styles['Normal'], alignment=1, fontSize=12, fontName='Helvetica-Bold',
+            textColor=theme.foreground))]], colWidths=[165 * mm])
+        band.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, -1), theme.primary),
+                                  ('TOPPADDING', (0, 0), (-1, -1), 5), ('BOTTOMPADDING', (0, 0), (-1, -1), 5)]))
+        story += [band, Spacer(1, 10 * mm)]
+    else:
+        story += [Paragraph('Fee Receipt', sub), Spacer(1, 10 * mm)]
     table = Table(rows, colWidths=[65 * mm, 100 * mm])
     table.setStyle(TableStyle([
         ('FONTNAME', (0, 0), (0, -1), 'Helvetica-Bold'),
         ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cbd5e0')),
-        ('BACKGROUND', (0, 0), (0, -1), colors.HexColor('#f7fafc')),
-        ('LINEABOVE', (0, 0), (-1, 0), 2, color),
+        ('BACKGROUND', (0, 0), (0, -1), theme.tint if theme.custom else colors.HexColor('#f7fafc')),
+        ('LINEABOVE', (0, 0), (-1, 0), 2, theme.primary if theme.custom else color),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ('TOPPADDING', (0, 0), (-1, -1), 6),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 6),

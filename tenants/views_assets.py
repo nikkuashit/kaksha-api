@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 
 from accounts.permissions import SCHOOL_ADMIN, SUPER_ADMIN, get_role
 from kaksha import image_upload as iu
+from kaksha import theme_color as tc
 from kaksha.private_files import sign_file_url
 
 from .audit import record_audit
@@ -53,8 +54,16 @@ class _ScopedThrottleMixin:
         return None
 
 
+def theme_fields(color):
+    """theme_color (None = default) plus the computed, read-only foreground and contrast ratio.
+    With no colour chosen, foreground/contrast describe the default brand navy."""
+    effective = color or tc.DEFAULT_THEME_HEX
+    return {'theme_color': color or None, 'theme_foreground': tc.best_foreground(effective),
+            'theme_contrast': tc.theme_contrast(effective)}
+
+
 def public_identity(request, organization):
-    """{logo_url, cover_url, logo_updated_at, cover_updated_at} for an organization (public data)."""
+    """{logo_url, cover_url, logo_updated_at, cover_updated_at, theme_*} for an organization (public data)."""
     from academics.models import SchoolSettings
     ss = SchoolSettings.all_objects.filter(organization=organization).first()
     br = OrganizationBranding.objects.filter(organization=organization).first()
@@ -63,6 +72,7 @@ def public_identity(request, organization):
         'cover_url': sign_file_url(request, br.cover) if br is not None and br.cover else None,
         'logo_updated_at': br.logo_updated_at if br is not None else None,
         'cover_updated_at': br.cover_updated_at if br is not None else None,
+        **theme_fields(br.theme_color if br is not None else None),
     }
 
 
@@ -81,7 +91,7 @@ def _delete_old(field_name, storage):
 class IdentityView(_ScopedThrottleMixin, APIView):
     """GET/PUT/PATCH/DELETE /tenants/identity/ - school logo and cover image."""
     permission_classes = [IsAuthenticated, IsSameTenant, AssetPermission]
-    parser_classes = [MultiPartParser, FormParser]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
     FIELDS = ('logo', 'cover')
 
     def get(self, request):
@@ -93,9 +103,19 @@ class IdentityView(_ScopedThrottleMixin, APIView):
         return Response(data)
 
     def _save(self, request):
+        data = request.data
+        if not hasattr(data, 'get'):
+            return _bad('Send a JSON object or multipart form.')
         files = {f: request.FILES.get(f) for f in self.FIELDS if request.FILES.get(f) is not None}
-        if not files:
-            return _bad('Upload a "logo" and/or "cover" image file.')
+        has_theme = 'theme_color' in data
+        new_theme = None
+        if has_theme:
+            try:
+                new_theme = tc.validate_theme_color(data.get('theme_color'))
+            except tc.ThemeColorError as exc:
+                return _bad(str(exc))
+        if not files and not has_theme:
+            return _bad('Upload a "logo" and/or "cover" image file, or send "theme_color".')
         processed = {}
         try:  # validate everything first: nothing is saved unless all files pass
             if 'logo' in files:
@@ -104,11 +124,11 @@ class IdentityView(_ScopedThrottleMixin, APIView):
                 processed['cover'] = iu.process_cover(iu.read_upload(files['cover'], iu.MAX_COVER_BYTES))
         except iu.ImageRejected as exc:
             return _bad(str(exc))
-        self._store(request, processed)
+        self._store(request, processed, has_theme, new_theme)
         return self.get(request)
 
     @transaction.atomic
-    def _store(self, request, processed):
+    def _store(self, request, processed, has_theme=False, new_theme=None):
         from academics.models import SchoolSettings
         org = request.organization
         now = timezone.now()
@@ -130,6 +150,9 @@ class IdentityView(_ScopedThrottleMixin, APIView):
             record_audit(request, org, f'identity_{field}_upload', branding,
                          extra={'field': field, 'bytes': len(img.content), 'width': img.width,
                                 'height': img.height})
+        if has_theme and (branding.theme_color or None) != new_theme:
+            branding.theme_color = new_theme
+            record_audit(request, org, 'identity_theme_color_update', branding, extra={'field': 'theme_color'})
         branding.save()
 
     def put(self, request):

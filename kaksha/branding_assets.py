@@ -1,4 +1,4 @@
-"""School identity assets for PDFs: logo + signature block, and a cache version.
+"""School identity assets for PDFs: logo + signature block, theme colours and a cache version.
 
 Every helper degrades gracefully: with no logo / authority / readable file it
 returns None (or the plain blank signature line), so a document never fails
@@ -6,12 +6,14 @@ because of branding.
 """
 import io
 import logging
+import hashlib
 
 from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
 from reportlab.platypus import Image, Paragraph, Spacer, Table, TableStyle
 
+from kaksha import theme_color as tc
 from kaksha.pdf_text import safe_text
 
 logger = logging.getLogger(__name__)
@@ -165,6 +167,59 @@ def get_signature_block(org, use, width, fallback_label=''):
     return t
 
 
+class Theme:
+    """School brand colours for PDFs. Hex strings in `*_hex`, reportlab colours as properties.
+
+    primary    the brand colour (bands, table header rows, rules)
+    foreground text colour to put ON primary (white or near-black, whichever reads better)
+    tint       very light version (table stripes, soft backgrounds)
+    dark       darker shade (secondary headings, accents)
+    ink        primary when readable as text on white paper, else a darker shade of it
+    custom     True when the school chose its own colour
+    """
+
+    def __init__(self, primary_hex, custom=False):
+        self.custom = custom
+        self.primary_hex = primary_hex
+        self.foreground_hex = tc.best_foreground(primary_hex)
+        self.tint_hex = tc.tint(primary_hex, 0.92)
+        self.dark_hex = tc.shade(primary_hex, 0.35)
+        self.ink_hex = tc.ink_on_white(primary_hex)
+
+    def _c(self, hex_value):
+        return colors.HexColor(hex_value)
+
+    primary = property(lambda self: self._c(self.primary_hex))
+    foreground = property(lambda self: self._c(self.foreground_hex))
+    tint = property(lambda self: self._c(self.tint_hex))
+    dark = property(lambda self: self._c(self.dark_hex))
+    ink = property(lambda self: self._c(self.ink_hex))
+
+    def __repr__(self):
+        return f'Theme({self.primary_hex}, custom={self.custom})'
+
+
+def get_theme(org, default=tc.DEFAULT_THEME_HEX):
+    """The school's Theme. `default` (a '#RRGGBB') is used when the school chose no colour, so each
+    document keeps its previous look until a school opts in. Never raises."""
+    chosen = None
+    try:
+        from tenants.models import OrganizationBranding
+        if org is not None:
+            chosen = OrganizationBranding.objects.filter(organization_id=_org_id(org)) \
+                .values_list('theme_color', flat=True).first()
+            chosen = tc.validate_theme_color(chosen) if chosen else None
+    except Exception:
+        chosen = None
+    if chosen:
+        return Theme(chosen, custom=True)
+    try:
+        tc.hex_to_rgb(default)
+    except Exception:
+        default = tc.DEFAULT_THEME_HEX
+    return Theme(default.lower(), custom=False)
+
+
 def branding_version(org):
     """Short string that changes whenever the logo or any authority/signature changes.
 
@@ -187,6 +242,10 @@ def branding_version(org):
         count = SchoolAuthority.all_objects.filter(organization_id=oid).count()
         stamps = [s for s in stamps if s]
         newest = max(stamps) if stamps else None
-        return f'{int(newest.timestamp() * 1_000_000) if newest else 0:x}{count:x}'
+        # Compact (10 hex chars: it goes into stored file names, which are length limited).
+        # The theme colour is part of the version.
+        theme = (br.theme_color or '') if br is not None else ''
+        raw = f'{newest.timestamp() if newest else 0:.6f}|{count}|{theme}'
+        return hashlib.blake2s(raw.encode(), digest_size=5).hexdigest()
     except Exception:
-        return '0'
+        return '0' * 10

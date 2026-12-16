@@ -37,4 +37,30 @@ jobs:
         run: python manage.py makemigrations --check --dry-run
 
       - name: Run tests
-        run: python -m pytest -q
+        run: python -m pytest -q -rf --junitxml=pytest-report.xml
+
+      # Surface every failing test as an annotation (visible on the run page and through the API),
+      # so a failure never needs the raw log to be understood.
+      - name: Annotate failing tests
+        if: failure()
+        run: |
+          python - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          if not os.path.exists('pytest-report.xml'):
+              print('::error title=pytest::no report was written (the run crashed before finishing)')
+              raise SystemExit
+          shown = 0
+          for case in ET.parse('pytest-report.xml').getroot().iter('testcase'):
+              bad = case.find('failure')
+              if bad is None:
+                  bad = case.find('error')
+              if bad is None:
+                  continue
+              shown += 1
+              if shown > 25:
+                  break
+              name = f"{case.get('classname')} {case.get('name')}".replace('%', '%25').replace(':', '%3A').replace(',', '%2C').replace('\n', ' ')
+              msg = ((bad.get('message') or '') + ' ' + (bad.text or '')[-700:]).replace('%', '%25').replace('\r', ' ').replace('\n', '%0A')
+              print(f"::error title={name[:200]}::{msg[:1500]}")
+          PY
+

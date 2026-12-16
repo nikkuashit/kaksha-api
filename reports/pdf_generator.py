@@ -22,7 +22,7 @@ from reportlab.platypus import (
 from reportlab.pdfgen import canvas
 
 from academics.models import Student, StudentMark, Exam, Attendance, AcademicYear
-from kaksha.branding_assets import authority_parts, branding_version, get_logo_image
+from kaksha.branding_assets import authority_parts, branding_version, get_logo_image, get_theme
 from kaksha.pdf_text import safe_para, safe_text
 from .models import ReportCard, ReportCardTemplate
 
@@ -97,7 +97,11 @@ class ReportCardPDFGenerator:
         self.width, self.height = self.page_size
 
         # Theme color, pulled automatically from the school's branding
-        self.theme_color = _get_theme_color()
+        # School theme colour if the school chose one, else the previous default accent.
+        self.theme = get_theme(getattr(self.student, 'organization', None), default=_get_theme_color())
+        self.theme_color = self.theme.primary_hex
+
+        self._stripe = self.theme.tint if self.theme.custom else colors.HexColor('#f7fafc')
 
         # Styles
         self.styles = getSampleStyleSheet()
@@ -111,7 +115,7 @@ class ReportCardPDFGenerator:
             name='SchoolName',
             parent=self.styles['Heading1'],
             fontSize=18,
-            textColor=theme_color,
+            textColor=self.theme.ink if self.theme.custom else theme_color,
             alignment=TA_CENTER,
             spaceAfter=6,
             fontName='Helvetica-Bold'
@@ -145,9 +149,9 @@ class ReportCardPDFGenerator:
             spaceAfter=8,
             fontName='Helvetica-Bold',
             borderWidth=1,
-            borderColor=colors.HexColor('#cbd5e0'),
+            borderColor=self.theme.primary if self.theme.custom else colors.HexColor('#cbd5e0'),
             borderPadding=4,
-            backColor=colors.HexColor('#edf2f7')
+            backColor=self.theme.tint if self.theme.custom else colors.HexColor('#edf2f7')
         ))
 
         self.styles.add(ParagraphStyle(
@@ -259,6 +263,10 @@ class ReportCardPDFGenerator:
 
         elements.append(Paragraph(safe_text(school_name), self.styles['SchoolName']))
         elements.append(Paragraph("ACADEMIC REPORT CARD", self.styles['ReportCardTitle']))
+        if self.theme.custom:
+            from reportlab.platypus import HRFlowable
+            elements.append(HRFlowable(width='100%', thickness=2, color=self.theme.primary,
+                                       spaceBefore=4, spaceAfter=4))
         elements.append(Paragraph(
             f"Academic Year: {safe_text(self.academic_year.name)} | {safe_text(self.report_card.term)}",
             self.styles['StudentInfo']
@@ -286,8 +294,8 @@ class ReportCardPDFGenerator:
             ('TEXTCOLOR', (0, 0), (-1, -1), colors.black),
             ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
-            ('BACKGROUND', (0, 0), (0, -1), colors.HexColor('#f7fafc')),
-            ('BACKGROUND', (2, 0), (2, -1), colors.HexColor('#f7fafc')),
+            ('BACKGROUND', (0, 0), (0, -1), self._stripe),
+            ('BACKGROUND', (2, 0), (2, -1), self._stripe),
             ('LEFTPADDING', (0, 0), (-1, -1), 8),
             ('RIGHTPADDING', (0, 0), (-1, -1), 8),
             ('TOPPADDING', (0, 0), (-1, -1), 6),
@@ -406,13 +414,13 @@ class ReportCardPDFGenerator:
         style = [
             ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
             ('FONTSIZE', (0, 0), (-1, -1), 8),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('TEXTCOLOR', (0, 0), (-1, 0), self.theme.foreground),
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor(self.theme_color)),
             ('ALIGN', (1, 0), (-1, -1), 'CENTER'),
             ('ALIGN', (0, 0), (0, -1), 'LEFT'),
             ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
-            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f7fafc')]),
+            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, self._stripe]),
             ('LEFTPADDING', (0, 0), (-1, -1), 6),
             ('RIGHTPADDING', (0, 0), (-1, -1), 6),
             ('TOPPADDING', (0, 0), (-1, -1), 4),
@@ -446,7 +454,7 @@ class ReportCardPDFGenerator:
             ('FONTSIZE', (0, 0), (-1, -1), 9),
             ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
             ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('TEXTCOLOR', (0, 0), (-1, 0), self.theme.foreground),
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor(self.theme_color)),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
             ('LEFTPADDING', (0, 0), (-1, -1), 8),
@@ -481,7 +489,7 @@ class ReportCardPDFGenerator:
             ('FONTSIZE', (0, 0), (-1, -1), 9),
             ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
             ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('TEXTCOLOR', (0, 0), (-1, 0), self.theme.foreground),
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor(self.theme_color)),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
             ('LEFTPADDING', (0, 0), (-1, -1), 8),

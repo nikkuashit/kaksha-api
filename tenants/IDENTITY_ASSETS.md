@@ -1,8 +1,8 @@
 # School identity assets (logo, cover, signing authorities)
 
 Code: `tenants/views_assets.py`, `serializers_assets.py`, `urls_assets.py`, models in `tenants/models.py`
-(migration `tenants/0006_identity_assets`), image safety in `kaksha/image_upload.py`, PDF helpers in
-`kaksha/branding_assets.py`. Tests: `tests/identity/`.
+(migrations `tenants/0006_identity_assets`, `0007_theme_color`), image safety in `kaksha/image_upload.py`, PDF helpers in
+`kaksha/branding_assets.py`, theme maths `kaksha/theme_color.py`. Tests: `tests/identity/`.
 
 ## Model
 
@@ -10,10 +10,11 @@ Code: `tenants/views_assets.py`, `serializers_assets.py`, `urls_assets.py`, mode
 |---|---|---|
 | Logo | `academics.SchoolSettings.logo` (existing field, every PDF already read it) | PUBLIC path `school/logo/<uuid>.png` |
 | Cover | `tenants.OrganizationBranding.cover` (new, OneToOne org) | PUBLIC path `branding/cover/<uuid>.jpg` |
+| Theme colour | `OrganizationBranding.theme_color` | `#rrggbb` lowercase, null = default navy `#1e3a8a` |
 | Change times | `OrganizationBranding.logo_updated_at / cover_updated_at / updated_by` | |
 | Authority | `tenants.SchoolAuthority` (TenantScoped) | name, designation, `signature` (PRIVATE `signatures/yyyy/mm/<uuid>.png`), `signed_by`, `signed_at`, `consent_confirmed_at`, `is_active`, `uses`, `default_uses` |
 
-`uses` is a list from `report_card, certificate, receipt, id_card` (`id_card` is accepted but unused in v1).
+`uses` is a list from `report_card, certificate, receipt, id_card` (`id_card` is used on the back of ID cards).
 `default_uses` is the subset of `uses` for which the authority is THE default; `is_default` (API) is
 `bool(default_uses)`. Setting a default removes those uses from every other authority of the school, so there
 is at most one default per (organization, use). DELETE only deactivates (`is_active=false`, defaults cleared).
@@ -26,11 +27,13 @@ school. Everything is tenant-scoped (`IsSameTenant` + queryset filter; other sch
 Upload/draw/remove calls share throttle scope `identity_upload` (20/min, env `THROTTLE_IDENTITY_UPLOAD`).
 
 * `GET /tenants/branding/` (public, pre-login): `organization` now also has `logo_url`, `cover_url`
-  (absolute URLs or `null`). Logo/cover are public on purpose; signatures never appear.
-* `GET /tenants/my-organization/`: `organization.logo_url` and `organization.cover_url` added.
-* `GET /tenants/identity/` -> `{logo_url, cover_url, logo_updated_at, cover_updated_at}`
-* `PUT|PATCH /tenants/identity/` multipart with `logo` and/or `cover` -> same body as GET.
-  All files are validated before anything is saved.
+  (absolute URLs or `null`) and `theme_color`, `theme_foreground`. Logo/cover/colour are public on purpose;
+  signatures never appear.
+* `GET /tenants/my-organization/`: `organization.logo_url`, `cover_url`, `theme_color`, `theme_foreground` added.
+* `GET /tenants/identity/` -> `{logo_url, cover_url, logo_updated_at, cover_updated_at, theme_color,
+  theme_foreground, theme_contrast}`
+* `PUT|PATCH /tenants/identity/` multipart (or JSON for the colour) with `logo`, `cover` and/or `theme_color` -> same
+  body as GET. Everything is validated before anything is saved.
 * `DELETE /tenants/identity/?field=logo|cover` -> same body as GET.
 * `GET /tenants/authorities/` -> plain JSON array (not paginated); `?is_active=true|false`
 * `POST /tenants/authorities/` `{"name","designation","uses":[...],"is_default":true}` -> 201
@@ -52,6 +55,27 @@ school; it is returned only to `school_admin` (never raw storage paths, never to
 which only see `has_signature`). Re-fetch rather than cache it.
 
 Errors are `400 {"detail": "<message>"}`: wrong type, too large, bomb, blank signature, missing consent, ...
+
+## Theme colour
+
+`theme_color` is `'#RRGGBB'` or `null` (default brand navy). `theme_foreground` (`#ffffff` or `#0f172a`) is whichever
+has the better WCAG contrast on it; `theme_contrast` is that ratio. With no colour chosen, `theme_color` is `null`
+and foreground/contrast describe the default navy. Write `theme_color`: `""`/`null` resets. Strict `^#[0-9a-fA-F]{6}$`
+(no trimming; stored lowercase). Rejected with `400 {"detail"}`: bad format; luminance above 0.85
+("This colour is too light for text on it. Pick a darker colour."); luminance below 0.01 (too dark); contrast below 3.0
+against the best foreground. Writes are `school_admin` only and audited as `identity_theme_color_update`
+(extra: `{"field": "theme_color"}`, never the value; unchanged values write nothing). All maths and validation live in
+the pure module `kaksha/theme_color.py`.
+
+PDFs use `kaksha.branding_assets.get_theme(org, default=...)` -> `.primary .foreground .tint .dark .ink` (reportlab
+colours; `*_hex` strings; `.custom` = the school chose a colour). `default` is each document's previous accent, so
+a school that has not chosen a colour sees no change at all. `.ink` is the colour when readable as text on white, else
+a darker shade (a yellow theme gives dark-yellow headings and a yellow header band with dark text). Text on a band
+always uses `.foreground`. Used by: student certificates (page border, header/footer rules, headings, label tint),
+TC/CC (border, rule, title, table tint), ID cards (header band, name accent, bottom strip, back-of-card band),
+report cards generic + CBSE/ICSE/State (header rule, section headers, table header rows, stripes) and fee receipts
+(header band, rule, label tint). Semantic colours (red DUPLICATE / CANCELLED / REVOKED) are unchanged. The theme is
+part of `branding_version`, so cached report cards re-render on a colour change.
 
 ## Image safety rules (`kaksha/image_upload.py`)
 
@@ -77,12 +101,27 @@ replaces `ReceiptTemplate.signatory_*` only when one exists), student certificat
 template's principal/head signature line), compliance TC/CC (logo + authority). ID cards: not wired (no logo
 spot in the layout).
 
-Report card downloads are cached; the cached file name now carries `_b<branding_version>` so a new logo or any
-authority/signature change forces a re-render. Issued student certificates keep their existing cached file.
+Report card downloads are cached; the cached file name carries `_b<branding_version>` so a new logo, theme colour or
+any authority/signature change forces a re-render. `branding_version` is a 10 hex char hash (file names are length
+limited) of: logo/settings update time, newest authority update, authority count, theme colour.
+
+### Issued certificates follow the CURRENT branding (decision)
+
+Student certificate downloads always show the school's current logo, `certificate` signing authority and theme.
+Only the presentation changes; the certificate itself (number, student, dates, text, `content_data`,
+`rendered_content`, verification code and QR) is read from the immutable issued record and never edited, and the
+public verification endpoint is untouched. Mechanics (`student_certificates/pdf_generator.get_current_pdf`): the PDF
+is cached as `<number>_b<token>.pdf` where token = `branding_version` (+ `x` once revoked). On a token mismatch (or a
+legacy un-versioned file) it renders again into a NEW file, writes only the `pdf_file` cache pointer (`update`, so
+`updated_at` and all issued fields stay as issued), then deletes the superseded file; if rendering fails the old file
+and pointer are kept and the download returns 500. A re-render of an existing file writes audit `certificate_rerendered`
+(extra `{"count": 1}`); the first render does not. Revoked certificates are stamped REVOKED on every render (and a
+revocation itself triggers a re-render); TC/CC are not cached (rendered on every request) and keep their CANCELLED stamp.
 Authority name/designation go through `kaksha.pdf_text.safe_text`.
 
 ## Audit
 
 `identity_logo_upload`, `identity_cover_upload`, `identity_logo_remove`, `identity_cover_remove`,
-`authority_create`, `authority_update`, `authority_deactivate`, `authority_signature_capture`
+`identity_theme_color_update`, `certificate_rerendered`, `authority_create`, `authority_update`,
+`authority_deactivate`, `authority_signature_capture`
 (extra: field, authority_id, source `upload|drawn`, byte size; never image content).

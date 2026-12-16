@@ -320,6 +320,8 @@ class OrganizationBranding(models.Model):
     cover = models.ImageField(upload_to='branding/cover/', null=True, blank=True)
     logo_updated_at = models.DateTimeField(null=True, blank=True)
     cover_updated_at = models.DateTimeField(null=True, blank=True)
+    # School theme colour '#RRGGBB' (lowercase); null = default brand navy. Validated by kaksha.theme_color.
+    theme_color = models.CharField(max_length=7, null=True, blank=True)
     updated_by = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     updated_at = models.DateTimeField(auto_now=True)
 

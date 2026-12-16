@@ -44,7 +44,8 @@ def test_upload_logo_and_cover_reencoded(org_a, make_client, media):
 def test_get_identity_empty(org_a, make_client):
     r = make_client(org_a, 'school_staff').get(URL)
     assert r.status_code == 200
-    assert r.json() == {'logo_url': None, 'cover_url': None, 'logo_updated_at': None, 'cover_updated_at': None}
+    assert r.json() == {'logo_url': None, 'cover_url': None, 'logo_updated_at': None, 'cover_updated_at': None,
+                        'theme_color': None, 'theme_foreground': '#ffffff', 'theme_contrast': 10.36}
 
 
 def test_patch_single_field_keeps_other(org_a, make_client):
@@ -192,7 +193,7 @@ def test_public_branding_has_logo_and_cover_not_signatures(org_a, make_client, a
     assert r.status_code == 200
     org = r.json()['organization']
     assert org['logo_url'].startswith('http://testserver/media/') and org['cover_url'].startswith('http://testserver/media/')
-    assert set(org) == {'slug', 'name', 'location', 'logo_url', 'cover_url'}
+    assert set(org) == {'slug', 'name', 'location', 'logo_url', 'cover_url', 'theme_color', 'theme_foreground'}
     assert 'signature' not in r.content.decode().lower() and '/files/' not in r.content.decode()
 
 

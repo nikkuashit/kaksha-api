@@ -46,6 +46,9 @@ class CertificatePDFGenerator:
         self.template = certificate.template
         self.student = certificate.student
         self.width, self.height = A4
+        from kaksha.branding_assets import get_theme
+        # Current school theme (default = the original navy, so unset schools look as before).
+        self.theme = get_theme(self._organization, default='#1a365d')
         self.styles = getSampleStyleSheet()
         self._setup_custom_styles()
 
@@ -56,7 +59,7 @@ class CertificatePDFGenerator:
             name='CertTitle',
             parent=self.styles['Heading1'],
             fontSize=24,
-            textColor=colors.HexColor('#1a365d'),
+            textColor=self.theme.ink,
             spaceAfter=12,
             alignment=TA_CENTER,
             fontName='Helvetica-Bold'
@@ -67,7 +70,7 @@ class CertificatePDFGenerator:
             name='CertType',
             parent=self.styles['Heading2'],
             fontSize=18,
-            textColor=colors.HexColor('#2d3748'),
+            textColor=self.theme.ink if self.theme.custom else colors.HexColor('#2d3748'),
             spaceAfter=20,
             alignment=TA_CENTER,
             fontName='Helvetica-Bold'
@@ -109,7 +112,7 @@ class CertificatePDFGenerator:
 
         # School name
         canvas.setFont('Helvetica-Bold', 16)
-        canvas.setFillColor(colors.HexColor('#1a365d'))
+        canvas.setFillColor(self.theme.ink)
         canvas.drawCentredString(self.width / 2, self.height - 1.5 * inch, get_school_name(self._organization))
 
         canvas.setFont('Helvetica', 10)
@@ -127,9 +130,18 @@ class CertificatePDFGenerator:
                 except Exception:
                     logger.warning("Could not draw school logo on certificate")
 
+        # Page border + header rule in the school colour (only when the school chose one)
+        if self.theme.custom:
+            canvas.setStrokeColor(self.theme.primary)
+            canvas.setLineWidth(2)
+            canvas.rect(0.45 * inch, 0.45 * inch, self.width - 0.9 * inch, self.height - 0.9 * inch,
+                        stroke=1, fill=0)
+            canvas.setLineWidth(0.5)
+            canvas.rect(0.55 * inch, 0.55 * inch, self.width - 1.1 * inch, self.height - 1.1 * inch,
+                        stroke=1, fill=0)
         # Horizontal line
-        canvas.setStrokeColor(colors.HexColor('#cbd5e0'))
-        canvas.setLineWidth(1)
+        canvas.setStrokeColor(self.theme.primary if self.theme.custom else colors.HexColor('#cbd5e0'))
+        canvas.setLineWidth(1.5 if self.theme.custom else 1)
         canvas.line(1 * inch, self.height - 2 * inch, self.width - 1 * inch, self.height - 2 * inch)
 
         canvas.restoreState()
@@ -139,8 +151,8 @@ class CertificatePDFGenerator:
         canvas.saveState()
 
         # Horizontal line
-        canvas.setStrokeColor(colors.HexColor('#cbd5e0'))
-        canvas.setLineWidth(1)
+        canvas.setStrokeColor(self.theme.primary if self.theme.custom else colors.HexColor('#cbd5e0'))
+        canvas.setLineWidth(1.5 if self.theme.custom else 1)
         canvas.line(1 * inch, 1.5 * inch, self.width - 1 * inch, 1.5 * inch)
 
         # Verification text
@@ -161,6 +173,14 @@ class CertificatePDFGenerator:
             1 * inch,
             f"Issued on: {self.certificate.issued_date.strftime('%d %B, %Y')}"
         )
+
+        # Revoked certificates always carry their marking (the issued record itself is untouched).
+        if not self.certificate.is_valid:
+            canvas.setFillColor(colors.Color(0.8, 0.1, 0.1, alpha=0.25))
+            canvas.setFont('Helvetica-Bold', 90)
+            canvas.translate(self.width / 2, self.height / 2)
+            canvas.rotate(35)
+            canvas.drawCentredString(0, 0, 'REVOKED')
 
         canvas.restoreState()
 
@@ -209,7 +229,8 @@ class CertificatePDFGenerator:
             ('ALIGN', (1, 0), (1, -1), 'LEFT'),
             ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
             ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
-        ]))
+        ] + ([('BACKGROUND', (0, 0), (0, -1), self.theme.tint),
+              ('LINEBELOW', (0, -1), (-1, -1), 1, self.theme.primary)] if self.theme.custom else [])))
         story.append(student_table)
         story.append(Spacer(1, 0.3 * inch))
 
@@ -361,3 +382,66 @@ def generate_certificate_pdf(certificate):
     """
     generator = CertificatePDFGenerator(certificate)
     return generator.generate()
+
+
+def certificate_render_token(certificate):
+    """Cache key of the CURRENT look of a certificate: school logo/authorities/theme + validity.
+
+    Only presentation is keyed. Certificate content (number, student, dates, text, QR) is frozen
+    on the record and never part of the key."""
+    from kaksha.branding_assets import branding_version
+    org = getattr(certificate.student, 'organization', None)
+    return f"{branding_version(org)}{'' if certificate.is_valid else 'x'}"
+
+
+def _cached_token(name):
+    import re
+    m = re.search(r'_b([0-9a-f]{10}x?)(?:_[A-Za-z0-9]+)?\.pdf$', name or '')
+    return m.group(1) if m else None
+
+
+def get_current_pdf(certificate, request=None):
+    """PDF bytes of an issued certificate in the school's CURRENT branding.
+
+    The rendered file is cached under `<number>_b<token>.pdf`. When the token no longer matches
+    (new logo, signature authority, theme colour, or revocation) the PDF is re-rendered into a NEW
+    file; the old file is removed only after the new one is saved. The certificate's content is
+    never modified: only the `pdf_file` pointer (a cache) is updated, via update_fields.
+    Returns (bytes, rerendered: bool). Raises on render failure (the old file stays).
+    """
+    import os
+    from django.core.files.base import ContentFile
+    from django.utils.text import get_valid_filename
+
+    token = certificate_render_token(certificate)
+    current = certificate.pdf_file.name if certificate.pdf_file else ''
+    if current and _cached_token(current) == token:
+        try:
+            with certificate.pdf_file.storage.open(current, 'rb') as fh:
+                return fh.read(), False
+        except Exception:
+            logger.warning('Cached certificate PDF unreadable, re-rendering')
+    pdf_bytes = generate_certificate_pdf(certificate)
+    had_previous = bool(current)
+    old_name, storage = current, certificate.pdf_file.storage
+    base = get_valid_filename(certificate.certificate_number) or str(certificate.pk)
+    # Keep the token inside the field's max_length (a truncated name would lose it and re-render forever)
+    field = type(certificate)._meta.get_field('pdf_file')
+    room = field.max_length - len(field.upload_to.replace('%Y', '0000').replace('%m', '00')) - len(f'_b{token}.pdf') - 10
+    base = base[:max(room, 8)]
+    certificate.pdf_file.save(f'{base}_b{token}.pdf', ContentFile(pdf_bytes), save=False)
+    # Only the cache pointer is written; updated_at and all issued content stay as issued.
+    type(certificate).objects.filter(pk=certificate.pk).update(pdf_file=certificate.pdf_file.name)
+    if old_name and old_name != certificate.pdf_file.name:
+        try:
+            storage.delete(old_name)
+        except Exception:
+            logger.warning('Could not remove superseded certificate PDF')
+    if had_previous:
+        try:
+            from tenants.audit import record_audit
+            record_audit(request, getattr(certificate.student, 'organization', None),
+                         'certificate_rerendered', certificate, extra={'count': 1})
+        except Exception:
+            logger.warning('Could not audit certificate re-render')
+    return pdf_bytes, had_previous

@@ -236,6 +236,9 @@ def render_pdf(request, cert):
     c = canvas.Canvas(buf, pagesize=A4)
     w, h = A4
     ink = colors.HexColor('#2d3748')
+    from kaksha.branding_assets import get_theme
+    theme = get_theme(org, default='#2d3748')     # unset => the original slate look
+    head_ink = theme.ink                          # school name / title colour (readable on white)
 
     # Letterhead
     y = h - 0.8 * inch
@@ -247,22 +250,29 @@ def render_pdf(request, cert):
                         preserveAspectRatio=True, mask='auto')
         except Exception:
             pass
-    c.setFillColor(ink)
+    c.setFillColor(head_ink)
     c.setFont('Helvetica-Bold', 18)
     c.drawCentredString(w / 2, y - 0.1 * inch, get_school_name(org))
+    c.setFillColor(ink)
     c.setFont('Helvetica', 9)
     line = y - 0.3 * inch
     for text in [ss.address if ss else '', ' | '.join(x for x in [ss.phone if ss else '', ss.email if ss else ''] if x)]:
         if text:
             c.drawCentredString(w / 2, line, text.replace('\n', ', ')[:110])
             line -= 0.17 * inch
-    c.setStrokeColor(ink)
+    if theme.custom:    # page border in the school colour
+        c.setStrokeColor(theme.primary)
+        c.setLineWidth(2)
+        c.rect(0.4 * inch, 0.4 * inch, w - 0.8 * inch, h - 0.8 * inch, stroke=1, fill=0)
+    c.setStrokeColor(theme.primary)
     c.setLineWidth(1.2)
     c.line(0.8 * inch, h - 1.75 * inch, w - 0.8 * inch, h - 1.75 * inch)
 
     title = 'TRANSFER CERTIFICATE' if cert.cert_type == 'tc' else 'CHARACTER CERTIFICATE'
+    c.setFillColor(head_ink)
     c.setFont('Helvetica-Bold', 15)
     c.drawCentredString(w / 2, h - 2.2 * inch, title)
+    c.setFillColor(ink)
     if cert.is_duplicate:
         c.setFillColor(colors.HexColor('#c53030'))
         c.setFont('Helvetica-Bold', 11)
@@ -288,7 +298,8 @@ def render_pdf(request, cert):
         ]
         data = [[Paragraph(f'<b>{k}</b>', body), Paragraph(v, body)] for k, v in rows]
         t = Table(data, colWidths=[2.2 * inch, 4.4 * inch])
-        t.setStyle(TableStyle([('GRID', (0, 0), (-1, -1), 0.4, colors.grey), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE')]))
+        t.setStyle(TableStyle([('GRID', (0, 0), (-1, -1), 0.4, colors.grey), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE')]
+                              + ([('BACKGROUND', (0, 0), (0, -1), theme.tint)] if theme.custom else [])))
         flow = [Paragraph('This is to certify that the particulars given below are correct as per the school records.', body),
                 Spacer(1, 0.2 * inch), t]
     else:

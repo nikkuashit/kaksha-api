@@ -183,6 +183,8 @@ class MyOrganizationView(APIView):
         org_data = OrganizationSerializer(organization).data
         org_data['logo_url'] = identity['logo_url']
         org_data['cover_url'] = identity['cover_url']
+        org_data['theme_color'] = identity['theme_color']
+        org_data['theme_foreground'] = identity['theme_foreground']
         data = {
             'organization': org_data,
             'features': {key: organization_has_feature(organization, key) for key in FEATURE_KEYS},
@@ -223,6 +225,9 @@ class BrandingView(APIView):
                 # Logo and cover are intentionally public (login page). Never signatures.
                 'logo_url': identity['logo_url'],
                 'cover_url': identity['cover_url'],
+                # Brand colour so the login page can be themed before sign-in (null = default).
+                'theme_color': identity['theme_color'],
+                'theme_foreground': identity['theme_foreground'],
             },
         })
 

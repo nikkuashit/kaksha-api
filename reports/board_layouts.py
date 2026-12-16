@@ -105,9 +105,12 @@ class _Ctx:
         self.board = gen.board
         self.font = get_devanagari_font() if gen.language == 'en_hi' else None
         self.theme = colors.HexColor(gen.theme_color)
+        self.stripe = gen.theme.tint if gen.theme.custom else colors.HexColor('#f7fafc')
+        self.total_bg = gen.theme.tint if gen.theme.custom else colors.HexColor('#edf2f7')
         self.cell = ParagraphStyle('bcCell', fontName='Helvetica', fontSize=8, leading=10)
         self.cell_c = ParagraphStyle('bcCellC', parent=self.cell, alignment=TA_CENTER)
-        self.head = ParagraphStyle('bcHead', parent=self.cell_c, fontName='Helvetica-Bold', textColor=colors.white)
+        self.head = ParagraphStyle('bcHead', parent=self.cell_c, fontName='Helvetica-Bold',
+                          textColor=gen.theme.foreground)
         self.bold = ParagraphStyle('bcBold', parent=self.cell, fontName='Helvetica-Bold')
 
     @property
@@ -213,6 +216,9 @@ def _header_block(ctx):
     out.append(Paragraph(
         f'{ctx.label("academic_year")}: {escape(gen.academic_year.name)} | {escape(gen.report_card.term)}',
         gen.styles['StudentInfo']))
+    if gen.theme.custom:
+        from reportlab.platypus import HRFlowable
+        out.append(HRFlowable(width='100%', thickness=2, color=gen.theme.primary, spaceBefore=4, spaceAfter=4))
     return out
 
 
@@ -293,8 +299,8 @@ def _scholastic_table(ctx, exam_types, subjects):
         rows.append(tail)
     t = Table(rows, repeatRows=1)
     t.setStyle(TableStyle(_style(ctx) + [
-        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#edf2f7')),
-        ('ROWBACKGROUNDS', (0, 1), (-1, -2), [colors.white, colors.HexColor('#f7fafc')]),
+        ('BACKGROUND', (0, -1), (-1, -1), ctx.total_bg),
+        ('ROWBACKGROUNDS', (0, 1), (-1, -2), [colors.white, ctx.stripe]),
     ]))
     out.append(t)
     out.append(Spacer(1, 0.04 * inch))
