@@ -10,6 +10,7 @@ import logging
 import uuid
 
 from django.conf import settings
+from django.core.exceptions import RequestDataTooBig, TooManyFieldsSent
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import status
 from rest_framework.response import Response
@@ -26,6 +27,14 @@ def api_exception_handler(exc, context):
     if isinstance(exc, DjangoValidationError):
         messages = exc.message_dict if hasattr(exc, "error_dict") else exc.messages
         return Response({"detail": messages}, status=status.HTTP_400_BAD_REQUEST)
+
+    # A request body over DATA_UPLOAD_MAX_MEMORY_SIZE (or with too many fields) is the client's doing. Newer
+    # DRF/Django versions let this escape unhandled, which used to surface as a 500.
+    if isinstance(exc, (RequestDataTooBig, TooManyFieldsSent)):
+        return Response(
+            {"detail": "The request is too large. Send a smaller file or less data."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     response = drf_exception_handler(exc, context)
     if response is not None:
