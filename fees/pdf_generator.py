@@ -142,12 +142,16 @@ def render_receipt(ctx, organization, template=None):
                 logo = template.logo.path
         except Exception:
             logo = None
-    logo = logo or _logo_path(organization)
     if logo:
         try:
             story.append(Image(logo, width=20 * mm, height=20 * mm, kind='proportional'))
         except Exception:
-            pass
+            logo = None
+    if not logo:
+        from kaksha.branding_assets import get_logo_image
+        identity_logo = get_logo_image(organization, 20 * mm, 20 * mm)
+        if identity_logo is not None:
+            story.append(identity_logo)
     story.append(Paragraph(safe_text(get_school_name(organization)), title))
     if template is not None and template.header_text:
         for line in template.header_text.splitlines():
@@ -165,7 +169,12 @@ def render_receipt(ctx, organization, template=None):
         ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
     ]))
     story += [table, Spacer(1, 12 * mm)]
-    if template is not None and template.signatory_name:
+    from kaksha.branding_assets import authority_block
+    authority = authority_block(organization, 'receipt', 60 * mm)
+    if authority is not None:
+        # The school's signing authority replaces the template's typed signatory.
+        story += [Spacer(1, 4 * mm), authority, Spacer(1, 4 * mm)]
+    elif template is not None and template.signatory_name:
         sig = template.signatory_name
         if template.signatory_title:
             sig += f', {template.signatory_title}'

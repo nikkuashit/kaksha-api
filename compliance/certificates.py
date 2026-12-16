@@ -239,9 +239,11 @@ def render_pdf(request, cert):
 
     # Letterhead
     y = h - 0.8 * inch
-    if ss and ss.logo:
+    from kaksha.branding_assets import authority_block, get_logo_path
+    logo_path = get_logo_path(org)
+    if logo_path:
         try:
-            c.drawImage(ss.logo.path, 0.8 * inch, y - 0.7 * inch, width=0.8 * inch, height=0.8 * inch,
+            c.drawImage(logo_path, 0.8 * inch, y - 0.7 * inch, width=0.8 * inch, height=0.8 * inch,
                         preserveAspectRatio=True, mask='auto')
         except Exception:
             pass
@@ -307,8 +309,14 @@ def render_pdf(request, cert):
     c.setFont('Helvetica', 7)
     c.drawString(0.8 * inch, 1.05 * inch, 'Scan to verify this certificate')
     c.setFont('Helvetica', 10)
-    c.line(w - 3.2 * inch, 1.5 * inch, w - 0.8 * inch, 1.5 * inch)
-    c.drawCentredString(w - 2.0 * inch, 1.3 * inch, 'Principal')
+    block = authority_block(org, 'certificate', 2.4 * inch)
+    if block is not None:
+        # Signature image above the rule, then name + designation (replaces the blank line).
+        bw, bh = block.wrapOn(c, 2.4 * inch, 2 * inch)
+        block.drawOn(c, w - 0.8 * inch - bw, 1.2 * inch)
+    else:
+        c.line(w - 3.2 * inch, 1.5 * inch, w - 0.8 * inch, 1.5 * inch)
+        c.drawCentredString(w - 2.0 * inch, 1.3 * inch, 'Principal')
 
     if cert.status == 'cancelled':
         c.saveState()

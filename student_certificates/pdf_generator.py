@@ -116,6 +116,17 @@ class CertificatePDFGenerator:
         canvas.setFillColor(colors.HexColor('#4a5568'))
         canvas.drawCentredString(self.width / 2, self.height - 1.8 * inch, get_school_location(self._organization))
 
+        # School logo (identity asset), left of the school name
+        if getattr(self.template, 'include_school_logo', True):
+            from kaksha.branding_assets import get_logo_path
+            logo_path = get_logo_path(self._organization)
+            if logo_path:
+                try:
+                    canvas.drawImage(logo_path, 1 * inch, self.height - 1.9 * inch, width=0.8 * inch,
+                                     height=0.8 * inch, preserveAspectRatio=True, mask='auto', anchor='sw')
+                except Exception:
+                    logger.warning("Could not draw school logo on certificate")
+
         # Horizontal line
         canvas.setStrokeColor(colors.HexColor('#cbd5e0'))
         canvas.setLineWidth(1)
@@ -208,18 +219,27 @@ class CertificatePDFGenerator:
             story.append(markup_paragraph(footer, self.styles['CertBody']))
             story.append(Spacer(1, 0.3 * inch))
 
-        # Signatures
-        if self.template.signature_lines:
+        # Signatures. The school's certificate signing authority (if any) replaces the
+        # template's principal/head line; other template lines (class teacher, ...) stay.
+        from kaksha.branding_assets import authority_block
+        sig_lines = list(self.template.signature_lines or [])
+        block = authority_block(self._organization, 'certificate', 2.4 * inch)
+        if block is not None:
+            sig_lines = [sig for sig in sig_lines
+                         if not any(k in f"{sig.get('title', '')}".lower()
+                                    for k in ('principal', 'head master', 'headmaster', 'head mistress',
+                                              'headmistress', 'head of school'))]
+        if sig_lines:
             story.append(Spacer(1, 0.5 * inch))
             sig_data = []
-            for sig in self.template.signature_lines:
+            for sig in sig_lines:
                 sig_data.append([
                     '',  # Placeholder for signature
                     Paragraph(f"<b>{safe_text(sig.get('name', ''))}</b><br/>{safe_text(sig.get('title', ''))}",
                               self.styles['Normal'])
                 ])
 
-            sig_table = Table(sig_data, colWidths=[2 * inch] * len(self.template.signature_lines))
+            sig_table = Table(sig_data, colWidths=[2 * inch] * len(sig_lines))
             sig_table.setStyle(TableStyle([
                 ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
                 ('VALIGN', (0, 0), (-1, -1), 'TOP'),
@@ -227,6 +247,10 @@ class CertificatePDFGenerator:
                 ('TOPPADDING', (0, 0), (-1, -1), 5),
             ]))
             story.append(sig_table)
+        if block is not None:
+            block.hAlign = 'RIGHT'
+            story.append(Spacer(1, 0.3 * inch))
+            story.append(block)
 
         # QR Code (if enabled)
         if self.template.include_qr_code and self.certificate.qr_code_image:

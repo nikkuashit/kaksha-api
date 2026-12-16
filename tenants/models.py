@@ -308,6 +308,71 @@ class School(TimeStampedModel):
 
 
 # ==============================================================================
+# IDENTITY ASSETS (logo / cover / signing authorities) - see tenants/IDENTITY_ASSETS.md
+# ==============================================================================
+
+class OrganizationBranding(models.Model):
+    """Per-school identity extras. The LOGO lives in academics.SchoolSettings.logo (the field
+    every PDF already reads); this row adds the login-page COVER image and change timestamps."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.OneToOneField(Organization, on_delete=models.CASCADE, related_name='branding')
+    # 'branding/' is a PUBLIC media prefix: the cover appears on the pre-login page.
+    cover = models.ImageField(upload_to='branding/cover/', null=True, blank=True)
+    logo_updated_at = models.DateTimeField(null=True, blank=True)
+    cover_updated_at = models.DateTimeField(null=True, blank=True)
+    updated_by = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'Branding of {self.organization_id}'
+
+
+def _authority_signature_upload(instance, filename):
+    from kaksha.private_files import private_upload_path
+    return private_upload_path('signatures')(instance, filename)
+
+
+class SchoolAuthority(TenantScopedModel):
+    """A person who signs school documents (principal, ...). The signature image is PRIVATE
+    storage (never under a public media prefix) and only reachable via signed, short-lived URLs."""
+    USE_REPORT_CARD = 'report_card'
+    USE_CERTIFICATE = 'certificate'
+    USE_RECEIPT = 'receipt'
+    USE_ID_CARD = 'id_card'
+    USE_CHOICES = (USE_REPORT_CARD, USE_CERTIFICATE, USE_RECEIPT, USE_ID_CARD)
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120)
+    designation = models.CharField(max_length=120, blank=True)
+    signature = models.ImageField(upload_to=_authority_signature_upload, null=True, blank=True, max_length=255)
+    signed_by = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    signed_at = models.DateTimeField(null=True, blank=True)
+    consent_confirmed_at = models.DateTimeField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    uses = models.JSONField(default=list, blank=True)
+    # The uses for which this authority is THE default. At most one authority per
+    # (organization, use) has a use in its default_uses; `is_default` is derived.
+    default_uses = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-is_active', 'created_at']
+        indexes = [models.Index(fields=['organization', 'is_active'])]
+
+    @property
+    def is_default(self):
+        return bool(self.default_uses)
+
+    @property
+    def has_signature(self):
+        return bool(self.signature)
+
+    def __str__(self):
+        return f'{self.name} ({self.designation})' if self.designation else self.name
+
+
+# ==============================================================================
 # BILLING
 # ==============================================================================
 

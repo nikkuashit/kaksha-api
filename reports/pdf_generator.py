@@ -22,6 +22,7 @@ from reportlab.platypus import (
 from reportlab.pdfgen import canvas
 
 from academics.models import Student, StudentMark, Exam, Attendance, AcademicYear
+from kaksha.branding_assets import authority_parts, branding_version, get_logo_image
 from kaksha.pdf_text import safe_para, safe_text
 from .models import ReportCard, ReportCardTemplate
 
@@ -40,6 +41,11 @@ def _get_theme_color(default='#2d3748'):
     except Exception:
         pass
     return default
+
+
+def branding_tag(report_card):
+    """Version of the school's logo/signatures, for cached-PDF keys."""
+    return branding_version(getattr(report_card.student, 'organization', None))
 
 
 def resolve_board_language(report_card, board=None, language=None):
@@ -243,15 +249,13 @@ class ReportCardPDFGenerator:
             school_settings = None
         school_name = school_settings.school_name if school_settings else "School Name"
 
-        # Logo
-        if self.template.show_school_logo and school_settings and school_settings.logo:
-            try:
-                logo = Image(school_settings.logo.path, width=0.9*inch, height=0.9*inch)
+        # Logo (school identity logo)
+        if self.template.show_school_logo:
+            logo = get_logo_image(getattr(self.student, 'organization', None), 0.9*inch, 0.9*inch)
+            if logo is not None:
                 logo.hAlign = 'CENTER'
                 elements.append(logo)
                 elements.append(Spacer(1, 0.05*inch))
-            except Exception:
-                pass
 
         elements.append(Paragraph(safe_text(school_name), self.styles['SchoolName']))
         elements.append(Paragraph("ACADEMIC REPORT CARD", self.styles['ReportCardTitle']))
@@ -508,9 +512,14 @@ class ReportCardPDFGenerator:
         """Build signature section."""
         elements = []
 
-        # Principal signature image, if configured and enabled
+        # Principal: the school's signing authority for report cards; else the template's own
+        # signature image (legacy); else a blank line.
         principal_cell = '_________________'
-        if self.template.show_principal_signature and self.template.principal_signature:
+        principal_label = 'Principal'
+        parts = authority_parts(getattr(self.student, 'organization', None), 'report_card', 2.1*inch)
+        if parts is not None:
+            principal_cell, principal_label = parts
+        elif self.template.show_principal_signature and self.template.principal_signature:
             try:
                 sig_image = Image(
                     self.template.principal_signature.path,
@@ -524,7 +533,7 @@ class ReportCardPDFGenerator:
         # Create signature table
         data = [
             ['_________________', '_________________', principal_cell],
-            ['Class Teacher', 'Parent/Guardian', 'Principal']
+            ['Class Teacher', 'Parent/Guardian', principal_label]
         ]
 
         table = Table(data, colWidths=[2.3*inch, 2.3*inch, 2.3*inch])
@@ -533,12 +542,12 @@ class ReportCardPDFGenerator:
             ('FONTSIZE', (0, 0), (-1, -1), 9),
             ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
             ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('VALIGN', (0, 0), (-1, 0), 'BOTTOM'),
             ('TOPPADDING', (0, 0), (-1, 0), 20),
             ('BOTTOMPADDING', (0, 1), (-1, 1), 6),
         ]))
 
-        elements.append(Spacer(1, 0.3*inch))
-        elements.append(table)
+        elements.append(KeepTogether([Spacer(1, 0.3*inch), table]))
 
         return elements
 

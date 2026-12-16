@@ -358,6 +358,7 @@ REST_FRAMEWORK = {
         "import_commit": config("THROTTLE_IMPORT_COMMIT", default="60/min"),
         "report_export": config("THROTTLE_REPORT_EXPORT", default="20/min"),
         "onboarding_upload": config("THROTTLE_ONBOARDING_UPLOAD", default="20/min"),
+        "identity_upload": config("THROTTLE_IDENTITY_UPLOAD", default="20/min"),
     },
 }
 

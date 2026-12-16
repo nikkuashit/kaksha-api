@@ -176,9 +176,15 @@ class MyOrganizationView(APIView):
         if organization is None:
             return Response({'detail': 'No organization resolved for this request.'}, status=404)
 
+        from .views_assets import public_identity
+
         group = organization.group
+        identity = public_identity(request, organization)
+        org_data = OrganizationSerializer(organization).data
+        org_data['logo_url'] = identity['logo_url']
+        org_data['cover_url'] = identity['cover_url']
         data = {
-            'organization': OrganizationSerializer(organization).data,
+            'organization': org_data,
             'features': {key: organization_has_feature(organization, key) for key in FEATURE_KEYS},
             'pricing': _pricing_response_for(organization),
             'group': {'id': str(group.id), 'name': group.name, 'slug': group.slug} if group else None,
@@ -204,13 +210,19 @@ class BrandingView(APIView):
     def get(self, request):
         from .branding import PRODUCT_NAME, get_school_name, get_school_location
 
+        from .views_assets import public_identity
+
         organization = getattr(request, 'organization', None)
+        identity = public_identity(request, organization) if organization is not None else None
         return Response({
             'product_name': PRODUCT_NAME,
             'organization': None if organization is None else {
                 'slug': organization.slug,
                 'name': get_school_name(organization),
                 'location': get_school_location(organization),
+                # Logo and cover are intentionally public (login page). Never signatures.
+                'logo_url': identity['logo_url'],
+                'cover_url': identity['cover_url'],
             },
         })
 

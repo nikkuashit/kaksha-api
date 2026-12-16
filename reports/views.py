@@ -1640,14 +1640,18 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
         # The cached copy is only valid for the board/language it was rendered
         # in; the tag is part of the stored file name so a settings change
         # (board or language) triggers a fresh render.
-        from .pdf_generator import ReportCardPDFGenerator, resolve_board_language
+        # The school's logo/signature version is part of the key too, so a new logo or
+        # signature never serves a stale PDF.
+        from .pdf_generator import ReportCardPDFGenerator, branding_tag, resolve_board_language
         eff_board, eff_lang = resolve_board_language(report_card)
         tag = f'_{eff_board}_{eff_lang}.pdf'
-        if not report_card.pdf_file or not report_card.pdf_file.name.endswith(tag):
+        version = f'_b{branding_tag(report_card)}'
+        cached = report_card.pdf_file.name if report_card.pdf_file else ''
+        if not cached or not cached.endswith(tag) or f'{version}_' not in cached:
             generator = ReportCardPDFGenerator(report_card, report_card.template, eff_board, eff_lang)
             rendered = generator.generate()
             from django.core.files.base import ContentFile
-            report_card.pdf_file.save(f'report_card_{report_card.id}{tag}', ContentFile(rendered.read()), save=True)
+            report_card.pdf_file.save(f'report_card_{report_card.id}{version}{tag}', ContentFile(rendered.read()), save=True)
 
         report_card.pdf_file.open('rb')
         try:

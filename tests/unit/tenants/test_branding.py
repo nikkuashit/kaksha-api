@@ -76,6 +76,7 @@ class TestBrandingEndpoint:
         assert response.data['product_name'] == 'Kaksha'
         assert response.data['organization'] == {
             'slug': 'springfield', 'name': 'Springfield High', 'location': 'Korba',
+            'logo_url': None, 'cover_url': None,   # additive identity fields (tenants/IDENTITY_ASSETS.md)
         }
 
     def test_no_tenant_returns_null_organization(self, settings):

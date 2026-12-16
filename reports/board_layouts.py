@@ -18,7 +18,9 @@ from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
-from reportlab.platypus import Image, Paragraph, Spacer, Table, TableStyle
+from reportlab.platypus import Image, KeepTogether, Paragraph, Spacer, Table, TableStyle
+
+from kaksha.branding_assets import authority_parts, get_logo_image
 
 from .fonts import get_devanagari_font
 
@@ -193,19 +195,15 @@ def _totals(cells):
 
 
 def _header_block(ctx):
-    from academics.models import SchoolSettings
     from tenants.branding import get_school_name
     gen = ctx.gen
     org = getattr(gen.student, 'organization', None)
     out = []
-    ss = SchoolSettings.all_objects.filter(organization=org).first() if org else None
-    if gen.template.show_school_logo and ss and ss.logo:
-        try:
-            logo = Image(ss.logo.path, width=0.8 * inch, height=0.8 * inch)
+    if gen.template.show_school_logo:
+        logo = get_logo_image(org, 0.8 * inch, 0.8 * inch)
+        if logo is not None:
             logo.hAlign = 'CENTER'
             out.append(logo)
-        except Exception:
-            pass
     out.append(Paragraph(escape(get_school_name(org)), gen.styles['SchoolName']))
     board = BOARD_TITLES.get(ctx.board, '')
     title = ctx.label('report_card')
@@ -366,11 +364,15 @@ def _remarks_block(ctx):
 
 
 def _signatures(ctx):
-    rows = [['_________________'] * 3, [ctx.lab('class_teacher', ctx.cell_c), ctx.lab('parent', ctx.cell_c),
-                                         ctx.lab('principal', ctx.cell_c)]]
+    org = getattr(ctx.gen.student, 'organization', None)
+    parts = authority_parts(org, 'report_card', 2.1 * inch)
+    principal_top, principal_label = parts if parts is not None else ('_________________', ctx.lab('principal', ctx.cell_c))
+    rows = [['_________________', '_________________', principal_top],
+            [ctx.lab('class_teacher', ctx.cell_c), ctx.lab('parent', ctx.cell_c), principal_label]]
     t = Table(rows, colWidths=[2.3 * inch] * 3)
-    t.setStyle(TableStyle([('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('TOPPADDING', (0, 0), (-1, 0), 20)]))
-    return [Spacer(1, 0.3 * inch), t]
+    t.setStyle(TableStyle([('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, 0), 'BOTTOM'),
+                           ('TOPPADDING', (0, 0), (-1, 0), 20)]))
+    return [KeepTogether([Spacer(1, 0.3 * inch), t])]
 
 
 def build_board_story(gen):

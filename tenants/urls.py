@@ -25,5 +25,6 @@ urlpatterns = [
     path('my-organization/', MyOrganizationView.as_view(), name='my-organization'),
     path('signup/', SignupView.as_view(), name='signup'),
     path('demo-login/', DemoLoginView.as_view(), name='demo-login'),
+    path('', include('tenants.urls_assets')),
     path('', include(router.urls)),
 ]
