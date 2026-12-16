@@ -20,7 +20,20 @@ FEATURE_KEYS = [
     'workflows',
     'timetable',
     'reports',
+    # Notification hub (see notifications/ and tenants/PRICING_ENGINE.md). 'notifications' is the
+    # module; the three paid channels below are sub-switches that only work while it is on.
+    'notifications',
+    'notify_whatsapp',
+    'notify_sms',
+    'notify_voice',
 ]
+
+# Channel sub-keys of 'notifications': never effective unless the parent module is.
+NOTIFICATION_SUBKEYS = ('notify_whatsapp', 'notify_sms', 'notify_voice')
+
+# Keys that can carry a per-student module price (everything except the channel sub-switches,
+# whose cost lives in the notification tier).
+MODULE_KEYS = [key for key in FEATURE_KEYS if key not in NOTIFICATION_SUBKEYS]
 
 # Default feature set for a brand-new organization's default plan -
 # everything on, since there's no billing enforcement yet (see
@@ -32,6 +45,38 @@ DEFAULT_FEATURES = {key: True for key in FEATURE_KEYS}
 BLOCKING_SUBSCRIPTION_STATUSES = ('expired', 'cancelled', 'suspended')
 
 
+def _raw_flag(subscription, feature_key):
+    """The plan flag for `feature_key`, unless the school has its own override."""
+    overrides = subscription.feature_overrides or {}
+    if feature_key in overrides:
+        return bool(overrides[feature_key])
+    return bool((subscription.plan.features or {}).get(feature_key, False))
+
+
+_LOAD = object()
+
+
+def effective_features(organization, subscription=_LOAD):
+    """{feature_key: bool} for every key in FEATURE_KEYS, resolved with the same rules as
+    `organization_has_feature` (open without a subscription, closed when lapsed, per-school
+    overrides over the plan, channel sub-keys need 'notifications'). Pass `subscription`
+    (an object or None) to avoid a query when the caller already loaded it."""
+    if organization is None:
+        return {key: False for key in FEATURE_KEYS}
+    if subscription is _LOAD:
+        from .models import Subscription
+        subscription = Subscription.objects.filter(organization=organization).select_related('plan').first()
+    if subscription is None:
+        return {key: True for key in FEATURE_KEYS}
+    if subscription.status in BLOCKING_SUBSCRIPTION_STATUSES:
+        return {key: False for key in FEATURE_KEYS}
+    flags = {key: _raw_flag(subscription, key) for key in FEATURE_KEYS}
+    if not flags.get('notifications'):
+        for key in NOTIFICATION_SUBKEYS:
+            flags[key] = False
+    return flags
+
+
 def organization_has_feature(organization, feature_key: str) -> bool:
     """
     True if `organization`'s active subscription plan includes
@@ -39,7 +84,9 @@ def organization_has_feature(organization, feature_key: str) -> bool:
     subscription at all yet - most orgs in this dev/early-access phase
     won't have gone through a real billing flow, and we don't want that
     to silently break every add-on module for them. A subscription whose status
-    is expired, cancelled or suspended blocks every module.
+    is expired, cancelled or suspended blocks every module. The notification channel
+    keys (notify_whatsapp / notify_sms / notify_voice) are also False whenever
+    'notifications' itself is off.
     """
     if organization is None:
         return False
@@ -53,10 +100,6 @@ def organization_has_feature(organization, feature_key: str) -> bool:
     if subscription.status in BLOCKING_SUBSCRIPTION_STATUSES:
         return False
 
-    overrides = subscription.feature_overrides or {}
-    if feature_key in overrides:
-        return bool(overrides[feature_key])
-
-    plan = subscription.plan
-    features = plan.features or {}
-    return bool(features.get(feature_key, False))
+    if feature_key in NOTIFICATION_SUBKEYS and not _raw_flag(subscription, 'notifications'):
+        return False
+    return _raw_flag(subscription, feature_key)

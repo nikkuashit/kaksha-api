@@ -214,9 +214,61 @@ def run_reminders(organization, today=None, dry_run=False, fee_ids=None):
     return result
 
 
+def _process_fee_hub(organization, cfg, fee, today, dry_run):
+    """Same stages and FeeReminderLog idempotency as the legacy path, but the message goes
+    through the notification hub (ladder: in-app, push, WhatsApp, SMS fallback, ...). The old
+    send_sms flag switches SMS on/off in the ladder; email is still only recorded."""
+    from notifications.hub import publish
+    done = set(FeeReminderLog.all_objects.filter(
+        student_fee=fee, success=True, channel='in_app').values_list('stage', flat=True))
+    stage = stage_for(fee.due_date, today, cfg, done)
+    if stage is None:
+        return 'skipped'
+    if dry_run:
+        return 'would_send'
+    log = _claim(organization, fee, stage, 'in_app')
+    if log is None:
+        return 'skipped'
+    title, body, data = build_message(fee, today)
+    delta = (fee.due_date - today).days
+    payload = {'amount': f'{amount_due_on(fee, today):,.2f}', 'due_date': fee.due_date.isoformat(),
+               'stage': stage, 'student_fee_id': str(fee.pk),
+               'inapp': {'title': title, 'body': body, 'event_type': EVENT_TYPE, 'related_model': 'StudentFee',
+                         'related_object_id': str(fee.pk), 'data': data}}
+    if delta < 0:
+        payload['days_overdue'] = -delta
+    try:
+        event = publish('fee_overdue' if delta < 0 else 'fee_due_soon', student=fee.student, payload=payload,
+                        organization=organization, subject_key=f'{fee.pk}:{stage}', source='fee_reminder',
+                        channel_overrides={'sms': bool(cfg.send_sms)})
+    except Exception as exc:
+        logger.exception('hub publish failed for fee %s', fee.pk)
+        _finish(log, False, error=str(exc))
+        return 'failed'
+    count = event.deliveries.count() if event is not None else 0
+    if count == 0:
+        _finish(log, False, error='the hub had nobody to notify')
+        return 'skipped'
+    _finish(log, True, recipients=count)
+    if cfg.send_email:
+        _, _, emails = _contacts(organization, fee.student)
+        elog = _claim(organization, fee, stage, 'email') if emails else None
+        if elog is not None:
+            try:
+                for address in emails:
+                    _record_email(organization, address, title, body)
+                _finish(elog, True, recipients=len(emails))
+            except Exception as exc:
+                _finish(elog, False, error=str(exc))
+    return 'sent'
+
+
 def _process_fee(organization, cfg, fee, today, dry_run):
     if amount_due_on(fee, today) <= 0:
         return 'skipped'
+    from notifications.hub import hub_enabled
+    if hub_enabled(organization):
+        return _process_fee_hub(organization, cfg, fee, today, dry_run)
     user_ids, phones, emails = _contacts(organization, fee.student)
     channels = _wanted_channels(cfg, user_ids, phones, emails)
     if not channels:

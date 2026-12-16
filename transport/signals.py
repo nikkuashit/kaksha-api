@@ -40,6 +40,15 @@ def notify_bus_arrival_at_stop(sender, instance, created, **kwargs):
     if not created and not instance.departure_time:
         return
 
+    # Schools on the notification hub get arrival alerts through it (departure stays as before).
+    if created and instance.arrival_time:
+        try:
+            if _publish_arrival_to_hub(instance):
+                return
+        except Exception as e:
+            logger.error(f"Failed to publish bus arrival to the hub: {e}", exc_info=True)
+            return
+
     if not FCMService.is_available():
         logger.debug("FCM not available, skipping bus arrival notification")
         return
@@ -127,6 +136,33 @@ def notify_bus_arrival_at_stop(sender, instance, created, **kwargs):
 
     except Exception as e:
         logger.error(f"Failed to send bus arrival notification: {e}", exc_info=True)
+
+
+def _publish_arrival_to_hub(log):
+    """bus_arriving per student at the stop. True when the hub handled it (school is on the hub)."""
+    from academics.models import AcademicYear
+    from notifications.hub import hub_enabled, publish
+    from transport.models import StudentStopAssignment
+    trip = log.trip
+    org = trip.route.organization
+    if not hub_enabled(org):
+        return False
+    bus_stop = log.route_stop.bus_stop
+    year = AcademicYear.all_objects.filter(organization_id=org.id, is_current=True).first()
+    if year is None or trip.vehicle is None:
+        return True
+    assignments = StudentStopAssignment.objects.filter(is_active=True, academic_year=year).select_related('student')
+    if trip.trip_type == 'pickup':
+        assignments = assignments.filter(pickup_stop=bus_stop, pickup_route=trip.route)
+    else:
+        assignments = assignments.filter(drop_stop=bus_stop, drop_route=trip.route)
+    for a in assignments:
+        if a.student.organization_id != org.id:
+            continue
+        publish('bus_arriving', student=a.student, organization=org, source='transport',
+                subject_key=f'{trip.id}:{bus_stop.id}',
+                payload={'stop': bus_stop.name, 'vehicle': trip.vehicle.vehicle_number, 'trip_id': str(trip.id)})
+    return True
 
 
 # ==============================================================================

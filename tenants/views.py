@@ -9,12 +9,11 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from django.utils.decorators import method_decorator
 from django_ratelimit.decorators import ratelimit
 
-from academics.models import Student
 from accounts.serializers import JWTUserDetailsSerializer
 from .models import Organization, School, Subscription, SubscriptionPlan
 from accounts.permissions import get_group_access_for, get_raw_role, is_super_admin, IsSuperAdmin
 from .features import FEATURE_KEYS, organization_has_feature
-from .pricing import calculate_pricing
+from . import pricing_engine
 from .demo import get_or_create_demo_environment, DEMO_ROLES, DEFAULT_ROLE
 from .serializers import (
     OrganizationSerializer,
@@ -27,10 +26,8 @@ from .serializers import (
 
 
 def _pricing_response_for(organization):
-    student_count = Student.objects.filter(
-        organization=organization, status='active'
-    ).count()
-    return calculate_pricing(student_count)
+    """Legacy flat pricing shape (student_count, subtotal, gst_amount, ...) + `breakdown`."""
+    return pricing_engine.calculate_pricing_from_quote(pricing_engine.quote(organization))
 
 
 def _token_response_for(user):
@@ -43,6 +40,29 @@ def _token_response_for(user):
         'refresh': str(refresh),
         'user': JWTUserDetailsSerializer(user).data,
     }
+
+
+def resolve_own_organization(request):
+    """(organization, None) for the school this request may see as "its own", else
+    (None, error Response). A school user always gets their OWN school, never another one named
+    by a header/subdomain; only super_admin may pick."""
+    organization = getattr(request, 'organization', None)
+    acting = get_group_access_for(request.user)
+    if acting is not None and organization is not None and organization.id == acting.organization_id:
+        pass  # group_admin acting in a member school (middleware validated the membership)
+    elif get_raw_role(request.user) == 'group_admin':
+        return None, Response({'detail': 'Send X-Org-Slug of a school in your group.'}, status=403)
+    elif not is_super_admin(request.user):
+        profile = getattr(request.user, 'profile', None)
+        own = getattr(profile, 'organization', None)
+        if own is None:
+            return None, Response({'detail': 'This account is not attached to a school.'}, status=403)
+        if organization is not None and organization.id != own.id:
+            return None, Response({'detail': 'Not allowed to view another school.'}, status=403)
+        organization = own
+    if organization is None:
+        return None, Response({'detail': 'No organization resolved for this request.'}, status=404)
+    return organization, None
 
 
 class OrganizationViewSet(viewsets.ModelViewSet):
@@ -82,6 +102,66 @@ class OrganizationViewSet(viewsets.ModelViewSet):
         """
         organization = self.get_object()
         return Response(_pricing_response_for(organization))
+
+    @action(detail=True, methods=['get'], url_path='quote')
+    def quote(self, request, pk=None):
+        """Itemised quote for `?period=YYYY-MM` (default this month): base, modules, notification
+        tier, usage overage, discount, GST. `amount_payable` is 0 until billing is enforced."""
+        from .views_pricing import parse_period, quote_payload
+        organization = self.get_object()
+        period, err = parse_period(request)
+        if err:
+            return err
+        return Response(quote_payload(organization, period, request.query_params.get('cycle') == 'annual'))
+
+    @action(detail=True, methods=['get', 'patch'], url_path='subscription-pricing')
+    def subscription_pricing(self, request, pk=None):
+        """GET/PATCH this school's notification tier and custom per-student price.
+        PATCH {notification_tier: key|null, custom_price_per_student: number|null}."""
+        from rest_framework import serializers as drf_serializers
+        from .models import NotificationTier
+        from .views_pricing import _decimal_or_none, parse_period, quote_payload
+        organization = self.get_object()
+        sub = Subscription.objects.filter(organization=organization).select_related(
+            'plan', 'notification_tier').first()
+        if sub is None:
+            return Response({'detail': 'No subscription found for this organization.'}, status=404)
+        if request.method == 'PATCH':
+            data = request.data
+            if not any(k in data for k in ('notification_tier', 'custom_price_per_student')):
+                return Response({'detail': 'Send notification_tier and/or custom_price_per_student.'}, status=400)
+            before = {'notification_tier': sub.notification_tier.key if sub.notification_tier else None,
+                      'custom_price_per_student': (str(sub.custom_price_per_student)
+                                                   if sub.custom_price_per_student is not None else None)}
+            fields = ['updated_at']
+            if 'notification_tier' in data:
+                key = data.get('notification_tier')
+                if key in (None, '', 'none'):
+                    sub.notification_tier = None
+                else:
+                    tier = NotificationTier.objects.filter(key=key, active=True).first()
+                    if tier is None:
+                        return Response({'notification_tier': ['Unknown or inactive tier.']}, status=400)
+                    sub.notification_tier = tier
+                fields.append('notification_tier')
+            if 'custom_price_per_student' in data:
+                try:
+                    sub.custom_price_per_student = _decimal_or_none(
+                        data.get('custom_price_per_student'), 'custom_price_per_student')
+                except drf_serializers.ValidationError as exc:
+                    return Response(exc.detail, status=400)
+                fields.append('custom_price_per_student')
+            sub.save(update_fields=fields)
+            after = {'notification_tier': sub.notification_tier.key if sub.notification_tier else None,
+                     'custom_price_per_student': (str(sub.custom_price_per_student)
+                                                  if sub.custom_price_per_student is not None else None)}
+            from .audit import record_audit
+            record_audit(request, organization, 'update', sub, before=before, after=after,
+                         extra={'pricing': True})
+        period, err = parse_period(request)
+        if err:
+            return err
+        return Response(quote_payload(organization, period))
 
     @action(detail=True, methods=['get', 'patch'], url_path='features')
     def features(self, request, pk=None):
@@ -157,24 +237,10 @@ class MyOrganizationView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        organization = getattr(request, 'organization', None)
-        # A school user always gets their OWN school, never another one
-        # named by a header/subdomain; only super_admin may pick.
+        organization, error = resolve_own_organization(request)
+        if error is not None:
+            return error
         acting = get_group_access_for(request.user)
-        if acting is not None and organization is not None and organization.id == acting.organization_id:
-            pass  # group_admin acting in a member school (middleware validated the membership)
-        elif get_raw_role(request.user) == 'group_admin':
-            return Response({'detail': 'Send X-Org-Slug of a school in your group.'}, status=403)
-        elif not is_super_admin(request.user):
-            profile = getattr(request.user, 'profile', None)
-            own = getattr(profile, 'organization', None)
-            if own is None:
-                return Response({'detail': 'This account is not attached to a school.'}, status=403)
-            if organization is not None and organization.id != own.id:
-                return Response({'detail': 'Not allowed to view another school.'}, status=403)
-            organization = own
-        if organization is None:
-            return Response({'detail': 'No organization resolved for this request.'}, status=404)
 
         from .views_assets import public_identity
 
@@ -253,6 +319,7 @@ class SignupView(APIView):
             {
                 **_token_response_for(result['user']),
                 'organization': OrganizationSerializer(result['organization']).data,
+                'pricing': _pricing_response_for(result['organization']),
             },
             status=status.HTTP_201_CREATED,
         )

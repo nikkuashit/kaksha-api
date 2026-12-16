@@ -116,7 +116,11 @@ class GroupBillingView(APIView):
 
     def get(self, request, group_id):
         group, _role = resolve_group(request, group_id)
-        return Response(svc.build_billing(group))
+        from .pricing_engine import valid_period
+        period = request.query_params.get('period') or None
+        if period is not None and not valid_period(period):
+            return Response({'period': ['Use YYYY-MM, for example 2026-12.']}, status=400)
+        return Response(svc.build_billing(group, period))
 
 
 # ------------------------------------------------------------------ reports

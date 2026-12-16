@@ -359,6 +359,10 @@ REST_FRAMEWORK = {
         "report_export": config("THROTTLE_REPORT_EXPORT", default="20/min"),
         "onboarding_upload": config("THROTTLE_ONBOARDING_UPLOAD", default="20/min"),
         "identity_upload": config("THROTTLE_IDENTITY_UPLOAD", default="20/min"),
+        "notify_hub": config("THROTTLE_NOTIFY_HUB", default="120/min"),
+        "notify_test_send": config("THROTTLE_NOTIFY_TEST", default="5/min"),
+        "notify_webhook": config("THROTTLE_NOTIFY_WEBHOOK", default="300/min"),
+        "notify_ack": config("THROTTLE_NOTIFY_ACK", default="20/min"),
     },
 }
 
@@ -552,6 +556,11 @@ SEND_CREDENTIALS_SMS = config("SEND_CREDENTIALS_SMS", default=False, cast=bool)
 
 # SMS Provider: 'console' (dev), 'twilio', 'msg91'
 SMS_PROVIDER = config("SMS_PROVIDER", default="console")
+
+# Notification Hub (notifications/hub): provider for WhatsApp/SMS/voice. 'console' (dev), 'mock' (tests),
+# later 'aggregator'. In-app and push never use it.
+NOTIFY_PROVIDER = config("NOTIFY_PROVIDER", default="console")
+NOTIFY_ACK_BASE_URL = config("NOTIFY_ACK_BASE_URL", default="")  # public API base for ack links in messages
 
 # Twilio Configuration (if using Twilio)
 # TWILIO_ACCOUNT_SID = config("TWILIO_ACCOUNT_SID", default="")

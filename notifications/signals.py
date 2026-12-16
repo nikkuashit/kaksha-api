@@ -66,6 +66,12 @@ def notify_parent_of_absence(sender, instance, created, **kwargs):
         logger.debug("notify_parents_on_absent is off for this school, skipping absence notification")
         return
 
+    # Schools on the notification hub: the hub owns in-app, push, WhatsApp, SMS and calls.
+    from .hub import hub_enabled
+    if hub_enabled(instance.student.organization):
+        _publish_absence_to_hub(instance)
+        return
+
     # In-app notice first: visible in the parent's notification list even when push is not configured.
     _create_absence_inapp_notices(instance)
 
@@ -93,6 +99,26 @@ def notify_parent_of_absence(sender, instance, created, **kwargs):
 
     except Exception as e:
         logger.error(f"Failed to send absence notification: {e}")
+
+
+def _publish_absence_to_hub(attendance):
+    """child_absent_no_leave (severity 5) unless a leave is on record (severity 2, never a call)."""
+    try:
+        from .hub import publish
+        from .hub.leave import has_approved_leave
+        student = attendance.student
+        on_leave = has_approved_leave(student, attendance.date)
+        publish(
+            'child_absent_with_leave_info' if on_leave else 'child_absent_no_leave', student=student,
+            organization=student.organization, source='attendance',
+            payload={'date': attendance.date.isoformat(), 'inapp': {
+                'title': 'Absence recorded',
+                'body': f'{student.full_name} was marked absent on {attendance.date.strftime("%B %d, %Y")}.',
+                'event_type': 'attendance_absent', 'related_model': 'academics.Attendance',
+                'related_object_id': str(attendance.id), 'priority': 'high',
+                'metadata': {'student_id': str(student.id), 'date': attendance.date.isoformat()}}})
+    except Exception:  # a notification problem must never break marking attendance
+        logger.exception('Failed to publish absence to the notification hub')
 
 
 def _create_absence_inapp_notices(attendance):

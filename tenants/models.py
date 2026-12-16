@@ -197,6 +197,90 @@ class GroupMembership(TimeStampedModel):
         return f"{self.user} - {self.role} of {self.group}"
 
 
+# ==============================================================================
+# DYNAMIC PRICING (see tenants/PRICING_ENGINE.md)
+# ==============================================================================
+
+class PricingConfig(models.Model):
+    """Platform-wide pricing knobs. A SINGLETON (pk is always 1): use `PricingConfig.get()`."""
+    ROUND_NONE = 'none'
+    ROUND_NEAREST = 'nearest_rupee'
+    ROUND_UP = 'up_rupee'
+    ROUNDING_CHOICES = [
+        (ROUND_NONE, 'Exact to the paisa'),
+        (ROUND_NEAREST, 'Total to the nearest rupee'),
+        (ROUND_UP, 'Total rounded up to the next rupee'),
+    ]
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    base_price_per_student_month = models.DecimalField(max_digits=10, decimal_places=2, default=10)
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=4, default='0.18')
+    # Ceiling on the GST of one school's monthly quote; null = no ceiling.
+    gst_cap = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, default=50)
+    currency = models.CharField(max_length=3, default='INR')
+    minimum_monthly = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    annual_discount_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    rounding = models.CharField(max_length=20, choices=ROUNDING_CHOICES, default=ROUND_NONE)
+    # While False every number is calculated and shown, but `amount_payable` stays 0.
+    # Deliberately NOT editable through the API: flipping it is a deliberate ops step.
+    billing_enforced = models.BooleanField(default=False)
+    updated_by = models.ForeignKey('auth.User', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def save(self, *args, **kwargs):
+        self.id = 1
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def __str__(self):
+        return 'Pricing configuration'
+
+
+class ModulePrice(TimeStampedModel):
+    """Per-student monthly price of an add-on module (a key of tenants.features.MODULE_KEYS).
+    `is_core` modules are always included and never add to the quote."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    feature_key = models.CharField(max_length=40, unique=True)
+    label = models.CharField(max_length=100)
+    price_per_student_month = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    is_core = models.BooleanField(default=False)
+    sort_order = models.IntegerField(default=0)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['sort_order', 'feature_key']
+
+    def __str__(self):
+        return f'{self.label} ({self.price_per_student_month}/student/month)'
+
+
+class NotificationTier(TimeStampedModel):
+    """A notification add-on level. In-app and push messages are unlimited in every tier;
+    WhatsApp, SMS and voice have a monthly allowance per student and an overage rate."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    key = models.SlugField(max_length=40, unique=True)
+    label = models.CharField(max_length=100)
+    price_per_student_month = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    whatsapp_included_per_student = models.DecimalField(max_digits=8, decimal_places=3, default=0)
+    sms_included_per_student = models.DecimalField(max_digits=8, decimal_places=3, default=0)
+    voice_minutes_included_per_student = models.DecimalField(max_digits=8, decimal_places=3, default=0)
+    whatsapp_overage_rate = models.DecimalField(max_digits=8, decimal_places=4, default=0)
+    sms_overage_rate = models.DecimalField(max_digits=8, decimal_places=4, default=0)
+    voice_overage_rate_per_minute = models.DecimalField(max_digits=8, decimal_places=4, default=0)
+    sort_order = models.IntegerField(default=0)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['sort_order', 'key']
+
+    def __str__(self):
+        return self.label
+
+
 class Subscription(TimeStampedModel):
     """Organization subscription management"""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -232,6 +316,12 @@ class Subscription(TimeStampedModel):
     # Per-school add-on switches layered over the (shared) plan's `features`:
     # {feature_key: bool}. A key present here wins over the plan.
     feature_overrides = models.JSONField(default=dict, blank=True)
+
+    # Pricing (tenants/pricing_engine.py): null tier = the 'none' tier (no notification add-on);
+    # custom_price_per_student, when set by a platform admin, replaces base + module + tier fees.
+    notification_tier = models.ForeignKey(
+        NotificationTier, null=True, blank=True, on_delete=models.PROTECT, related_name='subscriptions')
+    custom_price_per_student = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
 
     # Usage tracking
     current_students = models.IntegerField(default=0)

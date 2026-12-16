@@ -152,6 +152,9 @@ class SignupSerializer(serializers.Serializer):
     # Plan selection (optional - defaults to the standard trial plan)
     plan_slug = serializers.SlugField(required=False, allow_blank=True)
 
+    # Optional notification add-on tier (key of an active NotificationTier); omitted = none.
+    notification_tier = serializers.SlugField(required=False, allow_blank=True)
+
     # How the school takes attendance: once a day (default) or period by period. Changeable later.
     attendance_mode = serializers.ChoiceField(choices=['daily', 'period'], required=False, default='daily')
 
@@ -172,6 +175,15 @@ class SignupSerializer(serializers.Serializer):
         validate_password(value)
         return value
 
+    def validate_notification_tier(self, value):
+        if not value or value == 'none':
+            return None
+        from .models import NotificationTier
+        tier = NotificationTier.objects.filter(key=value, active=True).first()
+        if tier is None:
+            raise serializers.ValidationError('Unknown notification tier.')
+        return tier
+
     def create(self, validated_data):
         from django.db import transaction
 
@@ -191,7 +203,8 @@ class SignupSerializer(serializers.Serializer):
                 state=validated_data['state'],
                 postal_code=validated_data['postal_code'],
             )
-            create_trial_subscription(organization, plan_slug=validated_data.get('plan_slug'))
+            create_trial_subscription(organization, plan_slug=validated_data.get('plan_slug'),
+                                      notification_tier=validated_data.get('notification_tier'))
             from .provisioning import create_attendance_settings
             create_attendance_settings(organization, validated_data.get('attendance_mode', 'daily'))
 

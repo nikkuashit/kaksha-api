@@ -273,3 +273,47 @@ class BusNotificationPreferenceAdmin(admin.ModelAdmin):
 
     def get_queryset(self, request):
         return super().get_queryset(request).select_related('user', 'student')
+
+
+# ==============================================================================
+# NOTIFICATION HUB (see notifications/HUB.md)
+# ==============================================================================
+from .models_hub import (  # noqa: E402
+    CallTask, ChannelConsent, GuardianNotificationPreference, HubSettings, NotificationDelivery, NotificationEvent,
+    NotificationPolicy, SchoolHours, UsageLedger,
+)
+
+
+@admin.register(HubSettings)
+class HubSettingsAdmin(admin.ModelAdmin):
+    list_display = ('organization', 'enabled', 'assume_consent_for_transactional', 'default_language')
+
+
+@admin.register(NotificationEvent)
+class NotificationEventAdmin(admin.ModelAdmin):
+    list_display = ('event_type', 'severity', 'organization', 'student', 'created_at', 'acknowledged_at')
+    list_filter = ('event_type', 'severity')
+    raw_id_fields = ('student', 'organization')
+
+
+@admin.register(NotificationDelivery)
+class NotificationDeliveryAdmin(admin.ModelAdmin):
+    list_display = ('event', 'channel', 'status', 'organization', 'sent_at', 'error_code')
+    list_filter = ('channel', 'status')
+    raw_id_fields = ('event', 'recipient', 'guardian', 'escalated_from', 'organization')
+
+
+@admin.register(CallTask)
+class CallTaskAdmin(admin.ModelAdmin):
+    list_display = ('assigned_role', 'status', 'organization', 'due_at')
+    list_filter = ('status', 'assigned_role')
+    raw_id_fields = ('student', 'event', 'delivery', 'assigned_to', 'completed_by', 'organization')
+
+
+@admin.register(UsageLedger)
+class UsageLedgerAdmin(admin.ModelAdmin):
+    list_display = ('organization', 'period', 'channel', 'event_type', 'count', 'est_cost')
+    list_filter = ('period', 'channel')
+
+
+admin.site.register([NotificationPolicy, SchoolHours, ChannelConsent, GuardianNotificationPreference])

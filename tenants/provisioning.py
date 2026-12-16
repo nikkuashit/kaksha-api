@@ -13,7 +13,7 @@ from .models import SubscriptionPlan, Subscription
 from .features import DEFAULT_FEATURES
 
 
-def create_trial_subscription(organization, plan_slug=None):
+def create_trial_subscription(organization, plan_slug=None, notification_tier=None):
     """
     Attach a 30-day trial subscription to `organization`. Defaults to the
     standard plan (all add-on modules enabled) unless `plan_slug` names an
@@ -45,6 +45,7 @@ def create_trial_subscription(organization, plan_slug=None):
         trial_end_date=today + timedelta(days=30),
         start_date=today,
         end_date=today + timedelta(days=30),
+        notification_tier=notification_tier,
     )
 
 

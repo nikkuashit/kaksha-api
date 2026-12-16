@@ -38,6 +38,8 @@ router.register(r'whatsapp/messages', WhatsAppMessageViewSet, basename='whatsapp
 router.register(r'whatsapp/send', WhatsAppSendViewSet, basename='whatsapp-send')
 
 urlpatterns = [
+    # Notification Hub (must come before the router so 'hub/' is never read as a router prefix)
+    path('hub/', include('notifications.hub.urls')),
     path('', include(router.urls)),
     # WhatsApp webhook (no auth required for webhook verification)
     path('whatsapp/webhook/', WhatsAppWebhookView.as_view(), name='whatsapp-webhook'),

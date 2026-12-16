@@ -197,22 +197,27 @@ def build_dashboard(group, today=None):
 
 # ------------------------------------------------------------------ billing
 
-def build_billing(group):
-    from .pricing import calculate_pricing
+def build_billing(group, period=None):
+    from .pricing_engine import calculate_pricing_from_quote, quote_organizations
     orgs = list(group_orgs(group))
-    counts = student_counts([o.id for o in orgs])
+    quotes = quote_organizations(orgs, period)
     rows = []
     total = {'student_count': 0, 'subtotal': ZERO, 'gst_amount': ZERO, 'calculated_total': ZERO}
+    by_kind = {}
     for org in orgs:
-        p = calculate_pricing(counts.get(org.id, 0))
+        q = quotes[org.id]
+        p = calculate_pricing_from_quote(q)
         rows.append({'slug': org.slug, 'name': org.name,
                      'subscription_status': _subscription_status(org), **p})
         for k in total:
             total[k] += p[k]
+        for line in q['lines']:
+            by_kind[line['kind']] = by_kind.get(line['kind'], ZERO) + line['amount']
     return {
         'group': {'id': str(group.id), 'name': group.name},
         'schools': rows,
-        'total': {**total, 'amount_payable': ZERO, 'billing_enabled': False},
+        'total': {**total, 'amount_payable': ZERO, 'billing_enabled': False,
+                  'breakdown': {'by_kind': by_kind}},
     }
 
 
