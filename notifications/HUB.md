@@ -248,3 +248,23 @@ WhatsApp sender's "incoming message" webhook to the same URL.
 3. Production sender: WhatsApp Business sender registered through Twilio (Meta Business verification, display name,
    templates approved), DLT registration for SMS, caller id for voice. Texts: `docs/NOTIFICATION_TEMPLATES.md`.
 4. Turn test mode off only after all three channels pass, then enable the hub for the pilot school.
+
+## Follow-ups added in December 2026
+
+* **Call task outcomes**: `reached`, `no_answer`, `wrong_number`, `promised_to_pay`, `other` are stored as chosen
+  (`unreachable` remains valid for older rows). `reached` acknowledges the event; `no_answer`, `wrong_number` and
+  `unreachable` move the task up its ladder; the others close it without either.
+* **Masked numbers**: `GET /call-tasks/` and every task action return masked numbers (`phone_masked: true`). The full
+  number(s) of an OPEN task come only from `POST /call-tasks/<id>/reveal/`, visible to the people who can see the task,
+  and every call writes a `call_task_reveal` audit row (a closed task answers 409).
+* **Public confirm link as JSON**: `GET /ack/<token>/` with `Accept: application/json` returns
+  `{state: 'ready', school_name, child_first_name}` (first name only, never acknowledges) or 404 / 410 with
+  `{detail: 'Link invalid|expired|used.'}`. A plain browser visit still gets the HTML page.
+* **Policy previews**: the policy catalog carries `previews: {en, hi}`, the real SMS/WhatsApp/app text from `texts.py`
+  filled with example values (`catalog.PREVIEW_SAMPLES`), so the screen cannot drift from what is sent.
+* **`pickup_delay`**: the worker (`engine.run_once`) calls `publishers.scan_pickup_delays`. For every trip in progress
+  today (the school's local day) it looks at each stop with an expected time (`RouteStop.pickup_time` / `drop_time`)
+  that has no logged arrival and that the bus has not already passed. More than `NOTIFY_PICKUP_DELAY_MINUTES`
+  (default 10) and at most 3 hours late: the guardians of that stop's students are told, once per student and stop.
+* **Message templates API** (platform owner only): `GET /templates/`, `PATCH /templates/<id>/`, `POST /templates/sync/`.
+  The text is read-only; only the provider ids, the status and notes change, and approval needs the id the channel needs.

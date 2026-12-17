@@ -804,7 +804,7 @@ def run_once(now=None, batch=200, organization=None):
     """One worker pass. Returns counters. Safe to run concurrently (the lock makes the second a no-op)."""
     now = now or clock.now()
     holder = f'{socket.gethostname()}:{os.getpid()}'
-    result = {'locked': False, 'processed': 0, 'escalated': 0, 'tasks_escalated': 0}
+    result = {'locked': False, 'processed': 0, 'escalated': 0, 'tasks_escalated': 0, 'delays': 0}
     if not _acquire(now, holder):
         result['locked'] = True
         return result
@@ -837,6 +837,11 @@ def run_once(now=None, batch=200, organization=None):
                 result['tasks_escalated'] += 1
             except Exception:
                 logger.exception('call task escalation failed for %s', t.pk)
+        try:
+            from .publishers import scan_pickup_delays
+            result['delays'] = scan_pickup_delays(now, organization)
+        except Exception:
+            logger.exception('pickup delay scan failed')
         # Deliveries created by this pass (next steps) that are already due go out now.
         again = NotificationDelivery.all_objects.filter(status='queued', scheduled_for__lte=now)
         if organization is not None:

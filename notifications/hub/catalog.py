@@ -177,6 +177,30 @@ def check_payload(spec, payload):
     return payload
 
 
+# Made-up example values so the policy screen can show the REAL message text (from texts.py), not a hand-kept copy.
+PREVIEW_SAMPLES = {
+    'school': 'Kaksha Public School', 'child': 'Aarav', 'amount': '4,500', 'due_date': '20 Dec', 'date': '16 Dec',
+    'days_overdue': '12', 'stop': 'Main Market', 'circular_title': 'Annual Day rehearsal', 'exam_name': 'Unit Test 1',
+    'receipt_no': 'R-1042', 'message': 'The school is closing early today. Please come to pick up your child.',
+}
+
+
+def preview_texts(event_key):
+    """{'en': text, 'hi': text} for one event, filled with the example values. Prefers the SMS wording (the shortest,
+    plainest form of the message), then WhatsApp, then the in-app text. Empty when the event has no text."""
+    import re
+    from .texts import TEXTS
+    groups = TEXTS.get(event_key, {})
+    out = {}
+    for lang in ('en', 'hi'):
+        for group in ('sms', 'whatsapp', 'app'):
+            entry = groups.get(group, {}).get(lang)
+            if entry:
+                out[lang] = re.sub(r'{{(\w+)}}', lambda m: PREVIEW_SAMPLES.get(m.group(1), '…'), entry[1])
+                break
+    return out
+
+
 def catalog_metadata():
     """For the policy screen: what each event is and which channels it can use."""
     from .render import language_names  # noqa: F401  (keeps render importable here)
@@ -186,6 +210,7 @@ def catalog_metadata():
         'severities': list(s.severities()), 'channels': list(s.channels), 'audience': s.audience,
         'task_role': s.task_role, 'dedupe_hours': s.dedupe_hours, 'required_payload': list(s.required_payload),
         'default_ladders': {str(sev): ladder_for(s, sev) for sev in s.severities()},
+        'previews': preview_texts(s.key),
     } for s in CATALOG.values()]
 
 

@@ -7,12 +7,13 @@ numbers only).
     publish_circular(circular, grades=None, sections=None)   circular_published   (every targeted student's guardians)
     publish_exam_results(org, students, exam_name, key)       exam_result_published
     publish_fee_receipt(payment)                              fee_receipt          (from the FeePayment post_save hook)
-    publish_pickup_delay(trip, bus_stop, minutes_late)        pickup_delay         (helper; see TODO below)
+    publish_pickup_delay(trip, bus_stop, minutes_late)        pickup_delay         (the helper)
+    scan_pickup_delays(now, organization=None)                pickup_delay         (worker: buses that have not reached a stop)
 
-TODO(pickup_delay): nothing calls ``publish_pickup_delay`` yet. transport has no scheduled arrival time per stop
-(TripStopLog only records the actual arrival; transport/signals.py has no delay hook), so "delayed more than N
-minutes" cannot be computed. When stop schedules exist, call the helper from the trip-progress code with the
-computed delay; N is ``settings.NOTIFY_PICKUP_DELAY_MINUTES`` (default 10).
+``publish_pickup_delay`` is called by ``scan_pickup_delays`` from the worker (``engine.run_once``): a trip that is in
+progress, whose stop has an expected time (``RouteStop.pickup_time`` / ``drop_time``), that no bus arrival has been
+logged for, and where the bus has not already passed the stop. N is ``settings.NOTIFY_PICKUP_DELAY_MINUTES``
+(default 10). One event per student and stop, so repeated passes are harmless.
 """
 import logging
 
@@ -109,3 +110,44 @@ def publish_pickup_delay(trip, bus_stop, minutes_late):
     return _safe(publish_many, 'pickup_delay', students,
                  payload={'stop': bus_stop.name, 'minutes_late': int(minutes_late)}, organization=org,
                  subject_key=f'{trip.id}:{bus_stop.id}', source='transport')
+
+
+MAX_DELAY_MINUTES = 180      # a trip left "in progress" for hours is stale, not late: stay quiet
+
+
+def scan_pickup_delays(now, organization=None):
+    """Tell guardians when the bus is more than N minutes late at their child's stop and has not arrived yet.
+    Returns the number of (trip, stop) pairs that were announced. Never raises."""
+    from datetime import datetime, timedelta
+    from transport.models import Trip, TripStopLog
+    from . import hours as hours_mod
+    threshold = pickup_delay_threshold()
+    today = now.date()
+    # Stop times are the school's local clock (not UTC), so the day is compared per school below.
+    trips = Trip.objects.filter(status='in_progress', date__range=(today - timedelta(days=1), today + timedelta(days=1)))
+    trips = trips.select_related('route__organization')
+    if organization is not None:
+        trips = trips.filter(route__organization=organization)
+    announced = 0
+    for trip in trips:
+        try:
+            org = trip.route.organization
+            if not hub_enabled(org):
+                continue
+            local_now = hours_mod.local(hours_mod.get_hours(org), now)
+            if trip.date != local_now.date():
+                continue
+            arrived = {log.route_stop_id for log in TripStopLog.objects.filter(trip=trip, arrival_time__isnull=False)}
+            stops = list(trip.route.route_stops.select_related('bus_stop').order_by('sequence'))
+            passed = max((rs.sequence for rs in stops if rs.pk in arrived), default=0)
+            for rs in stops:
+                due = rs.pickup_time if trip.trip_type == 'pickup' else rs.drop_time
+                if due is None or rs.pk in arrived or rs.sequence < passed:
+                    continue
+                scheduled = datetime.combine(trip.date, due, tzinfo=local_now.tzinfo)
+                late = (local_now - scheduled) / timedelta(minutes=1)
+                if threshold < late <= MAX_DELAY_MINUTES and publish_pickup_delay(trip, rs.bus_stop, late) is not None:
+                    announced += 1
+        except Exception:
+            logger.exception('pickup delay scan failed for trip %s', trip.pk)
+    return announced

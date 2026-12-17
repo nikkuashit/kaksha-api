@@ -427,8 +427,24 @@ class PublicAckView(APIView):
         return HttpResponse(f'<!doctype html><meta charset="utf-8"><meta name="viewport" '
                             f'content="width=device-width"><title>Kaksha</title>{body}')
 
+    @staticmethod
+    def _wants_json(request):
+        """JSON when the caller lists it before HTML (the web page does); plain browser visits get the HTML page."""
+        accept = request.headers.get('Accept', '')
+        if 'application/json' not in accept:
+            return False
+        return 'text/html' not in accept or accept.index('application/json') < accept.index('text/html')
+
     def get(self, request, token):
         d, state = self._lookup(token)
+        if self._wants_json(request):
+            # The web page asks for JSON so it can greet the parent by the child's FIRST name (never more).
+            codes = {'invalid': 404, 'expired': 410, 'used': 410}
+            if state != 'ok':
+                return Response({'detail': f'Link {state}.'}, status=codes[state])
+            student = d.event.student if d.event_id and getattr(d.event, 'student_id', None) else None
+            return Response({'state': 'ready', 'school_name': d.organization.name,
+                             'child_first_name': (student.first_name or '').strip() if student else ''})
         if state == 'invalid':
             return HttpResponse(self._page('This link is not valid.').content, status=404)
         if state == 'expired':

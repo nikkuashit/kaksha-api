@@ -162,3 +162,17 @@ def test_ack_link_appended_when_it_fits():
     assert wa.body.endswith('https://x.example/a/TOKEN')
     voice = render(ev, 'voice', 'en', 'S', 'Kid', ack_url='https://x.example/a/TOKEN')
     assert 'https' not in voice.body
+
+
+def test_catalog_metadata_carries_real_preview_texts_for_every_event():
+    import re
+    from notifications.hub.catalog import CATALOG, catalog_metadata
+    meta = {m['event_type']: m for m in catalog_metadata()}
+    assert set(meta) == set(CATALOG)
+    for key, row in meta.items():
+        assert set(row['previews']) == {'en', 'hi'}, key
+        for lang, text in row['previews'].items():
+            assert text.strip() and not re.search(r'{{|}}', text), (key, lang)        # every variable was filled
+            assert '…' not in text, (key, lang)                                      # no variable lacked an example
+    assert meta['fee_due_soon']['previews']['en'] == (
+        "Kaksha Public School: Aarav's fee Rs 4,500 is due on 20 Dec. Please pay on time.")

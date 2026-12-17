@@ -478,3 +478,36 @@ def test_webhook_press_one_acknowledges_and_stop_opts_out(world, anon_client):
                                                        'channel': 'whatsapp'}]})
     assert r.json()['applied'] == 1
     assert ChannelConsent.all_objects.get(guardian=g, channel='whatsapp').status == 'opted_out'
+
+
+def test_ack_get_as_json_gives_first_name_and_school_only_and_never_acknowledges(world, anon_client):
+    ev = absent_event(world)
+    wa = deliveries(ev, 'whatsapp').get()
+    tok = tokens.make_token(wa.id, clock.now())
+    r = anon_client.get(f'{B}/ack/{tok}/', HTTP_ACCEPT='application/json, text/html;q=0.8')
+    assert r.status_code == 200
+    body = r.json()
+    assert body == {'state': 'ready', 'school_name': world.org.name, 'child_first_name': world.student.first_name}
+    assert world.student.last_name not in r.content.decode() or not world.student.last_name
+    ev.refresh_from_db()
+    assert ev.acknowledged_at is None
+    # a plain browser visit still gets the HTML confirm page
+    html = anon_client.get(f'{B}/ack/{tok}/', HTTP_ACCEPT='text/html,application/xhtml+xml')
+    assert html.status_code == 200 and b'<form' in html.content and html['Content-Type'].startswith('text/html')
+
+
+def test_ack_get_as_json_reports_bad_expired_and_used_links(world, anon_client):
+    ev = absent_event(world)
+    wa = deliveries(ev, 'whatsapp').get()
+    tok = tokens.make_token(wa.id, clock.now())
+    ask = lambda t: anon_client.get(f'{B}/ack/{t}/', HTTP_ACCEPT='application/json')   # noqa: E731
+    flipped = 'y' if tok[-1] == 'x' else 'x'
+    assert ask(tok[:-1] + flipped).status_code == 404
+    anon_client.post(f'{B}/ack/{tok}/', HTTP_ACCEPT='application/json')
+    used = ask(tok)
+    assert used.status_code == 410 and 'used' in used.json()['detail'].lower()
+    ev2 = absent_event(world)
+    tok2 = tokens.make_token(deliveries(ev2, 'whatsapp').get().id, clock.now())
+    clock.advance(days=4)
+    expired = ask(tok2)
+    assert expired.status_code == 410 and 'expired' in expired.json()['detail'].lower()
