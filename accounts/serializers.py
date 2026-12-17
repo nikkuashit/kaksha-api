@@ -20,11 +20,17 @@ class JWTUserDetailsSerializer(serializers.ModelSerializer):
     organization = serializers.SerializerMethodField()
     student_id = serializers.SerializerMethodField()
     group_memberships = serializers.SerializerMethodField()
+    platform_role = serializers.SerializerMethodField()
 
     class Meta:
         model = User
-        fields = ['pk', 'username', 'email', 'first_name', 'last_name', 'is_staff', 'is_superuser', 'role', 'must_change_password', 'organization', 'student_id', 'group_memberships']
-        read_only_fields = ['pk', 'is_staff', 'is_superuser', 'role', 'must_change_password', 'organization', 'student_id', 'group_memberships']
+        fields = ['pk', 'username', 'email', 'first_name', 'last_name', 'is_staff', 'is_superuser', 'role', 'must_change_password', 'organization', 'student_id', 'group_memberships', 'platform_role']
+        read_only_fields = ['pk', 'is_staff', 'is_superuser', 'role', 'must_change_password', 'organization', 'student_id', 'group_memberships', 'platform_role']
+
+    def get_platform_role(self, obj):
+        """'owner' (super admin) / 'sales' / 'accounts' / 'support' / 'analyst' for company-console users, else null."""
+        from platform_ops.capabilities import platform_role
+        return platform_role(obj)
 
     def get_group_memberships(self, obj):
         """[{group_id, group_name, role}] of a group_admin's active memberships (else [])."""
@@ -62,15 +68,17 @@ class JWTUserDetailsSerializer(serializers.ModelSerializer):
         try:
             return obj.profile.role
         except UserProfile.DoesNotExist:
-            # is_staff is NOT a role; only a Django superuser maps to one.
-            return 'super_admin' if obj.is_superuser else None
+            # is_staff is NOT a role; only a Django superuser maps to one. Company-console staff have no school role.
+            from platform_ops.capabilities import get_member
+            return 'super_admin' if obj.is_superuser else ('platform_staff' if get_member(obj) else None)
 
     def get_must_change_password(self, obj):
         """Check if user must change password on login"""
         try:
             return obj.profile.must_change_password
         except UserProfile.DoesNotExist:
-            return False
+            member = getattr(obj, 'platform_member', None)
+            return bool(member and member.must_change_password)
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -452,9 +460,12 @@ class SelfPasswordChangeSerializer(serializers.Serializer):
         """Validate current password if user is not forced to change"""
         user = self.context.get('user')
         profile = getattr(user, 'profile', None)
+        member = getattr(user, 'platform_member', None)
 
         # If must_change_password is True, don't require current password
         if profile and profile.must_change_password:
+            return data
+        if member is not None and member.must_change_password:
             return data
 
         # Otherwise, require current password verification
@@ -489,6 +500,10 @@ class SelfPasswordChangeSerializer(serializers.Serializer):
         if hasattr(user, 'profile'):
             user.profile.must_change_password = False
             user.profile.save()
+        member = getattr(user, 'platform_member', None)
+        if member is not None and member.must_change_password:
+            member.must_change_password = False
+            member.save(update_fields=['must_change_password', 'updated_at'])
 
         return user
 

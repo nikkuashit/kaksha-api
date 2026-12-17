@@ -281,7 +281,8 @@ class UserViewSet(viewsets.ModelViewSet):
                 'is_active': request.user.is_active,
                 'is_staff': request.user.is_staff,
                 'is_superuser': request.user.is_superuser,
-                'role': 'super_admin' if request.user.is_superuser else None,
+                'role': 'super_admin' if request.user.is_superuser else (
+                    'platform_staff' if getattr(request.user, 'platform_member', None) else None),
                 'phone': '', 'address': '', 'bio': '',
             })
 

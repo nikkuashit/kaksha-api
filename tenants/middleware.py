@@ -50,6 +50,11 @@ _PASSWORD_CHANGE_ALLOWED_PATHS = _PUBLIC_PATHS + (
 )
 
 
+# What company-console staff (sales, accounts, support: people with no school) may call. Nothing else.
+_PLATFORM_ALLOWED_PREFIXES = (
+    '/platform/', '/auth/', '/accounts/users/me/', '/accounts/users/change-password/', '/health/',
+)
+
 # Group-level (not school-scoped) paths: a group_admin's X-Org-Slug is ignored there.
 _GROUP_LEVEL_PREFIXES = ('/groups/', '/auth/', '/tenants/groups/')
 
@@ -124,6 +129,22 @@ class TenantMiddleware:
         from django.urls import get_resolver
         get_resolver().url_patterns
 
+    @staticmethod
+    def _platform_member(user):
+        if getattr(user, 'profile', None) is not None:       # a school user is never platform staff
+            return None
+        from platform_ops.capabilities import get_member
+        return get_member(user)
+
+    @staticmethod
+    def _platform_gate(path, member):
+        if not path.startswith(_PLATFORM_ALLOWED_PREFIXES):
+            return _forbidden('This account is for the company console only.', 'platform_staff_only')
+        if (member.must_change_password and path != '/platform/me/' and not path.startswith('/auth/')
+                and path not in _PASSWORD_CHANGE_ALLOWED_PATHS):
+            return _forbidden('You must change your password before using the app.', 'password_change_required')
+        return None
+
     def __call__(self, request):
         # Use the raw Host header rather than request.get_host() - the
         # latter validates against ALLOWED_HOSTS and raises DisallowedHost,
@@ -154,6 +175,13 @@ class TenantMiddleware:
                     return error
                 if access is not None:
                     group_token = set_group_access(access)
+            elif raw_role != SUPER_ADMIN and self._platform_member(user) is not None:
+                # Company-console staff belong to no school: they get the /platform/ area and their own account
+                # pages, and every school endpoint stays closed to them (the role checks return nothing for them).
+                blocked = self._platform_gate(path, self._platform_member(user))
+                if blocked is not None:
+                    return blocked
+                organization = None
             elif raw_role != SUPER_ADMIN:
                 profile = getattr(user, 'profile', None)
                 own_org = getattr(profile, 'organization', None) if profile else None

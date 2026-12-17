@@ -1,0 +1,180 @@
+"""Company console API, mounted at /platform/. Every view needs a capability (see capabilities.py)."""
+import secrets
+import string
+
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
+from django.db import transaction
+from django.db.models import Q
+from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from accounts.permissions import SUPER_ADMIN
+from tenants.audit import record_audit
+
+from .capabilities import ASSIGNABLE_ROLES, EVERYTHING, ROLE_LABELS, capabilities_for, platform_role
+from .models import PlatformMember
+from .permissions import HasCapability, IsPlatformStaff
+
+User = get_user_model()
+PASSWORD_ALPHABET = string.ascii_letters + string.digits
+NAME_MAX = 150
+
+
+def temporary_password():
+    """16 random letters and digits, shown to the owner ONCE; the person must change it at first sign-in."""
+    while True:
+        pw = ''.join(secrets.choice(PASSWORD_ALPHABET) for _ in range(16))
+        if any(c.islower() for c in pw) and any(c.isupper() for c in pw) and any(c.isdigit() for c in pw):
+            return pw
+
+
+def _actor_extra(request, **extra):
+    """Platform staff have no school profile, so the audit row names them in its extra data."""
+    return {'platform_user': request.user.get_username(), 'platform_role': platform_role(request.user), **extra}
+
+
+def _audit(request, action, obj, **extra):
+    record_audit(request, None, action, obj, extra=_actor_extra(request, **extra))
+
+
+def _member_json(member):
+    u = member.user
+    return {
+        'id': str(member.id), 'username': u.get_username(), 'email': u.email, 'first_name': u.first_name,
+        'last_name': u.last_name, 'role': member.role, 'role_label': ROLE_LABELS.get(member.role, member.role),
+        'is_active': member.is_active, 'must_change_password': member.must_change_password, 'is_owner': False,
+        'last_login': u.last_login, 'created_at': member.created_at,
+    }
+
+
+def _owner_json(u):
+    return {
+        'id': f'owner-{u.pk}', 'username': u.get_username(), 'email': u.email, 'first_name': u.first_name,
+        'last_name': u.last_name, 'role': 'owner', 'role_label': ROLE_LABELS['owner'], 'is_active': u.is_active,
+        'must_change_password': False, 'is_owner': True, 'last_login': u.last_login, 'created_at': u.date_joined,
+    }
+
+
+def _owners():
+    return User.objects.filter(Q(is_superuser=True) | Q(profile__role=SUPER_ADMIN)).distinct().order_by('username')
+
+
+class MeView(APIView):
+    """Who am I in the company console, and what may I do."""
+    permission_classes = [IsAuthenticated, IsPlatformStaff]
+
+    def get(self, request):
+        u, role = request.user, platform_role(request.user)
+        member = getattr(u, 'platform_member', None)
+        caps = capabilities_for(role)
+        return Response({
+            'username': u.get_username(), 'email': u.email, 'first_name': u.first_name, 'last_name': u.last_name,
+            'role': role, 'role_label': ROLE_LABELS.get(role, role), 'capabilities': list(caps),
+            'everything': EVERYTHING in caps, 'must_change_password': bool(member and member.must_change_password),
+        })
+
+
+class TeamView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get_permissions(self):
+        cap = 'team.write' if self.request.method == 'POST' else 'team.read'
+        return [IsAuthenticated(), HasCapability(cap)()]
+
+    def get(self, request):
+        members = PlatformMember.objects.select_related('user')
+        rows = [_owner_json(u) for u in _owners()] + [_member_json(m) for m in members]
+        return Response({'results': rows, 'assignable_roles': [{'key': r, 'label': ROLE_LABELS[r]} for r in ASSIGNABLE_ROLES]})
+
+    def post(self, request):
+        data = request.data if hasattr(request.data, 'get') else {}
+        errors = {}
+        username = str(data.get('username') or '').strip()
+        email = str(data.get('email') or '').strip().lower()
+        first = str(data.get('first_name') or '').strip()
+        last = str(data.get('last_name') or '').strip()
+        role = str(data.get('role') or '')
+        if not (3 <= len(username) <= NAME_MAX) or ' ' in username:
+            errors['username'] = ['Use 3 or more characters, without spaces.']
+        elif User.objects.filter(username__iexact=username).exists():
+            errors['username'] = ['This username is already taken.']
+        try:
+            validate_email(email)
+            if User.objects.filter(email__iexact=email).exists():
+                errors['email'] = ['A user with this email already exists.']
+        except DjangoValidationError:
+            errors['email'] = ['Enter a valid email address.']
+        if not first or len(first) > NAME_MAX:
+            errors['first_name'] = ['Enter the first name.']
+        if len(last) > NAME_MAX:
+            errors['last_name'] = ['Too long.']
+        if role not in ASSIGNABLE_ROLES:
+            errors['role'] = [f'Choose one of: {", ".join(ASSIGNABLE_ROLES)}. The owner role is the super admin account.']
+        if errors:
+            return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+        password = temporary_password()
+        with transaction.atomic():
+            user = User.objects.create_user(username=username, email=email, password=password, first_name=first,
+                                            last_name=last)       # authority comes from the PlatformMember row only
+            member = PlatformMember.objects.create(user=user, role=role, must_change_password=True,
+                                                   created_by=request.user)
+        _audit(request, 'create', ('platform_ops.PlatformMember', str(member.pk), username), role=role)
+        return Response({**_member_json(member), 'temporary_password': password}, status=status.HTTP_201_CREATED)
+
+
+class _MemberAction(APIView):
+    permission_classes = [IsAuthenticated, HasCapability('team.write')]
+
+    @staticmethod
+    def member(pk):
+        return PlatformMember.objects.select_related('user').filter(pk=pk).first()
+
+
+class TeamDetailView(_MemberAction):
+    """PATCH {role?, is_active?, first_name?, last_name?}"""
+
+    def patch(self, request, pk):
+        member = self.member(pk)
+        if member is None:
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        data = request.data if hasattr(request.data, 'get') else {}
+        before = {'role': member.role, 'is_active': member.is_active}
+        if 'role' in data:
+            if data['role'] not in ASSIGNABLE_ROLES:
+                return Response({'role': [f'Choose one of: {", ".join(ASSIGNABLE_ROLES)}.']}, status=400)
+            member.role = data['role']
+        user = member.user
+        if 'first_name' in data and str(data['first_name']).strip():
+            user.first_name = str(data['first_name']).strip()[:NAME_MAX]
+        if 'last_name' in data:
+            user.last_name = str(data['last_name']).strip()[:NAME_MAX]
+        if 'is_active' in data:
+            member.is_active = bool(data['is_active'])
+            user.is_active = member.is_active            # a deactivated person cannot sign in at all
+        with transaction.atomic():
+            member.save()
+            user.save()
+        _audit(request, 'update', ('platform_ops.PlatformMember', str(member.pk), user.get_username()),
+               before=before, after={'role': member.role, 'is_active': member.is_active})
+        return Response(_member_json(member))
+
+
+class TeamResetPasswordView(_MemberAction):
+    """POST: a new temporary password (shown once); the person must change it at the next sign-in."""
+
+    def post(self, request, pk):
+        member = self.member(pk)
+        if member is None:
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        password = temporary_password()
+        member.user.set_password(password)
+        member.user.save(update_fields=['password'])
+        member.must_change_password = True
+        member.save(update_fields=['must_change_password', 'updated_at'])
+        _audit(request, 'update', ('platform_ops.PlatformMember', str(member.pk), member.user.get_username()),
+               action_detail='password_reset')
+        return Response({**_member_json(member), 'temporary_password': password})

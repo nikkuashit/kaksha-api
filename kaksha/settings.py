@@ -85,6 +85,7 @@ INSTALLED_APPS = [
     "drf_yasg",
     # Local apps - Multi-app architecture
     "tenants",  # Organization & subscription management
+    "platform_ops",  # Company console: platform staff roles and tools
     "accounts",  # User profiles & roles
     "config",  # Theme & navigation configuration
     "academics",  # Academic management (students, classes, courses)

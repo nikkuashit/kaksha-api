@@ -97,6 +97,7 @@ urlpatterns = [
     path("workflows/", include("workflows.urls")),
     # Notifications API endpoints
     path("notifications/", include("notifications.urls")),
+    path("platform/", include("platform_ops.urls")),
     # Academics API endpoints (Students, Classes, Academic Years)
     path("academics/", include("academics.urls")),
     # Org onboarding data import (templates, validate, chunked commit)
