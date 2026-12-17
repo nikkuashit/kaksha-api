@@ -1,0 +1,55 @@
+name: Draft release notes
+
+# Push a tag like v1.4.0 and a DRAFT release appears with the changelog written from the commit messages since the
+# previous tag. Nothing is published until you open the draft, read it, and press "Publish".
+#   git tag v1.4.0 && git push origin v1.4.0
+# (GitHub's own "generate release notes" lists merged pull requests; this project pushes commits directly, so the
+# list is built from the commits instead.)
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  draft-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history, needed to find the previous tag)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Write the changelog from commit messages
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "${tag}^" 2>/dev/null || true)
+          if [ -n "$prev" ]; then range="${prev}..${tag}"; else range="$tag"; fi
+          {
+            echo "## What's changed"
+            echo
+            # first release: cap the list; later releases list everything since the previous tag
+            git log --no-merges --max-count=300 --pretty='- %s (%h)' "$range"
+            echo
+            if [ -n "$prev" ]; then
+              echo "**Full changelog:** https://github.com/${GITHUB_REPOSITORY}/compare/${prev}...${tag}"
+            fi
+          } > notes.md
+          echo "Previous tag: ${prev:-none}"; wc -l notes.md
+
+      - name: Create (or refresh) the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          flags=""
+          case "$tag" in *-*) flags="--prerelease" ;; esac   # v1.4.0-beta.1 is marked as a pre-release
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --notes-file notes.md
+          else
+            gh release create "$tag" --draft $flags --title "$tag" --notes-file notes.md
+          fi
