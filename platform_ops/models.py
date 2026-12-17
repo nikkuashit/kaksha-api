@@ -41,3 +41,18 @@ class PlatformSetting(models.Model):
 
     def __str__(self):
         return self.key
+
+
+class TwoFactor(models.Model):
+    """A company-console user's authenticator-app secret (encrypted) and recovery codes (hashed). See twofactor.py."""
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='two_factor')
+    secret_encrypted = models.TextField()
+    confirmed_at = models.DateTimeField(null=True, blank=True)       # empty until the first code proved the app works
+    recovery_hashes = models.JSONField(default=list, blank=True)
+    last_step = models.BigIntegerField(default=0)                    # newest time step already used (no replays)
+    failed_attempts = models.PositiveSmallIntegerField(default=0)
+    locked_until = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f'2FA of {self.user.get_username()} ({"on" if self.confirmed_at else "not confirmed"})'

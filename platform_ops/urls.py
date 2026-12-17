@@ -1,11 +1,16 @@
 from django.urls import path
 
-from . import views
+from . import views, views_2fa
 
 urlpatterns = [
     path('me/', views.MeView.as_view(), name='platform-me'),
+    path('2fa/', views_2fa.StatusView.as_view(), name='platform-2fa'),
+    path('2fa/setup/', views_2fa.SetupView.as_view(), name='platform-2fa-setup'),
+    path('2fa/enable/', views_2fa.EnableView.as_view(), name='platform-2fa-enable'),
+    path('2fa/verify/', views_2fa.VerifyView.as_view(), name='platform-2fa-verify'),
     path('settings/', views.SettingsView.as_view(), name='platform-settings'),
     path('team/', views.TeamView.as_view(), name='platform-team'),
     path('team/<uuid:pk>/', views.TeamDetailView.as_view(), name='platform-team-member'),
+    path('team/<uuid:pk>/reset-2fa/', views.TeamResetTwoFactorView.as_view(), name='platform-team-reset-2fa'),
     path('team/<uuid:pk>/reset-password/', views.TeamResetPasswordView.as_view(), name='platform-team-reset'),
 ]

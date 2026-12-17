@@ -17,7 +17,7 @@ from tenants.audit import record_audit
 
 from .capabilities import ASSIGNABLE_ROLES, EVERYTHING, ROLE_LABELS, capabilities_for, platform_role
 from . import readiness, settings_store
-from .models import PlatformMember
+from .models import PlatformMember, TwoFactor
 from .permissions import HasCapability, IsPlatformStaff
 
 User = get_user_model()
@@ -49,6 +49,7 @@ def _member_json(member):
         'last_name': u.last_name, 'role': member.role, 'role_label': ROLE_LABELS.get(member.role, member.role),
         'is_active': member.is_active, 'must_change_password': member.must_change_password, 'is_owner': False,
         'last_login': u.last_login, 'created_at': member.created_at,
+        'two_factor': bool(getattr(u, 'two_factor', None) and u.two_factor.confirmed_at),
     }
 
 
@@ -57,11 +58,17 @@ def _owner_json(u):
         'id': f'owner-{u.pk}', 'username': u.get_username(), 'email': u.email, 'first_name': u.first_name,
         'last_name': u.last_name, 'role': 'owner', 'role_label': ROLE_LABELS['owner'], 'is_active': u.is_active,
         'must_change_password': False, 'is_owner': True, 'last_login': u.last_login, 'created_at': u.date_joined,
+        'two_factor': bool(getattr(u, 'two_factor', None) and u.two_factor.confirmed_at),
     }
 
 
 def _owners():
     return User.objects.filter(Q(is_superuser=True) | Q(profile__role=SUPER_ADMIN)).distinct().order_by('username')
+
+
+def two_factor_state(request):
+    from .views_2fa import state
+    return state(request)
 
 
 class MeView(APIView):
@@ -76,6 +83,7 @@ class MeView(APIView):
             'username': u.get_username(), 'email': u.email, 'first_name': u.first_name, 'last_name': u.last_name,
             'role': role, 'role_label': ROLE_LABELS.get(role, role), 'capabilities': list(caps),
             'everything': EVERYTHING in caps, 'must_change_password': bool(member and member.must_change_password),
+            'two_factor': two_factor_state(request),
         })
 
 
@@ -223,3 +231,17 @@ class SettingsView(APIView):
         _audit(request, 'update', ('platform_ops.PlatformSetting', settings_store.SIGNUP_VERIFICATION, 'signup verification'),
                enabled=want)
         return Response(self._payload())
+
+
+class TeamResetTwoFactorView(_MemberAction):
+    """POST: forget someone's authenticator (a lost phone). They set it up again at their next sign-in, and every
+    session they had stops working at once."""
+
+    def post(self, request, pk):
+        member = self.member(pk)
+        if member is None:
+            return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
+        deleted, _ = TwoFactor.objects.filter(user=member.user).delete()
+        _audit(request, 'update', ('platform_ops.PlatformMember', str(member.pk), member.user.get_username()),
+               action_detail='2fa_reset', had_two_factor=bool(deleted))
+        return Response({**_member_json(member), 'two_factor_reset': bool(deleted)})
