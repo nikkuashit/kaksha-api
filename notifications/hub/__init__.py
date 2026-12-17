@@ -9,3 +9,8 @@ def publish(*args, **kwargs):
 def hub_enabled(organization):
     from .engine import hub_enabled as _enabled
     return _enabled(organization)
+
+
+def publish_many(*args, **kwargs):
+    from .bulk import publish_many as _publish_many
+    return _publish_many(*args, **kwargs)

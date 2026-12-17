@@ -203,6 +203,9 @@ class NotificationDelivery(TenantScopedModel):
     attempt = models.PositiveSmallIntegerField(default=1)
     ladder_step = models.PositiveSmallIntegerField(default=0)
     send_attempts = models.PositiveSmallIntegerField(default=0)
+    usage_units = models.PositiveIntegerField(
+        default=0, help_text='Units already recorded in the UsageLedger for this delivery '
+                             '(1 per message; voice = whole minutes, trued up from the call receipt)')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -325,3 +328,49 @@ class WorkerLock(models.Model):
     name = models.CharField(max_length=40, unique=True)
     locked_until = models.DateTimeField(null=True, blank=True)
     holder = models.CharField(max_length=80, blank=True)
+    last_run_at = models.DateTimeField(null=True, blank=True, help_text='When the worker last finished a pass')
+
+
+# ------------------------------------------------------------------ provider template map (platform level)
+
+
+class MessageTemplateMap(models.Model):
+    """Which provider-approved template carries (event, channel, language).
+
+    PLATFORM level, not per school: one Kaksha WhatsApp number / DLT entity serves every school, and the
+    school name is variable #1 of every template. ``variables`` is the ordered list of variable names
+    ({{1}} = variables[0] = 'school'); ``body`` is the exact provider text with {{1}}.. placeholders
+    (for voice: the text-to-speech script). External channels only send through an ``approved`` row.
+    """
+    CHANNEL_CHOICES = [('whatsapp', 'WhatsApp'), ('sms', 'SMS'), ('voice', 'Voice call')]
+    STATUS_CHOICES = [('draft', 'Draft'), ('submitted', 'Submitted'), ('approved', 'Approved'),
+                      ('rejected', 'Rejected')]
+    CATEGORY_CHOICES = [('utility', 'Utility'), ('authentication', 'Authentication')]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event_type = models.CharField(max_length=50)
+    channel = models.CharField(max_length=10, choices=CHANNEL_CHOICES)
+    language = models.CharField(max_length=8)
+    provider_template_name = models.CharField(max_length=120, blank=True,
+                                              help_text='WhatsApp template name / SMS template label at the aggregator')
+    provider_template_id = models.CharField(max_length=120, blank=True,
+                                            help_text='Aggregator template id (MSG91 template_id / Meta id)')
+    dlt_template_id = models.CharField(max_length=60, blank=True, help_text='TRAI DLT content template id (SMS, voice)')
+    approval_status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='draft')
+    variables = models.JSONField(default=list, blank=True, help_text="Ordered names; {{1}} = first, always 'school'")
+    body = models.TextField(blank=True, help_text='Provider text with {{1}}.. placeholders (voice: the TTS script)')
+    category = models.CharField(max_length=15, choices=CATEGORY_CHOICES, default='utility')
+    notes = models.TextField(blank=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['event_type', 'channel', 'language']
+        constraints = [models.UniqueConstraint(fields=['event_type', 'channel', 'language'],
+                                               name='uniq_template_map_row')]
+        indexes = [models.Index(fields=['approval_status'])]
+
+    def __str__(self):
+        return f'{self.event_type}/{self.channel}/{self.language} [{self.approval_status}]'

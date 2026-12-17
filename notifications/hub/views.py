@@ -9,6 +9,7 @@ from django.db.models import Count, Sum
 from django.http import HttpResponse
 from django.utils.html import escape
 from rest_framework import serializers, status
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -26,6 +27,7 @@ from . import clock, engine, hours as hours_mod, policy as policy_mod, recipient
 from .adapters import get_provider_for_webhook, provider_name
 from .catalog import CATALOG, DEFAULT_LADDERS, catalog_metadata, ladder_for
 from .render import LANGUAGES
+from . import templatemap
 
 HUB_STAFF_ROLES = (SCHOOL_ADMIN, SCHOOL_STAFF, ACCOUNTANT, CLERK, SUPER_ADMIN)
 TASK_ROLES_FOR = {'fee_desk': (ACCOUNTANT,), 'principal': (SCHOOL_ADMIN,), 'class_teacher': ()}
@@ -313,7 +315,8 @@ class UsageView(HubView):
             used = sent_today.get(ch, 0)
             c = by_channel.get(ch, {'count': 0, 'est_cost': Decimal('0')})
             channels.append({
-                'channel': ch, 'count': c['count'], 'est_cost': str(c['est_cost']),
+                'channel': ch, 'unit': 'minutes' if ch == 'voice' else 'messages',
+                'count': c['count'], 'est_cost': str(c['est_cost']),
                 'daily_cap': cap, 'sent_today': used,
                 'daily_percent_used': round(used * 100 / cap, 1) if cap else None})
         total = sum((c['est_cost'] for c in by_channel.values()), Decimal('0'))
@@ -637,6 +640,85 @@ class MyPreferencesView(HubView):
         record_audit(request, g.organization, 'update', ('notifications.GuardianNotificationPreference', str(pref.pk), ''),
                      extra={'fields': ','.join(k for k in ('language', 'preferred_channels', 'consents') if k in data)})
         return Response(self._payload(g))
+
+
+# ------------------------------------------------------------------ ops: health and delivery log
+
+
+class HealthView(HubView):
+    """Is the hub able to send? Provider mode, templates, worker heartbeat, queue, recent failures.
+    Never returns keys, secrets or phone numbers (only the NAMES of missing settings)."""
+    permission_classes = _admin_view(IsHubAdmin)
+    STALE_AFTER = dt.timedelta(minutes=5)
+
+    def get(self, request):
+        from django.conf import settings
+        from ..models_hub import WorkerLock
+        from .adapters import aggregator
+        org = require_organization(request)
+        now = clock.now()
+        name = provider_name()
+        out = {'enabled': engine.hub_enabled(org), 'provider': name}
+        if name == 'msg91':
+            out['provider_mode'] = 'sandbox' if aggregator.is_test_mode() else 'live'
+            out['test_mode'] = aggregator.is_test_mode()
+            out['test_numbers_configured'] = len(aggregator.whitelist())
+            out['channels_ready'] = {ch: {'ready': not aggregator.missing_config(ch),
+                                          'missing_settings': aggregator.missing_config(ch)}
+                                     for ch in ('whatsapp', 'sms', 'voice')}
+            out['webhook_secret_configured'] = bool(getattr(settings, 'MSG91_WEBHOOK_SECRET', ''))
+        else:
+            out['provider_mode'] = name           # console | mock: nothing real is sent
+            out['test_mode'] = False
+        out['templates'] = templatemap.approval_summary()
+        lock = WorkerLock.objects.filter(name='process_notifications').first()
+        last = lock.last_run_at if lock else None
+        out['last_worker_run'] = last
+        out['worker_stale'] = last is None or (now - last) > self.STALE_AFTER
+        base = NotificationDelivery.all_objects.filter(organization=org)
+        out['queue'] = {
+            'queued': base.filter(status='queued').count(), 'held': base.filter(status='held').count(),
+            'due_now': base.filter(status__in=NotificationDelivery.PENDING, scheduled_for__lte=now).count()}
+        failed = base.filter(status='failed', updated_at__gte=now - dt.timedelta(hours=24))
+        out['failures_24h'] = failed.count()
+        out['failures_by_code'] = {r['error_code'] or 'unknown': r['n'] for r in
+                                   failed.values('error_code').annotate(n=Count('id'))}
+        return Response(out)
+
+
+class DeliveryPagination(PageNumberPagination):
+    page_size = 25
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+
+class DeliveriesView(HubView):
+    """The school's delivery log, newest first. Filters: status, channel, event_type (400 on unknown values)."""
+    permission_classes = _admin_view(IsHubAdmin)
+
+    def get(self, request):
+        org = require_organization(request)
+        qs = NotificationDelivery.all_objects.filter(organization=org)
+        for param, valid in (('status', {c for c, _ in NotificationDelivery.STATUS_CHOICES}),
+                             ('channel', set(CHANNELS)), ('event_type', set(CATALOG))):
+            value = request.query_params.get(param)
+            if value:
+                if value not in valid:
+                    return _err(f'Unknown {param}.')
+                qs = qs.filter(**{('event__event_type' if param == 'event_type' else param): value})
+        qs = qs.select_related('event', 'event__student', 'guardian').order_by('-created_at', '-id')
+        paginator = DeliveryPagination()
+        page = paginator.paginate_queryset(qs, request, view=self)
+        rows = []
+        for d in page:
+            row = _delivery_json(d)
+            st = d.event.student
+            row.update({'event_id': str(d.event_id), 'event_type': d.event.event_type, 'severity': d.event.severity,
+                        'student': str(d.event.student_id) if d.event.student_id else None,
+                        'student_name': f'{st.first_name} {st.last_name}'.strip() if st else None,
+                        'created_at': d.created_at})
+            rows.append(row)
+        return paginator.get_paginated_response(rows)
 
 
 # ------------------------------------------------------------------ test send, webhooks

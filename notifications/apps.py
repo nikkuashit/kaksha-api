@@ -8,3 +8,5 @@ class NotificationsConfig(AppConfig):
     def ready(self):
         """Import signals when Django starts"""
         import notifications.signals  # noqa: F401
+        from notifications.hub import hooks
+        hooks.connect()

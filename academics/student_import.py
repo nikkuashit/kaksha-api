@@ -44,7 +44,7 @@ MAX_COMPRESSION_RATIO = 200
 REQUIRED_COLUMNS = ['first_name', 'last_name', 'admission_number', 'date_of_birth', 'gender', 'grade', 'section']
 OPTIONAL_COLUMNS = [
     'roll_number', 'father_name', 'mother_name', 'guardian_name', 'parent_phone', 'parent_email',
-    'address', 'blood_group', 'admission_date',
+    'address', 'blood_group', 'admission_date', 'messaging_consent',
 ]
 ALL_COLUMNS = REQUIRED_COLUMNS + OPTIONAL_COLUMNS
 
@@ -54,6 +54,7 @@ EXAMPLE_ROW = {
     'roll_number': '12', 'father_name': 'Rakesh Sharma', 'mother_name': 'Sunita Sharma',
     'guardian_name': '', 'parent_phone': '9876543210', 'parent_email': 'rakesh@example.com',
     'address': '12 Station Road, Korba', 'blood_group': 'B+', 'admission_date': '2024-04-01',
+    'messaging_consent': '',
 }
 # Rows carrying this admission number are the untouched template example and are ignored.
 EXAMPLE_ADMISSION_NUMBER = 'sample-001'
@@ -73,12 +74,14 @@ ALIASES = {
     'email': 'parent_email',
     'bloodgroup': 'blood_group',
     'date_of_admission': 'admission_date', 'admission_dt': 'admission_date',
+    'consent': 'messaging_consent', 'whatsapp_sms_consent': 'messaging_consent',
+    'consent_for_whatsapp_sms': 'messaging_consent',
 }
 
 FIELD_MAX = {
     'first_name': 100, 'last_name': 100, 'admission_number': 50, 'roll_number': 20,
     'address': 255, 'grade': 100, 'section': 10, 'parent_phone': 40, 'parent_email': 254,
-    'father_name': 200, 'mother_name': 200, 'guardian_name': 200,
+    'father_name': 200, 'mother_name': 200, 'guardian_name': 200, 'messaging_consent': 10,
 }
 
 GENDERS = {
@@ -574,7 +577,14 @@ def _validate_parent(r, raw, parents, pending_by_phone, pending_by_email, new_ke
         if phone is None and not r.errors_for('parent_phone'):
             r.error('parent_phone', 'parent_phone is required to create a parent login')
     r.parent = info
-    r.parsed['parent'] = {'first_name': first, 'last_name': last, 'relation': relation, 'phone': phone or '', 'email': email}
+    consent = None
+    try:
+        from notifications.hub.consent import parse_yes_no
+        consent = parse_yes_no(raw.get('messaging_consent', ''))
+    except ValueError:
+        r.warn('messaging_consent', 'Consent for WhatsApp/SMS must be Yes or No - ignored')
+    r.parsed['parent'] = {'first_name': first, 'last_name': last, 'relation': relation, 'phone': phone or '',
+                          'email': email, 'consent': consent}
 
     if r.errors or r.action == 'skip':
         return
@@ -714,7 +724,7 @@ def create_parent(organization, pinfo, address='', is_primary_contact=True):
     return parent, username, password
 
 
-def _write_row(organization, acting_profile, r, parents):
+def _write_row(organization, acting_profile, r, parents, consent_source='import'):
     p, raw, section = r.parsed, r.raw, r.section
     academic_year = section.academic_year
     admission_date = p.get('admission_date') or date.today()
@@ -773,6 +783,9 @@ def _write_row(organization, acting_profile, r, parents):
                 student=student, parent=parent_obj,
                 is_primary=not StudentParent.objects.filter(student=student, is_primary=True).exists(),
             )
+        if pinfo.get('consent') is not None:
+            from notifications.hub.consent import capture_consent
+            capture_consent(parent_obj, whatsapp=pinfo['consent'], sms=pinfo['consent'], source=consent_source)
         parent_cred = {
             'parent_name': f'{parent_obj.first_name} {parent_obj.last_name}'.strip(),
             'parent_relation': parent_obj.relation, 'parent_phone': parent_obj.phone,
@@ -880,6 +893,7 @@ def build_template(file_type):
         'parent_phone': '10-digit mobile. Siblings sharing a phone share one parent login.',
         'parent_email': 'Optional', 'address': 'Optional', 'blood_group': 'Optional, e.g. B+',
         'admission_date': 'Optional, defaults to today',
+        'messaging_consent': 'Optional. Yes if the parent agreed to WhatsApp/SMS notices, No if not. Blank leaves it unchanged.',
     }
     for col in ALL_COLUMNS:
         info.append([col, 'yes' if col in REQUIRED_COLUMNS else 'no', notes[col]])

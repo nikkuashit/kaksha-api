@@ -27,6 +27,10 @@ class RenderError(Exception):
     pass
 
 
+class TemplateNotApproved(RenderError):
+    """The provider has no approved template for this event/channel (in any usable language)."""
+
+
 @dataclass
 class Rendered:
     channel: str
@@ -34,12 +38,16 @@ class Rendered:
     template_key: str
     title: str
     body: str
-    variables: list = field(default_factory=list)   # [(name, value)] in order of first use (WhatsApp params)
+    variables: list = field(default_factory=list)   # [(name, value)] in order ({{1}}.. of the provider template)
+    provider_template_name: str = ''                # from MessageTemplateMap (approved rows only)
+    provider_template_id: str = ''
+    dlt_template_id: str = ''
+    mapped: bool = False                            # rendered through an approved MessageTemplateMap row
 
     @property
     def template_name(self):
         """Provider-side template name (WhatsApp/DLT), e.g. kaksha_fee_overdue_whatsapp_hi."""
-        return f'{self.template_key}_{self.language}'
+        return self.provider_template_name or f'{self.template_key}_{self.language}'
 
 
 def language_names():
@@ -78,11 +86,23 @@ def pick_text(event_type, channel, language):
     raise RenderError(f'no template text for {event_type}/{channel}')
 
 
-def render(event, channel, language, school_name, child_first_name='', ack_url=''):
+def render(event, channel, language, school_name, child_first_name='', ack_url='', enforce_approval=False):
+    """``enforce_approval`` (real providers): whatsapp/sms/voice are rendered through an APPROVED
+    MessageTemplateMap row (provider template + ordered variables, voice = TTS script) or refused with
+    TemplateNotApproved. Console/mock providers pass False and render straight from texts.py."""
     spec = get_spec(event.event_type)
     if channel not in spec.templates:
         raise RenderError(f'{event.event_type} has no {channel} template')
-    lang, (title, body) = pick_text(event.event_type, channel, language)
+    mapped = None
+    if enforce_approval and channel in ('whatsapp', 'sms', 'voice'):
+        from . import templatemap
+        mapped, lang = templatemap.resolve(event.event_type, channel, language, FALLBACK_LANGUAGE)
+        if mapped is None:
+            raise TemplateNotApproved(f'no approved {channel} template for {event.event_type}')
+        title, text = pick_text(event.event_type, channel, lang)[1]
+        body = templatemap.from_provider_body(mapped.body, list(mapped.variables)) if mapped.body else text
+    else:
+        lang, (title, body) = pick_text(event.event_type, channel, language)
     values = {k: v for k, v in (event.payload or {}).items() if not isinstance(v, (dict, list))}
     values['school'] = school_name
     values['child'] = child_first_name
@@ -101,6 +121,20 @@ def render(event, channel, language, school_name, child_first_name='', ack_url='
 
     title, body = sub(title), sub(body)
     limit = LIMITS.get(channel, 1000)
+    if mapped is not None:
+        # The provider template is fixed text: nothing may be appended, and every variable is sent in order.
+        ordered = []
+        for name in mapped.variables:
+            raw = values.get(name)
+            if raw in (None, ''):
+                raise RenderError(f'missing variable {name}')
+            ordered.append((name, _cap(name, channel, clean(_format(name, raw)))))
+        return Rendered(channel=channel, language=lang, template_key=spec.templates[channel], title=title[:200],
+                        body=body, variables=ordered,
+                        provider_template_name=mapped.provider_template_name
+                        or f'{spec.templates[channel]}_{lang}',
+                        provider_template_id=mapped.provider_template_id, dlt_template_id=mapped.dlt_template_id,
+                        mapped=True)
     if ack_url and channel in ('whatsapp', 'sms', 'voice'):
         label = {'en': 'Confirm', 'hi': 'पुष्टि'}.get(lang, 'Confirm')
         extra = f' {label}: {ack_url}'

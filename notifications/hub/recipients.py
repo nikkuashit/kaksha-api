@@ -43,18 +43,16 @@ def normalise_phone(phone):
     return digits[-10:] if len(digits) >= 10 else digits
 
 
-def resolve_guardians(student, severity, today=None):
-    """Recipients for an event about ``student`` (empty when the student is gone)."""
+def _links_query(today=None):
     from academics.models import StudentParent
     from academics.models_safety import relationship_active_q
-    if student is None or getattr(student, 'deleted_at', None) is not None:
-        return []
-    links = list(
-        StudentParent.objects.filter(
-            relationship_active_q(today=today), student=student,
-            parent__deleted_at__isnull=True, parent__is_active=True,
-            parent__organization_id=student.organization_id,
-        ).select_related('parent', 'parent__user_profile__user').order_by('priority', '-is_primary', 'created_at'))
+    return StudentParent.objects.filter(
+        relationship_active_q(today=today), parent__deleted_at__isnull=True, parent__is_active=True,
+    ).select_related('parent', 'parent__user_profile__user').order_by('priority', '-is_primary', 'created_at')
+
+
+def _recipients_from_links(links, severity):
+    """The Recipients for ONE student's (ordered, active) guardian links."""
     if severity >= 5:
         chosen = [l for l in links if l.is_emergency_contact] or links
     else:
@@ -75,6 +73,27 @@ def resolve_guardians(student, severity, today=None):
             is_emergency=link.is_emergency_contact, name=f'{parent.first_name} {parent.last_name}'.strip(),
             relation=parent.relation, external_ok=ok or not norm))
     return out
+
+
+def resolve_guardians(student, severity, today=None):
+    """Recipients for an event about ``student`` (empty when the student is gone)."""
+    if student is None or getattr(student, 'deleted_at', None) is not None:
+        return []
+    links = list(_links_query(today).filter(student=student, parent__organization_id=student.organization_id))
+    return _recipients_from_links(links, severity)
+
+
+def resolve_guardians_bulk(students, severity, today=None):
+    """{student_id: [Recipient]} for many students in ONE query (same rules as resolve_guardians)."""
+    from django.db.models import F
+    students = [s for s in students if getattr(s, 'deleted_at', None) is None]
+    by_student = {s.pk: [] for s in students}
+    if not students:
+        return by_student
+    links = _links_query(today).filter(student__in=students, parent__organization_id=F('student__organization_id'))
+    for link in links:
+        by_student[link.student_id].append(link)
+    return {sid: _recipients_from_links(l, severity) for sid, l in by_student.items()}
 
 
 def staff_for_role(organization, role, student=None):
@@ -115,7 +134,10 @@ def get_preference(guardian=None, user=None):
 
 def language_for(cfg, organization, guardian=None, user=None):
     """Guardian's choice, else the school's default, else by state (Hindi belt), else English."""
-    pref = get_preference(guardian, user)
+    return language_from_pref(cfg, organization, get_preference(guardian, user))
+
+
+def language_from_pref(cfg, organization, pref):
     if pref and pref.language:
         return pref.language
     if cfg is not None and cfg.default_language:

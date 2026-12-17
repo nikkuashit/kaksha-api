@@ -1151,6 +1151,16 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                     derived = attendance_modes.derive_day_status([a.status for a in period_rows], threshold)
                     attendance_map[str(sid)] = SimpleNamespace(status=derived['status'], remarks='', id=None)
 
+        # Approved student leave that day (one query): informational, never changes a mark
+        from django.utils.dateparse import parse_date as _parse_date
+        from student_leave.services import covered_student_ids
+        try:
+            leave_day = _parse_date(str(date))
+        except ValueError:
+            leave_day = None
+        on_leave_ids = covered_student_ids(
+            getattr(request, 'organization', None), leave_day, [s.id for s in ordered_students])
+
         # Build response with all students
         result = []
         for student in ordered_students:
@@ -1172,7 +1182,8 @@ class AttendanceViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
                 'desk_position': seating['desk_position'] if seating else None,
                 'status': attendance.status if attendance else None,
                 'remarks': attendance.remarks if attendance else '',
-                'attendance_id': str(attendance.id) if attendance else None
+                'attendance_id': str(attendance.id) if attendance else None,
+                'on_leave': str(student.id) in on_leave_ids,
             })
 
         return Response({
@@ -1686,6 +1697,10 @@ class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             students = students.filter(current_section__grade_id=exam.grade_id)
         else:
             return 0
+        from notifications.hub.publishers import publish_exam_results
+        hub = publish_exam_results(exam.academic_year.organization, students, exam.name, f'exam:{exam.pk}')
+        if hub is not None:          # the school is on the notification hub: it owns the parents' notices
+            return hub['events']
         user_ids = parent_user_ids_of_students(students)
         Notification.objects.bulk_create([
             Notification(
@@ -1776,7 +1791,14 @@ class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             is_current=True
         ).values_list('student_id', flat=True)
 
-        if student_ids:
+        from notifications.hub.publishers import publish_exam_results
+        import hashlib
+        key = 'bulk:' + hashlib.sha1(','.join(sorted(str(e['id']) for e in published_exams)).encode()).hexdigest()[:20]
+        names = ', '.join(e['name'] for e in published_exams[:3]) or 'exams'
+        hub = publish_exam_results(
+            section.academic_year.organization, Student.objects.filter(pk__in=list(student_ids)), names, key) \
+            if (student_ids and published_exams) else None
+        if student_ids and hub is None:
             # Find unique parents of these students
             parent_user_ids = Parent.objects.filter(
                 students__id__in=student_ids,

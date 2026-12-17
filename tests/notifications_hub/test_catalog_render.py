@@ -143,7 +143,7 @@ def test_no_template_for_a_channel_is_a_render_error():
 
 def test_whatsapp_variables_listed_in_order_for_template_parameters():
     out = render(_ev('fee_due_soon', amount='10', due_date='2026-12-20'), 'whatsapp', 'en', 'S', 'Kid')
-    assert [n for n, _ in out.variables] == ['child', 'amount', 'due_date', 'school']
+    assert [n for n, _ in out.variables] == ['school', 'child', 'amount', 'due_date']   # school is always {{1}}
     assert out.template_name == 'kaksha_fee_due_soon_whatsapp_en'
 
 

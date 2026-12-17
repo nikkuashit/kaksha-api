@@ -16,11 +16,11 @@ TEXTS = {
         },
         'whatsapp': {
             'en': ('Fee due soon',
-                   "Dear parent, {{child}}'s school fee of Rs {{amount}} is due on {{due_date}}. "
-                   'Please pay on time. - {{school}}'),
+                   "Update from {{school}}: Dear parent, {{child}}'s school fee of Rs {{amount}} is due on {{due_date}}. "
+                   'Please pay on time.'),
             'hi': ('फीस जमा करने की तारीख पास है',
-                   'प्रिय अभिभावक, {{child}} की स्कूल फीस Rs {{amount}} की अंतिम तारीख {{due_date}} है। '
-                   'कृपया समय पर जमा करें। - {{school}}'),
+                   'सूचना, {{school}}: प्रिय अभिभावक, {{child}} की स्कूल फीस Rs {{amount}} की अंतिम तारीख {{due_date}} है। '
+                   'कृपया समय पर जमा करें।'),
         },
         'sms': {
             'en': ('', "{{school}}: {{child}}'s fee Rs {{amount}} is due on {{due_date}}. Please pay on time."),
@@ -35,11 +35,11 @@ TEXTS = {
         },
         'whatsapp': {
             'en': ('Fee overdue',
-                   "Dear parent, {{child}}'s school fee of Rs {{amount}} is overdue by {{days_overdue}} days. "
-                   'Please pay at the earliest or contact the school office. - {{school}}'),
+                   "Update from {{school}}: Dear parent, {{child}}'s school fee of Rs {{amount}} is overdue by {{days_overdue}} days. "
+                   'Please pay at the earliest or contact the school office.'),
             'hi': ('फीस बकाया है',
-                   'प्रिय अभिभावक, {{child}} की स्कूल फीस Rs {{amount}} को {{days_overdue}} दिन से अधिक हो गए हैं। '
-                   'कृपया जल्द जमा करें या स्कूल कार्यालय से संपर्क करें। - {{school}}'),
+                   'सूचना, {{school}}: प्रिय अभिभावक, {{child}} की स्कूल फीस Rs {{amount}} को {{days_overdue}} दिन से अधिक हो गए हैं। '
+                   'कृपया जल्द जमा करें या स्कूल कार्यालय से संपर्क करें।'),
         },
         'sms': {
             'en': ('', "{{school}}: {{child}}'s fee Rs {{amount}} is {{days_overdue}} days overdue. Please pay now."),
@@ -58,8 +58,8 @@ TEXTS = {
             'hi': ('बस आ रही है', 'स्कूल बस {{child}} के लिए {{stop}} पर पहुँच रही है। - {{school}}'),
         },
         'whatsapp': {
-            'en': ('Bus arriving', 'The school bus is arriving at {{stop}} for {{child}}. - {{school}}'),
-            'hi': ('बस आ रही है', 'स्कूल बस {{child}} के लिए {{stop}} पर पहुँच रही है। - {{school}}'),
+            'en': ('Bus arriving', 'Update from {{school}}: The school bus is arriving at {{stop}} for {{child}}.'),
+            'hi': ('बस आ रही है', 'सूचना, {{school}}: स्कूल बस {{child}} के लिए {{stop}} पर पहुँच रही है।'),
         },
         'sms': {
             'en': ('', '{{school}}: bus arriving at {{stop}} for {{child}}.'),
@@ -75,11 +75,11 @@ TEXTS = {
         },
         'whatsapp': {
             'en': ('Absence recorded',
-                   'Dear parent, {{child}} was marked absent on {{date}} and we have no leave on record. '
-                   'If you know where {{child}} is, please confirm to the school. - {{school}}'),
+                   'Update from {{school}}: Dear parent, {{child}} was marked absent on {{date}} and we have no leave on record. '
+                   'If you know where {{child}} is, please confirm to the school.'),
             'hi': ('अनुपस्थिति दर्ज हुई',
-                   'प्रिय अभिभावक, {{child}} {{date}} को अनुपस्थित है और हमारे पास कोई अवकाश दर्ज नहीं है। '
-                   'यदि आपको पता है कि {{child}} कहाँ है, तो कृपया स्कूल को बताएँ। - {{school}}'),
+                   'सूचना, {{school}}: प्रिय अभिभावक, {{child}} {{date}} को अनुपस्थित है और हमारे पास कोई अवकाश दर्ज नहीं है। '
+                   'यदि आपको पता है कि {{child}} कहाँ है, तो कृपया स्कूल को बताएँ।'),
         },
         'sms': {
             'en': ('', '{{school}}: {{child}} is absent on {{date}}, no leave on record. Please confirm.'),
@@ -98,10 +98,8 @@ TEXTS = {
             'hi': ('अनुपस्थिति दर्ज हुई', '{{child}} {{date}} को अनुपस्थित था/थी। अवकाश दर्ज है। - {{school}}'),
         },
         'whatsapp': {
-            'en': ('Absence recorded', 'Dear parent, {{child}} was absent on {{date}}. A leave is on record. '
-                                       '- {{school}}'),
-            'hi': ('अनुपस्थिति दर्ज हुई', 'प्रिय अभिभावक, {{child}} {{date}} को अनुपस्थित था/थी। अवकाश दर्ज है। '
-                                          '- {{school}}'),
+            'en': ('Absence recorded', 'Update from {{school}}: Dear parent, {{child}} was absent on {{date}}. A leave is on record.'),
+            'hi': ('अनुपस्थिति दर्ज हुई', 'सूचना, {{school}}: प्रिय अभिभावक, {{child}} {{date}} को अनुपस्थित था/थी। अवकाश दर्ज है।'),
         },
         'sms': {
             'en': ('', '{{school}}: {{child}} was absent on {{date}}. Leave is on record.'),
@@ -136,8 +134,8 @@ TEXTS = {
             'hi': ('लेने आने में देरी', '{{child}} को लेने में देरी हो रही है। कृपया स्कूल से संपर्क करें। - {{school}}'),
         },
         'whatsapp': {
-            'en': ('Pickup delayed', "{{child}}'s pickup is running late. Please check with the school. - {{school}}"),
-            'hi': ('लेने आने में देरी', '{{child}} को लेने में देरी हो रही है। कृपया स्कूल से संपर्क करें। - {{school}}'),
+            'en': ('Pickup delayed', "Update from {{school}}: {{child}}'s pickup is running late. Please check with the school."),
+            'hi': ('लेने आने में देरी', 'सूचना, {{school}}: {{child}} को लेने में देरी हो रही है। कृपया स्कूल से संपर्क करें।'),
         },
         'sms': {
             'en': ('', "{{school}}: {{child}}'s pickup is late. Please contact the school."),
@@ -150,8 +148,8 @@ TEXTS = {
             'hi': ('आपातकालीन सूचना', '{{school}} में आपातकाल: {{message}}'),
         },
         'whatsapp': {
-            'en': ('Emergency alert', 'Emergency alert from {{school}}: {{message}} Please contact the school.'),
-            'hi': ('आपातकालीन सूचना', '{{school}} की ओर से आपातकालीन सूचना: {{message}} कृपया स्कूल से संपर्क करें।'),
+            'en': ('Emergency alert', 'Emergency alert from Update from {{school}}: {{message}} Please contact the school.'),
+            'hi': ('आपातकालीन सूचना', 'आपातकालीन सूचना, {{school}}: {{message}} कृपया स्कूल से संपर्क करें।'),
         },
         'sms': {
             'en': ('', 'EMERGENCY {{school}}: {{message}}'),

@@ -70,6 +70,9 @@ class ParentsDataset(Dataset):
         Column('address', 'Address', max_length=255, example='', help='Optional.'),
         Column('occupation', 'Occupation', max_length=100, example='', help='Optional.'),
         Column('alternate_phone', 'Alternate phone', max_length=20, example='', help='Optional second number.'),
+        Column('messaging_consent', 'Consent for WhatsApp/SMS (Yes/No)', type='bool', example='',
+               aliases=('consent', 'whatsapp_sms_consent'),
+               help='Optional. Yes if this person agreed to WhatsApp/SMS notices, No if not. Blank keeps the current value.'),
     )
 
     def existing_count(self, organization):
@@ -176,6 +179,17 @@ class ParentsDataset(Dataset):
             out['phone'] = row.scratch['phone']
         return out
 
+    @staticmethod
+    def _consent_changed(parent, row):
+        want = row.values.get('messaging_consent')
+        if want is None:
+            return False
+        from notifications.models import ChannelConsent
+        status = 'opted_in' if want else 'opted_out'
+        have = {c.channel: c.status for c in ChannelConsent.all_objects.filter(
+            guardian=parent, channel__in=('whatsapp', 'sms'))}
+        return any(have.get(ch) != status for ch in ('whatsapp', 'sms'))
+
     def plan_row(self, ctx, row):
         student = ctx._parents_students.get(row.scratch['adm'])
         parent, _ = people.parent_index(ctx).find(row.scratch['phone'], row.scratch['email'])
@@ -185,7 +199,8 @@ class ParentsDataset(Dataset):
         if link is None:
             return 'create'
         changed = {k: x for k, x in self._link_values(row).items() if getattr(link, k) != x}
-        return 'update' if changed or self._parent_values(parent, row) else 'unchanged'
+        return 'update' if changed or self._parent_values(parent, row) or self._consent_changed(parent, row) \
+            else 'unchanged'
 
     def apply_row(self, ctx, row):
         student = people.student_by_admission(ctx, row.values['admission_number'])
@@ -240,9 +255,14 @@ class ParentsDataset(Dataset):
             link_changed, created = bool(diff), False
         if wanted.get('is_primary'):
             StudentParent.objects.filter(student=student, is_primary=True).exclude(pk=link.pk).update(is_primary=False)
+        consent_changed = False
+        want = row.values.get('messaging_consent')
+        if want is not None:
+            from notifications.hub.consent import capture_consent
+            consent_changed = bool(capture_consent(parent, whatsapp=want, sms=want, source='onboarding'))
         if created or parent_created:
             return 'created'
-        return 'updated' if (link_changed or changed_parent) else 'unchanged'
+        return 'updated' if (link_changed or changed_parent or consent_changed) else 'unchanged'
 
 
 register(ParentsDataset())

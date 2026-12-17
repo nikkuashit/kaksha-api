@@ -1,0 +1,19 @@
+{
+  "_note": "RECORDED-FROM-DOCS fixtures written from MSG91's documented response shapes. VERIFY AGAINST THE LIVE SANDBOX BEFORE GO-LIVE.",
+  "sms_success": {"status": 200, "body": {"type": "success", "message": "3466716d4e30313331393038"}},
+  "sms_auth_failed": {"status": 401, "body": {"type": "error", "message": "Authentication failure", "code": "401"}},
+  "sms_no_balance": {"status": 200, "body": {"type": "error", "message": "Insufficient balance in account", "code": "418"}},
+  "sms_template_error": {"status": 200, "body": {"type": "error", "message": "Template id not found or not approved"}},
+  "sms_dnd": {"status": 200, "body": {"type": "error", "message": "Number is in NDNC registry"}},
+  "sms_invalid_number": {"status": 200, "body": {"type": "error", "message": "Invalid mobile number"}},
+  "rate_limited": {"status": 429, "body": {"type": "error", "message": "Too many requests"}},
+  "server_error": {"status": 503, "body": {"type": "error", "message": "Service temporarily unavailable"}},
+  "server_error_html": {"status": 502, "body": "<html>Bad gateway</html>"},
+  "whatsapp_success": {"status": 200, "body": {"status": "success", "request_id": "wa-req-7f3a", "message": "queued"}},
+  "whatsapp_fail_template": {"status": 400, "body": {"status": "fail", "errors": "Template name is not approved"}},
+  "whatsapp_fail_window": {"status": 400, "body": {"status": "fail", "errors": "Outside the 24 hour session window"}},
+  "voice_success": {"status": 200, "body": {"type": "success", "message": "call-9981", "call_id": "call-9981"}},
+  "voice_fail": {"status": 400, "body": {"type": "error", "message": "Invalid caller id"}},
+  "success_without_id": {"status": 200, "body": {"type": "success"}},
+  "not_json": {"status": 200, "body": "OK"}
+}

@@ -1262,6 +1262,17 @@ class ParentInputSerializer(serializers.Serializer):
     occupation = serializers.CharField(max_length=100, required=False, allow_blank=True)
     organization_name = serializers.CharField(max_length=255, required=False, allow_blank=True)
     is_primary_contact = serializers.BooleanField(default=False)
+    # Optional consent captured on the admission form (notification hub). Absent = unchanged; true = opted in;
+    # false = declined. Source is recorded as 'admission'.
+    whatsapp_opt_in = serializers.BooleanField(required=False, allow_null=True)
+    sms_opt_in = serializers.BooleanField(required=False, allow_null=True)
+    voice_opt_in = serializers.BooleanField(required=False, allow_null=True)
+
+
+def _capture_admission_consent(parent, parent_data):
+    from notifications.hub.consent import capture_consent
+    capture_consent(parent, whatsapp=parent_data.get('whatsapp_opt_in'), sms=parent_data.get('sms_opt_in'),
+                    voice=parent_data.get('voice_opt_in'), source='admission')
 
 
 class StudentAdmissionSerializer(serializers.Serializer):
@@ -1539,6 +1550,7 @@ class StudentAdmissionSerializer(serializers.Serializer):
                     parent=existing_parent,
                     is_primary=parent_data.get('is_primary_contact', False)
                 )
+                _capture_admission_consent(existing_parent, parent_data)
                 # Add to credentials list (no new account created)
                 student._parent_credentials.append({
                     'parent_id': str(existing_parent.id),
@@ -1610,6 +1622,7 @@ class StudentAdmissionSerializer(serializers.Serializer):
                     parent=parent,
                     is_primary=parent_data.get('is_primary_contact', False)
                 )
+                _capture_admission_consent(parent, parent_data)
 
                 # Add to credentials list
                 student._parent_credentials.append({

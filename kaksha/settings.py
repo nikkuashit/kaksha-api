@@ -108,6 +108,7 @@ INSTALLED_APPS = [
     "welfare",  # Admission category / RTE tags and scholarships
     "houses",  # House system, house points and sports events
     "report_tools",  # Absentee report, custom lists, report queue, system banners
+    "student_leave",  # Parent-submitted student leave requests (class teacher approves)
     "kaksha.apps.KakshaConfig",  # global signed-URL file fields (kaksha/private_files.py)
 ]
 
@@ -558,9 +559,27 @@ SEND_CREDENTIALS_SMS = config("SEND_CREDENTIALS_SMS", default=False, cast=bool)
 SMS_PROVIDER = config("SMS_PROVIDER", default="console")
 
 # Notification Hub (notifications/hub): provider for WhatsApp/SMS/voice. 'console' (dev), 'mock' (tests),
-# later 'aggregator'. In-app and push never use it.
+# 'msg91' (live aggregator). In-app and push never use it.
 NOTIFY_PROVIDER = config("NOTIFY_PROVIDER", default="console")
 NOTIFY_ACK_BASE_URL = config("NOTIFY_ACK_BASE_URL", default="")  # public API base for ack links in messages
+
+# --- Hub aggregator (MSG91: WhatsApp + SMS + voice). Secrets come ONLY from the environment; never logged.
+# NOTIFY_PROVIDER=msg91 selects it. See notifications/HUB.md "Go-live checklist".
+MSG91_AUTH_KEY = config("MSG91_AUTH_KEY", default="")
+MSG91_SENDER_ID = config("MSG91_SENDER_ID", default="")              # DLT header / sender id (6 chars)
+MSG91_DLT_ENTITY_ID = config("MSG91_DLT_ENTITY_ID", default="")      # DLT principal entity id
+MSG91_WHATSAPP_NUMBER = config("MSG91_WHATSAPP_NUMBER", default="")  # integrated Kaksha WhatsApp number (91XXXXXXXXXX)
+MSG91_VOICE_CALLER_ID = config("MSG91_VOICE_CALLER_ID", default="")  # registered caller id for voice calls
+MSG91_WEBHOOK_SECRET = config("MSG91_WEBHOOK_SECRET", default="")    # shared secret / HMAC key for /webhooks/msg91/
+MSG91_HTTP_TIMEOUT = config("MSG91_HTTP_TIMEOUT", default=15, cast=int)           # seconds (connect timeout is 5)
+MSG91_HTTP_MAX_ATTEMPTS = config("MSG91_HTTP_MAX_ATTEMPTS", default=2, cast=int)  # in-request tries on 5xx/timeouts
+# SAFE BY DEFAULT: with test mode on, the aggregator only ever sends to NOTIFY_TEST_NUMBERS (comma separated).
+NOTIFY_PROVIDER_TEST_MODE = config("NOTIFY_PROVIDER_TEST_MODE", default=True, cast=bool)
+NOTIFY_TEST_NUMBERS = [n.strip() for n in config("NOTIFY_TEST_NUMBERS", default="").split(",") if n.strip()]
+# Estimated rupees per message (WhatsApp, SMS) and per voice MINUTE; used for usage/cost caps, not billing.
+NOTIFY_COST_WHATSAPP = config("NOTIFY_COST_WHATSAPP", default="0.35")
+NOTIFY_COST_SMS = config("NOTIFY_COST_SMS", default="0.20")
+NOTIFY_COST_VOICE_PER_MIN = config("NOTIFY_COST_VOICE_PER_MIN", default="1.00")
 
 # Twilio Configuration (if using Twilio)
 # TWILIO_ACCOUNT_SID = config("TWILIO_ACCOUNT_SID", default="")
@@ -663,7 +682,7 @@ _APP_LOGGERS = (
     "workflows", "notifications", "hr", "transport", "fees",
     "student_certificates", "timetable", "reports", "library",
     "visitors", "inventory", "id_cards", "health", "compliance", "onboarding",
-    "conduct", "houses", "welfare", "report_tools",
+    "conduct", "houses", "welfare", "report_tools", "student_leave",
 )
 
 LOGGING = {

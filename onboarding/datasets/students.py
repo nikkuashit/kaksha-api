@@ -25,6 +25,7 @@ LABELS = {
     'section': 'Section', 'roll_number': 'Roll number', 'father_name': 'Father name', 'mother_name': 'Mother name',
     'guardian_name': 'Guardian name', 'parent_phone': 'Parent phone', 'parent_email': 'Parent email',
     'address': 'Address', 'blood_group': 'Blood group', 'admission_date': 'Admission date',
+    'messaging_consent': 'Consent for WhatsApp/SMS (Yes/No)',
 }
 _LABEL_RE = re.compile(r'\b(' + '|'.join(re.escape(k) for k in LABELS) + r')\b')
 _NUMBER_COLUMNS = ('admission_number', 'roll_number', 'parent_phone')
@@ -94,6 +95,8 @@ class StudentsDataset(Dataset):
         _col('address', max_length=255, example='12 Station Road, Korba', help='Optional.'),
         _col('blood_group', lookup='blood_groups', max_length=10, example='B+', help='Optional, for example B+.'),
         _col('admission_date', example='2024-04-01', help='Optional, defaults to today.'),
+        _col('messaging_consent', max_length=10, example='',
+             help='Optional. Yes if the parent agreed to WhatsApp/SMS notices, No if not. Blank leaves it unchanged.'),
     )
 
     # ------------------------------------------------------------------ lookups
@@ -257,7 +260,7 @@ class StudentsDataset(Dataset):
                 and not self._parent_changed(existing, res, parents):
             return 'unchanged'
         try:
-            outcome = si._write_row(ctx.organization, ctx.profile, res, parents)
+            outcome = si._write_row(ctx.organization, ctx.profile, res, parents, consent_source='onboarding')
         except si._RowFailed as exc:
             raise RowError(_plain(str(exc)))
         if outcome['parent_obj'] is not None:

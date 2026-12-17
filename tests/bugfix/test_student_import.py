@@ -113,7 +113,7 @@ def test_preview_xlsx_with_dates_and_numbers(setup):
     ws = wb.active
     ws.append(COLS)
     r0 = row(admission_number=2024001, date_of_birth=datetime.datetime(2015, 3, 4), parent_phone=9876543210)
-    ws.append([r0[k] for k in COLS])
+    ws.append([r0.get(k, '') for k in COLS])
     out = io.BytesIO(); wb.save(out)
     r = c.post(BASE + 'preview/', {'file': SimpleUploadedFile('s.xlsx', out.getvalue())}, format='multipart')
     assert r.status_code == 200, r.content

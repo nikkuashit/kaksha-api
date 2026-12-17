@@ -20,7 +20,7 @@ from datetime import timedelta, timezone as dt_tz
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 
 from tenants.audit import record_audit
@@ -392,6 +392,16 @@ def _revalidate(d, event):
     return None
 
 
+def _needs_approval(channel):
+    """True when the configured provider only sends templates approved in MessageTemplateMap."""
+    if channel not in EXTERNAL_CHANNELS:
+        return False
+    try:
+        return bool(getattr(get_adapter(channel), 'requires_approved_template', False))
+    except Exception:
+        return False
+
+
 def _contact_for(d):
     if d.channel in ('whatsapp', 'sms', 'voice') and d.guardian_id:
         g = d.guardian
@@ -528,13 +538,15 @@ def _process_delivery(d, now, ctx):
     if step.get('require_ack') and d.channel in EXTERNAL_CHANNELS:
         ack = tokens.ack_url(tokens.make_token(d.id, now))
     try:
-        rendered = render.render(event, d.channel, d.language, school, child, ack)
+        rendered = render.render(event, d.channel, d.language, school, child, ack,
+                                 enforce_approval=_needs_approval(d.channel))
     except render.RenderError as exc:
-        d.status, d.error_code = 'failed', 'render_error'
-        _arm(d, event, now, immediate=True)
+        code = 'template_not_approved' if isinstance(exc, render.TemplateNotApproved) else 'render_error'
+        d.status, d.error_code = 'failed', code
+        _arm(d, event, now, immediate=True)     # the next ladder step (another channel) goes out now
         d.save(update_fields=['status', 'error_code', 'escalate_after', 'updated_at'])
-        _audit(d, org, 'failed', channel=d.channel, error_code='render_error')
-        logger.warning('render failed for delivery %s: %s', d.pk, exc)
+        _audit(d, org, 'failed', channel=d.channel, error_code=code)
+        logger.warning('render failed for delivery %s (%s): %s', d.pk, code, exc)
         return d
     try:
         adapter = get_adapter(d.channel)
@@ -561,6 +573,7 @@ def _process_delivery(d, now, ctx):
         d.provider_message_id = (result.provider_id or '')[:120]
         d.cost_estimate = cost
         d.error_code = ''
+        d.usage_units = 1       # voice: one minute booked now (an attempted call is at least a minute); see meter_voice
         _arm(d, event, now)
         d.save()
         record_usage(org, d.channel, event.event_type, cost, when=now, tz_name=hrs.timezone)
@@ -633,11 +646,70 @@ def advance(d, now):
 # ------------------------------------------------------------------ status webhooks
 
 
-_RANK = {'queued': 0, 'sent': 1, 'delivered': 2, 'read': 3}
+_RANK = {'queued': 0, 'sent': 1, 'delivered': 2, 'read': 3, 'acknowledged': 4}
+CALLBACK_REASON = 'Guardian asked to talk to the school (pressed 2 on the call)'
+
+
+def voice_minutes(seconds):
+    """Whole minutes billed for a call: ceil(seconds / 60), at least 1 (an attempted or answered call)."""
+    return max(1, -(-int(seconds or 0) // 60))
+
+
+def meter_voice(d, seconds, now):
+    """Voice usage is in MINUTES. ``send`` books one minute (the minimum for an attempted call); the receipt's
+    talk time trues it up. Idempotent: a repeated receipt books nothing (compare-and-set on usage_units)."""
+    minutes = voice_minutes(seconds)
+    booked = d.usage_units
+    extra = minutes - booked
+    if extra <= 0:
+        return False
+    try:
+        rate = get_adapter('voice').estimate_cost('voice')
+    except Exception:
+        rate = Decimal('0')
+    cost = rate * extra
+    won = NotificationDelivery.all_objects.filter(pk=d.pk, usage_units=booked).update(
+        usage_units=minutes, cost_estimate=F('cost_estimate') + cost)
+    if not won:
+        return False
+    record_usage(d.organization, 'voice', d.event.event_type, cost, count=extra, when=d.sent_at or now,
+                 tz_name=hours_mod.get_hours(d.organization).timezone)
+    d.usage_units = minutes
+    _audit(d, d.organization, 'voice_metered', minutes=minutes, seconds=int(seconds or 0))
+    return True
+
+
+def _request_callback(d, now):
+    """Keypad '2': the guardian wants to talk to the school. Stop the repeats and give staff a call task."""
+    event = d.event
+    changed = acknowledge_event(event, 'keypad', delivery=d, now=now)
+    if CallTask.all_objects.filter(event=event, delivery=d, reason=CALLBACK_REASON).exists():
+        return changed
+    spec = get_spec(event.event_type)
+    org = event.organization
+    role = spec.task_role
+    staff = rec_mod.staff_for_role(org, role, event.student)
+    if role == 'class_teacher' and not staff:
+        role = 'principal'
+        staff = rec_mod.staff_for_role(org, role, event.student)
+    g = d.guardian
+    name = f'{g.first_name} {g.last_name}'.strip() if g is not None else ''
+    phone = (g.phone or g.alternate_phone or '').strip() if g is not None else ''
+    assignee = staff[0] if role == 'class_teacher' and staff else None
+    task = CallTask.all_objects.create(
+        organization=org, student=event.student, event=event, delivery=d, assigned_to=assignee, assigned_role=role,
+        reason=CALLBACK_REASON, guardian_name=name[:200], guardian_phone=phone[:20],
+        contacts=[{'name': name, 'phone': phone, 'relation': getattr(g, 'relation', '')}] if phone else [],
+        due_at=now + timedelta(hours=1), ladder_step=d.ladder_step)
+    _audit(task, org, 'call_task_created', role=role, step=d.ladder_step, event_type=event.event_type,
+           via='keypad_2')
+    _notify_staff(org, [assignee] if assignee else staff[:10], event)
+    return True
 
 
 def apply_status_update(u, now=None):
-    """Apply one provider callback (delivery receipt, 'press 1', inbound STOP). Returns True if it changed anything."""
+    """Apply one provider callback (delivery receipt, call receipt with keypad digit, inbound STOP).
+    Returns True if it changed anything. Idempotent: the same receipt twice changes nothing the second time."""
     now = now or clock.now()
     d = None
     if u.provider_id:
@@ -649,9 +721,24 @@ def apply_status_update(u, now=None):
         return False
     if u.kind == 'ack':
         return acknowledge_event(d.event, 'callback', delivery=d, now=now)
+    changed = _apply_status(d, u, now)
+    if d.channel == 'voice' and (u.duration_seconds or u.status in ('delivered', 'read')):
+        changed |= meter_voice(d, u.duration_seconds, now)
+    if u.digit == '1':
+        d.refresh_from_db()
+        changed |= acknowledge_event(d.event, 'keypad', delivery=d, now=now)
+    elif u.digit == '2':
+        d.refresh_from_db()
+        changed |= _request_callback(d, now)
+    return changed
+
+
+def _apply_status(d, u, now):
     status = u.status
     if status == 'failed':
         if d.status in ('delivered', 'read', 'acknowledged'):
+            return False
+        if d.status == 'failed' and d.error_code == (u.error_code or 'provider_failed')[:40]:
             return False
         d.status, d.error_code = 'failed', (u.error_code or 'provider_failed')[:40]
         _arm(d, d.event, now, immediate=True)
@@ -708,8 +795,9 @@ def _acquire(now, holder):
     return bool(won)
 
 
-def _release(holder):
-    WorkerLock.objects.filter(name='process_notifications', holder=holder).update(locked_until=None, holder='')
+def _release(holder, now=None):
+    WorkerLock.objects.filter(name='process_notifications', holder=holder).update(
+        locked_until=None, holder='', last_run_at=now or clock.now())
 
 
 def run_once(now=None, batch=200, organization=None):
@@ -775,9 +863,22 @@ def send_test_message(organization, user, channel, now=None):
     if channel not in EXTERNAL_CHANNELS:
         return {'ok': False, 'error': 'bad_channel'}
     fake = SimpleNamespace(id=uuid.uuid4(), event=None, recipient=user)
-    rendered = render.Rendered(channel=channel, language='en', template_key='kaksha_test_send',
-                               title='Test', body=f'Test message from Kaksha for {render.clean(organization.name)[:40]}.')
     adapter = get_adapter(channel)
+    if getattr(adapter, 'requires_approved_template', False):
+        # A real aggregator only sends approved templates: use the bus-arrival one (WhatsApp/SMS) with sample data.
+        try:
+            if channel == 'voice':
+                rendered = render.Rendered(
+                    channel='voice', language='en', template_key='kaksha_test_send', title='Test',
+                    body=f'This is a test call from Kaksha for {render.clean(organization.name)[:40]}.')
+            else:
+                sample = SimpleNamespace(event_type='bus_arriving', payload={'stop': 'Test stop'})
+                rendered = render.render(sample, channel, 'en', organization.name, 'Test', enforce_approval=True)
+        except render.RenderError:
+            return {'ok': False, 'error': 'template_not_approved', 'masked_to': mask_contact(phone)}
+    else:
+        rendered = render.Rendered(channel=channel, language='en', template_key='kaksha_test_send', title='Test',
+                                   body=f'Test message from Kaksha for {render.clean(organization.name)[:40]}.')
     result = adapter.send(fake, rendered, phone)
     if result.ok:
         record_usage(organization, channel, 'test_send', adapter.estimate_cost(channel, rendered), when=now,

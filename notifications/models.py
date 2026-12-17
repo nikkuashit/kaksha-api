@@ -1027,5 +1027,5 @@ def send_request_notification(request_obj, event_type, recipient_users=None):
 # Notification Hub models (Wave 1) live in models_hub.py; import so Django registers them.
 from .models_hub import (  # noqa: E402,F401
     CallTask, ChannelConsent, GuardianNotificationPreference, HubSettings, NotificationDelivery,
-    NotificationEvent, NotificationPolicy, SchoolHours, UsageLedger, WorkerLock, record_usage,
+    MessageTemplateMap, NotificationEvent, NotificationPolicy, SchoolHours, UsageLedger, WorkerLock, record_usage,
 )

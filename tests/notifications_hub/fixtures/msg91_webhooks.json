@@ -1,0 +1,21 @@
+{
+  "_note": "RECORDED-FROM-DOCS webhook payloads (sms DLR, whatsapp status/inbound, voice call report). VERIFY AGAINST THE LIVE SANDBOX BEFORE GO-LIVE.",
+  "sms_delivered": [{"requestId": "sms-req-1", "senderId": "KAKSHA", "report": [{"date": "2026-12-16 10:00:05", "number": "919876543210", "status": "1", "desc": "DELIVERED"}]}],
+  "sms_failed_dnd": [{"requestId": "sms-req-2", "report": [{"date": "2026-12-16 10:00:05", "number": "919876543210", "status": "9", "desc": "NDNC"}]}],
+  "sms_failed_text": [{"requestId": "sms-req-3", "report": [{"number": "919876543210", "status": "2", "desc": "UNDELIV"}]}],
+  "whatsapp_sent": {"object": "whatsapp", "request_id": "wa-req-1", "status": "sent", "recipient": "919876543210"},
+  "whatsapp_delivered": {"object": "whatsapp", "request_id": "wa-req-1", "status": "delivered", "recipient": "919876543210"},
+  "whatsapp_read": {"object": "whatsapp", "request_id": "wa-req-1", "status": "read", "recipient": "919876543210"},
+  "whatsapp_failed": {"object": "whatsapp", "request_id": "wa-req-2", "status": "failed", "errors": [{"code": 131026, "title": "Message undeliverable"}]},
+  "whatsapp_stop": {"object": "whatsapp", "direction": "inbound", "from": "919876543210", "text": " STOP "},
+  "whatsapp_inbound_other": {"object": "whatsapp", "direction": "inbound", "from": "919876543210", "text": "fees?"},
+  "voice_answered_press1": {"channel": "voice", "call_id": "call-1", "call_status": "answered", "duration": 37, "dtmf": "1"},
+  "voice_answered_press2": {"channel": "voice", "call_id": "call-2", "call_status": "completed", "duration": 75, "dtmf": "2"},
+  "voice_long_call": {"channel": "voice", "call_id": "call-3", "call_status": "completed", "duration": 61},
+  "voice_no_answer": {"channel": "voice", "call_id": "call-4", "call_status": "no-answer", "duration": 0},
+  "batch": {"events": [
+    {"channel": "voice", "call_id": "call-5", "call_status": "ringing"},
+    {"object": "whatsapp", "request_id": "wa-req-9", "status": "delivered"}
+  ]},
+  "unknown_shape": {"hello": "world"}
+}

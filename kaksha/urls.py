@@ -109,6 +109,7 @@ urlpatterns = [
     path("fees/", include("fees.urls")),
     path("welfare/", include("welfare.urls")),
     path("houses/", include("houses.urls")),
+    path("student-leave/", include("student_leave.urls")),
     # Student Certificates API endpoints (Digital certificates with QR verification)
     path("certificates/", include("student_certificates.urls")),
     # Timetable API endpoints (Periods, Schedules, Substitutions)

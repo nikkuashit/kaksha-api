@@ -154,6 +154,8 @@ class PeriodRosterView(APIView):
                         .order_by('roll_number', 'first_name'))
         marks = {a.student_id: a for a in Attendance.objects.filter(
             section=section, date=date, period=period, student__in=students)}
+        from student_leave.services import covered_student_ids
+        on_leave_ids = covered_student_ids(org, date, [s.id for s in students])
         rows = []
         for s in students:
             m = marks.get(s.id)
@@ -162,6 +164,7 @@ class PeriodRosterView(APIView):
                 'roll_number': s.roll_number,
                 'status': m.status if m else None, 'remarks': m.remarks if m else '',
                 'attendance_id': str(m.id) if m else None,
+                'on_leave': str(s.id) in on_leave_ids,
             })
         return Response({
             'mode': am.PERIOD, 'section_id': str(section.id), 'section_name': section.full_name,
@@ -391,6 +394,10 @@ class AbsenteesView(APIView):
             for r in sorted(hit, key=lambda r: (str(sections[r['section_id']].full_name), students[r['student_id']].roll_number or '')):
                 rows.append(self._row(students[r['student_id']], sections.get(r['section_id']), None,
                                       r['status'], r.get('remarks') or ''))
+        from student_leave.services import covered_student_ids
+        on_leave_ids = covered_student_ids(org, date, [r['student_id'] for r in rows])
+        for r in rows:
+            r['on_leave'] = r['student_id'] in on_leave_ids
         if request.query_params.get('format') == 'csv':
             response = HttpResponse(content_type='text/csv')
             response['Content-Disposition'] = f'attachment; filename="absentees_{date.isoformat()}.csv"'

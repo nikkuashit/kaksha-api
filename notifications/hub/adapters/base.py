@@ -36,12 +36,15 @@ class StatusUpdate:
     kind: str = 'status'         # status | ack | optout
     phone: str = ''              # for kind='optout' (inbound STOP): the sender's number
     channel: str = ''            # for kind='optout': which channel ('' = every external channel)
+    duration_seconds: int = 0    # voice receipts: talk time; metered in whole minutes
+    digit: str = ''              # voice receipts: keypad digit pressed ('1' acknowledge, '2' talk to the school)
 
 
 class ChannelAdapter:
     name = 'base'
     channel = ''
     supports_webhooks = False
+    requires_approved_template = False   # True: only templates approved in MessageTemplateMap may be sent
 
     def send(self, delivery, rendered, contact=''):
         raise NotImplementedError

@@ -279,8 +279,8 @@ class BusNotificationPreferenceAdmin(admin.ModelAdmin):
 # NOTIFICATION HUB (see notifications/HUB.md)
 # ==============================================================================
 from .models_hub import (  # noqa: E402
-    CallTask, ChannelConsent, GuardianNotificationPreference, HubSettings, NotificationDelivery, NotificationEvent,
-    NotificationPolicy, SchoolHours, UsageLedger,
+    CallTask, ChannelConsent, GuardianNotificationPreference, HubSettings, MessageTemplateMap, NotificationDelivery,
+    NotificationEvent, NotificationPolicy, SchoolHours, UsageLedger,
 )
 
 
@@ -317,3 +317,10 @@ class UsageLedgerAdmin(admin.ModelAdmin):
 
 
 admin.site.register([NotificationPolicy, SchoolHours, ChannelConsent, GuardianNotificationPreference])
+
+
+@admin.register(MessageTemplateMap)
+class MessageTemplateMapAdmin(admin.ModelAdmin):
+    list_display = ('event_type', 'channel', 'language', 'approval_status', 'provider_template_name', 'dlt_template_id')
+    list_filter = ('approval_status', 'channel', 'language', 'category')
+    search_fields = ('event_type', 'provider_template_name', 'provider_template_id', 'dlt_template_id')

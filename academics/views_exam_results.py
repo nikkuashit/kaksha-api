@@ -204,7 +204,10 @@ class ExamResultViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             academic_year_id=academic_year_id
         )
 
+        new_ids = list(results.filter(is_published=False).values_list('student_id', flat=True))
         count = results.update(is_published=True, published_at=timezone.now())
+        if new_ids:
+            self._announce(new_ids, f'results:{section_id}:{exam_type_id}:{academic_year_id}', exam_type_id)
 
         return Response({
             'message': 'Results published successfully',
@@ -225,7 +228,23 @@ class ExamResultViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
             result.is_published = True
             result.published_at = timezone.now()
             result.save(update_fields=['is_published', 'published_at', 'updated_at'])
+            self._announce([result.student_id], f'result:{result.pk}', result.exam_type_id)
         return Response(ExamResultSerializer(result).data, status=status.HTTP_200_OK)
+
+    @staticmethod
+    def _announce(student_ids, key, exam_type_id):
+        """Tell the guardians (notification hub only; the old path never notified here). Never raises."""
+        try:
+            from academics.models import ExamType, Student
+            from notifications.hub.publishers import publish_exam_results
+            exam_type = ExamType.objects.filter(pk=exam_type_id).first()
+            students = list(Student.all_objects.filter(pk__in=student_ids, deleted_at__isnull=True,
+                                                       status='active'))
+            if exam_type is not None and students:
+                publish_exam_results(students[0].organization, students, exam_type.name, key)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception('could not announce published results')
 
     @action(detail=False, methods=['get'], url_path='section-toppers')
     def section_toppers(self, request):

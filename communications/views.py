@@ -70,8 +70,9 @@ def _audience_user_ids(organization, target_audience, grades=None):
     return list(qs.values_list('user_id', flat=True))
 
 
-def _push_published(obj, kind, title, body, grades=None):
-    """In-app notification + push to the audience, once per object. Never raises."""
+def _push_published(obj, kind, title, body, grades=None, skip_parents=False):
+    """In-app notification + push to the audience, once per object. Never raises.
+    ``skip_parents``: the notification hub already notified the guardians (no duplicate legacy notice)."""
     try:
         from notifications.models import Notification
         from notifications.push import notify_and_push
@@ -81,6 +82,11 @@ def _push_published(obj, kind, title, body, grades=None):
         ids = _audience_user_ids(obj.organization, obj.target_audience, grades)
         if obj.created_by_id:
             ids = [i for i in ids if i != obj.created_by_id]
+        if skip_parents and ids:
+            from accounts.models import UserProfile
+            parents = set(UserProfile.objects.filter(
+                organization=obj.organization, user_id__in=ids, role='parent').values_list('user_id', flat=True))
+            ids = [i for i in ids if i not in parents]
         notify_and_push(ids, obj.organization, title, body,
                         event_type=f'{kind.lower()}_published',
                         related_model=model, related_object_id=obj.pk)
@@ -367,7 +373,10 @@ class CircularViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, viewse
         if not circular.publish_date:
             circular.publish_date = timezone.now()
         circular.save()
-        _push_published(circular, 'Circular', circular.title, (circular.description or circular.content)[:200])
+        from notifications.hub.publishers import publish_circular
+        hub_result = publish_circular(circular)      # None = school not on the hub: legacy path below for everyone
+        _push_published(circular, 'Circular', circular.title, (circular.description or circular.content)[:200],
+                        skip_parents=hub_result is not None)
         serializer = self.get_serializer(circular)
         return Response(serializer.data)
 

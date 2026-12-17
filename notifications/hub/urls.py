@@ -16,5 +16,7 @@ urlpatterns = [
     path('call-tasks/<uuid:pk>/reassign/', views.ReassignView.as_view(), name='hub-call-task-reassign'),
     path('me/preferences/', views.MyPreferencesView.as_view(), name='hub-my-preferences'),
     path('test-send/', views.TestSendView.as_view(), name='hub-test-send'),
+    path('health/', views.HealthView.as_view(), name='hub-health'),
+    path('deliveries/', views.DeliveriesView.as_view(), name='hub-deliveries'),
     path('webhooks/<str:provider>/', views.WebhookView.as_view(), name='hub-webhook'),
 ]
