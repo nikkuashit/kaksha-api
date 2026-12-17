@@ -21,7 +21,8 @@ is at most one default per (organization, use). DELETE only deactivates (`is_act
 
 ## Endpoints (all under `/tenants/`)
 
-Writes: `school_admin` only (a group owner acting in a school counts). Authority reads: `school_admin` and
+Writes: `school_admin` (a group owner acting in a school counts); logo, cover and theme colour may also be
+changed by `super_admin` (with a school selected). Signing authorities stay `school_admin` only. Authority reads: `school_admin` and
 `super_admin` (group viewers too, but without signature URLs). Identity reads: any signed-in role of the
 school. Everything is tenant-scoped (`IsSameTenant` + queryset filter; other school's id => 404).
 Upload/draw/remove calls share throttle scope `identity_upload` (20/min, env `THROTTLE_IDENTITY_UPLOAD`).

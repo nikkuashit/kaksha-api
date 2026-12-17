@@ -209,3 +209,15 @@ def test_my_organization_includes_logo_url(org_a, make_client):
     put(admin, logo=upload('l.png', png()))
     org = admin.get('/tenants/my-organization/').json()['organization']
     assert org['logo_url'].startswith('http://testserver/media/school/logo/') and 'cover_url' in org
+
+
+def test_super_admin_can_set_branding_with_a_school_selected(org_a, make_client):
+    sup = make_client(org_a, 'super_admin', header_org=org_a)
+    assert put(sup, logo=upload('l.png', png())).status_code == 200
+    assert sup.get(URL).json()['logo_url']
+    assert sup.delete(URL + '?field=logo').status_code in (200, 204)
+
+
+def test_super_admin_still_cannot_create_signing_authorities(org_a, make_client):
+    sup = make_client(org_a, 'super_admin', header_org=org_a)
+    assert sup.post('/tenants/authorities/', {'name': 'x'}, format='json').status_code == 403
