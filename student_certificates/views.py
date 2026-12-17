@@ -474,12 +474,14 @@ class CertificateVerifyView(APIView):
             )
         return self._verify_certificate(request, verification_code)
 
-    def post(self, request):
+    def post(self, request, verification_code=None):
         """
         Verify a certificate by posting the verification code
 
-        POST /api/certificates/verify/
+        POST /api/certificates/verify/   (or /verify/<code>/, which used to crash with a 500)
         """
+        if verification_code:
+            return self._verify_certificate(request, verification_code)
         serializer = CertificateVerifySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         verification_code = serializer.validated_data['verification_code']
