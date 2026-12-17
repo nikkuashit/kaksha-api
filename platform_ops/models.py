@@ -29,3 +29,15 @@ class PlatformMember(models.Model):
 
     def __str__(self):
         return f'{self.user.get_username()} ({self.role})'
+
+
+class PlatformSetting(models.Model):
+    """A switch the owner flips in the company console instead of editing server environment variables.
+    A row, when present, wins over the matching environment setting; delete the row to fall back to it."""
+    key = models.CharField(max_length=60, primary_key=True)
+    value = models.JSONField(default=dict, blank=True)
+    updated_by = models.CharField(max_length=150, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.key

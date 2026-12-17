@@ -339,7 +339,8 @@ class SignupConfigView(APIView):
 
     def get(self, request):
         from django.conf import settings as dj_settings
-        return Response({'verification_required': bool(getattr(dj_settings, 'SIGNUP_REQUIRE_VERIFICATION', False)),
+        from .signup_verification import verification_required
+        return Response({'verification_required': verification_required(),
                          'code_length': 6,
                          'code_expires_in': getattr(dj_settings, 'SIGNUP_CODE_TTL_SECONDS', 600),
                          'resend_after': getattr(dj_settings, 'SIGNUP_CODE_RESEND_SECONDS', 60)})

@@ -60,6 +60,16 @@ def _setting(name, default):
     return getattr(settings, name, default)
 
 
+def verification_required():
+    """Must a new school verify its email and mobile? The owner's switch in the company console wins; with no switch
+    stored it follows the SIGNUP_REQUIRE_VERIFICATION environment setting (off by default)."""
+    from platform_ops import settings_store
+    stored = settings_store.get(settings_store.SIGNUP_VERIFICATION)
+    if stored is not None and 'enabled' in stored:
+        return bool(stored['enabled'])
+    return bool(_setting('SIGNUP_REQUIRE_VERIFICATION', False))
+
+
 # ------------------------------------------------------------------ targets
 
 

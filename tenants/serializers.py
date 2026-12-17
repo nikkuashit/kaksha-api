@@ -182,9 +182,8 @@ class SignupSerializer(serializers.Serializer):
         return value
 
     def validate(self, attrs):
-        from django.conf import settings as dj_settings
         from . import signup_verification as sv
-        required = getattr(dj_settings, 'SIGNUP_REQUIRE_VERIFICATION', True)
+        required = sv.verification_required()
         phone = (attrs.get('phone') or '').strip()
         errors = {}
         msisdn = None

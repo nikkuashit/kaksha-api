@@ -16,6 +16,7 @@ from accounts.permissions import SUPER_ADMIN
 from tenants.audit import record_audit
 
 from .capabilities import ASSIGNABLE_ROLES, EVERYTHING, ROLE_LABELS, capabilities_for, platform_role
+from . import readiness, settings_store
 from .models import PlatformMember
 from .permissions import HasCapability, IsPlatformStaff
 
@@ -178,3 +179,47 @@ class TeamResetPasswordView(_MemberAction):
         _audit(request, 'update', ('platform_ops.PlatformMember', str(member.pk), member.user.get_username()),
                action_detail='password_reset')
         return Response({**_member_json(member), 'temporary_password': password})
+
+
+class SettingsView(APIView):
+    """GET the platform switches; PATCH {signup_verification: bool, confirm_sms_text: bool}. Owner only."""
+    permission_classes = [IsAuthenticated, HasCapability('settings.manage')]
+
+    @staticmethod
+    def _payload():
+        from tenants.signup_verification import verification_required
+        stored = settings_store.get(settings_store.SIGNUP_VERIFICATION) or {}
+        checks = readiness.signup_readiness()
+        return {'signup_verification': {
+            'enabled': verification_required(), 'source': 'switch' if 'enabled' in stored else 'environment',
+            'sms_text_confirmed': bool(stored.get('sms_text_confirmed')), 'checks': checks,
+            'can_enable': all(c['ok'] for c in checks),
+            'sms_text': '{code} is your Kaksha verification code. It is valid for 10 minutes. Do not share it with anyone.',
+            'updated_by': stored.get('by', ''),
+        }}
+
+    def get(self, request):
+        return Response(self._payload())
+
+    def patch(self, request):
+        data = request.data if hasattr(request.data, 'get') else {}
+        if 'signup_verification' not in data:
+            return Response({'detail': 'Nothing to change.'}, status=status.HTTP_400_BAD_REQUEST)
+        want = bool(data['signup_verification'])
+        stored = settings_store.get(settings_store.SIGNUP_VERIFICATION) or {}
+        confirmed = bool(data.get('confirm_sms_text')) or bool(stored.get('sms_text_confirmed'))
+        if want:
+            failed = [c for c in readiness.signup_readiness() if not c['ok']]
+            if failed:
+                return Response({'detail': 'Sign-up verification cannot be switched on yet.', 'failed': failed},
+                                status=status.HTTP_400_BAD_REQUEST)
+            if not confirmed:
+                return Response({'detail': 'Confirm that the SMS text is approved on the DLT portal first.',
+                                 'failed': [{'key': 'dlt', 'label': 'SMS text approved on DLT', 'ok': False,
+                                             'detail': 'Tick the confirmation.'}]}, status=status.HTTP_400_BAD_REQUEST)
+        settings_store.put(settings_store.SIGNUP_VERIFICATION,
+                           {'enabled': want, 'sms_text_confirmed': confirmed, 'by': request.user.get_username()},
+                           user=request.user.get_username())
+        _audit(request, 'update', ('platform_ops.PlatformSetting', settings_store.SIGNUP_VERIFICATION, 'signup verification'),
+               enabled=want)
+        return Response(self._payload())
