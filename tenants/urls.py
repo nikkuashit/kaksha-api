@@ -14,6 +14,8 @@ from .views import (
     MyOrganizationView,
     BrandingView,
     SignupView,
+    SignupCodeRequestView,
+    SignupCodeConfirmView,
     DemoLoginView,
 )
 
@@ -34,6 +36,8 @@ urlpatterns = [
     path('pricing/preview/', PreviewView.as_view(), name='pricing-preview'),
     path('pricing/public/', PublicPricingView.as_view(), name='pricing-public'),
     path('signup/', SignupView.as_view(), name='signup'),
+    path('signup/code/', SignupCodeRequestView.as_view(), name='signup-code'),
+    path('signup/code/confirm/', SignupCodeConfirmView.as_view(), name='signup-code-confirm'),
     path('demo-login/', DemoLoginView.as_view(), name='demo-login'),
     path('', include('tenants.urls_assets')),
     path('', include(router.urls)),

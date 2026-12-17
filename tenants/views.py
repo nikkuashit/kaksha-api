@@ -325,6 +325,51 @@ class SignupView(APIView):
         )
 
 
+def _code_error_response(err):
+    response = Response({'detail': err.message}, status=err.status)
+    if err.retry_after:
+        response['Retry-After'] = str(err.retry_after)
+    return response
+
+
+class SignupCodeRequestView(APIView):
+    """POST /tenants/signup/code/ {channel: 'email'|'phone', target} - sends a one-time code. Public, so it is
+    limited hard (see tenants/signup_verification.py): per address, per caller, and for the whole platform."""
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_scope = 'signup_code'
+
+    def post(self, request):
+        from . import signup_verification as sv
+        from .audit import get_client_ip
+        data = request.data if hasattr(request.data, 'get') else {}
+        channel = str(data.get('channel') or '')
+        try:
+            if channel not in sv.CHANNELS:
+                raise sv.CodeError('Choose email or phone.')
+            return Response(sv.request_code(channel, data.get('target'), get_client_ip(request)))
+        except sv.CodeError as err:
+            return _code_error_response(err)
+
+
+class SignupCodeConfirmView(APIView):
+    """POST /tenants/signup/code/confirm/ {channel, target, code} -> {token}. The token is what sign-up needs."""
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_scope = 'signup_code_confirm'
+
+    def post(self, request):
+        from . import signup_verification as sv
+        data = request.data if hasattr(request.data, 'get') else {}
+        channel = str(data.get('channel') or '')
+        try:
+            if channel not in sv.CHANNELS:
+                raise sv.CodeError('Choose email or phone.')
+            return Response({'token': sv.confirm_code(channel, data.get('target'), data.get('code'))})
+        except sv.CodeError as err:
+            return _code_error_response(err)
+
+
 @method_decorator(ratelimit(key='ip', rate='30/m', block=True), name='dispatch')
 @method_decorator(ratelimit(key='ip', rate='300/h', block=True), name='dispatch')
 class DemoLoginView(APIView):

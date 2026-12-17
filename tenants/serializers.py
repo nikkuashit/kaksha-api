@@ -149,6 +149,12 @@ class SignupSerializer(serializers.Serializer):
     state = serializers.CharField(max_length=100)
     postal_code = serializers.CharField(max_length=20)
 
+    # Verified contact details. With SIGNUP_REQUIRE_VERIFICATION on (the default) the phone and BOTH tokens are
+    # required: each token comes from POST /tenants/signup/code/confirm/ and proves a one-time code was entered.
+    phone = serializers.CharField(max_length=20, required=False, allow_blank=True)
+    email_verification = serializers.CharField(required=False, allow_blank=True, write_only=True)
+    phone_verification = serializers.CharField(required=False, allow_blank=True, write_only=True)
+
     # Plan selection (optional - defaults to the standard trial plan)
     plan_slug = serializers.SlugField(required=False, allow_blank=True)
 
@@ -175,6 +181,31 @@ class SignupSerializer(serializers.Serializer):
         validate_password(value)
         return value
 
+    def validate(self, attrs):
+        from django.conf import settings as dj_settings
+        from . import signup_verification as sv
+        required = getattr(dj_settings, 'SIGNUP_REQUIRE_VERIFICATION', True)
+        phone = (attrs.get('phone') or '').strip()
+        errors = {}
+        msisdn = None
+        if phone or required:
+            try:
+                msisdn = sv.normalise_target('phone', phone)
+            except sv.CodeError as err:
+                errors['phone'] = [err.message]
+        rows = []
+        if required and not errors:
+            for channel, field, raw in (('email', 'email_verification', attrs['email']), ('phone', 'phone_verification', msisdn)):
+                try:
+                    rows.append(sv.redeem(attrs.get(field), channel, raw))
+                except sv.CodeError as err:
+                    errors[field] = [err.message]
+        if errors:
+            raise serializers.ValidationError(errors)
+        attrs['phone'] = sv.display_phone(msisdn) if msisdn else ''
+        attrs['_verification_rows'] = rows
+        return attrs
+
     def validate_notification_tier(self, value):
         if not value or value == 'none':
             return None
@@ -188,6 +219,10 @@ class SignupSerializer(serializers.Serializer):
         from django.db import transaction
 
         with transaction.atomic():
+            from . import signup_verification as sv
+            rows = validated_data.get('_verification_rows') or []
+            if rows and not sv.consume(rows):                  # a token can start only ONE school
+                raise serializers.ValidationError({'email_verification': ['This verification was already used. Please verify again.']})
             organization = Organization.objects.create(
                 name=validated_data['organization_name'],
                 slug=validated_data['slug'],
@@ -197,7 +232,7 @@ class SignupSerializer(serializers.Serializer):
                 organization=organization,
                 name=validated_data['school_name'],
                 email=validated_data['email'],
-                phone='',
+                phone=validated_data.get('phone', ''),
                 address_line1=validated_data['address_line1'],
                 city=validated_data['city'],
                 state=validated_data['state'],
@@ -216,6 +251,7 @@ class SignupSerializer(serializers.Serializer):
                 last_name=validated_data['last_name'],
             )  # authority comes from UserProfile.role only, never is_staff
             from accounts.models import UserProfile
-            UserProfile.objects.create(user=user, role='school_admin', organization=organization)
+            UserProfile.objects.create(user=user, role='school_admin', organization=organization,
+                                       phone=validated_data.get('phone', ''))
 
         return {'organization': organization, 'user': user}

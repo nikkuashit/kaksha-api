@@ -355,6 +355,8 @@ REST_FRAMEWORK = {
         "auth_login": config("THROTTLE_AUTH_LOGIN", default="10/min"),
         "auth_password": config("THROTTLE_AUTH_PASSWORD", default="5/min"),
         "signup": config("THROTTLE_SIGNUP", default="5/hour"),
+        "signup_code": config("THROTTLE_SIGNUP_CODE", default="30/hour"),
+        "signup_code_confirm": config("THROTTLE_SIGNUP_CODE_CONFIRM", default="60/hour"),
         "payment": config("THROTTLE_PAYMENT", default="20/min"),
         "import_commit": config("THROTTLE_IMPORT_COMMIT", default="60/min"),
         "report_export": config("THROTTLE_REPORT_EXPORT", default="20/min"),
@@ -710,3 +712,19 @@ LOGGING = {
         },
     },
 }
+
+
+# --- Sign-up verification (one-time codes to confirm email and mobile before a school account exists) ---------
+# Every send costs money (SMS) and can be abused, so every limit below is enforced from the database (tenants.SignupVerification)
+# and all of them are tunable from the environment.
+SIGNUP_REQUIRE_VERIFICATION = config("SIGNUP_REQUIRE_VERIFICATION", default=True, cast=bool)
+SIGNUP_CODE_TTL_SECONDS = config("SIGNUP_CODE_TTL_SECONDS", default=600, cast=int)            # a code lives 10 minutes
+SIGNUP_CODE_MAX_ATTEMPTS = config("SIGNUP_CODE_MAX_ATTEMPTS", default=5, cast=int)            # wrong guesses per code
+SIGNUP_CODE_RESEND_SECONDS = config("SIGNUP_CODE_RESEND_SECONDS", default=60, cast=int)       # wait before another send
+SIGNUP_CODE_TARGET_PER_HOUR = config("SIGNUP_CODE_TARGET_PER_HOUR", default=3, cast=int)      # sends to ONE address/number
+SIGNUP_CODE_TARGET_PER_DAY = config("SIGNUP_CODE_TARGET_PER_DAY", default=6, cast=int)
+SIGNUP_CODE_IP_PER_HOUR = config("SIGNUP_CODE_IP_PER_HOUR", default=8, cast=int)              # sends from ONE caller
+SIGNUP_CODE_IP_TARGETS_PER_HOUR = config("SIGNUP_CODE_IP_TARGETS_PER_HOUR", default=4, cast=int)  # distinct targets per caller
+SIGNUP_SMS_DAILY_CAP = config("SIGNUP_SMS_DAILY_CAP", default=300, cast=int)                  # all callers together: cost brake
+SIGNUP_EMAIL_DAILY_CAP = config("SIGNUP_EMAIL_DAILY_CAP", default=1000, cast=int)
+SIGNUP_VERIFIED_TOKEN_SECONDS = config("SIGNUP_VERIFIED_TOKEN_SECONDS", default=1800, cast=int)  # time to finish the form

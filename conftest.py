@@ -24,6 +24,12 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def _signup_verification_off(settings):
+    """Most tests sign schools up directly; the verification tests switch it back on."""
+    settings.SIGNUP_REQUIRE_VERIFICATION = False
+
+
+@pytest.fixture(autouse=True)
 def _clear_cache():
     """Throttle / ratelimit counters live in the cache: isolate every test."""
     from django.core.cache import cache

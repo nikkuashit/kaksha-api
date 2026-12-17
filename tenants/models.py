@@ -590,3 +590,35 @@ class AuditLog(TimeStampedModel):
 
     def __str__(self):
         return f"{self.action} - {self.model_name} by {self.user}"
+
+
+
+class SignupVerification(models.Model):
+    """One one-time code sent to verify an email address or a mobile number BEFORE a school account is created.
+
+    One row per send (so the rows themselves are the record every abuse limit counts). The code is never stored,
+    only an HMAC of it. A row is dead once it expires, runs out of attempts, is verified, or is consumed by a
+    sign-up. Sign-up needs a signed token proving a verified, unconsumed row for the same target.
+    """
+    CHANNELS = [('email', 'Email'), ('phone', 'Phone')]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    channel = models.CharField(max_length=5, choices=CHANNELS)
+    target = models.CharField(max_length=254, help_text="Lower-cased email, or the mobile as 91XXXXXXXXXX")
+    code_hash = models.CharField(max_length=64)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    verified_at = models.DateTimeField(null=True, blank=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['channel', 'target', 'created_at']),
+            models.Index(fields=['ip_address', 'created_at']),
+        ]
+
+    def __str__(self):
+        return f'{self.channel} code for {self.target[:3]}***'
