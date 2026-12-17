@@ -256,7 +256,8 @@ def test_public_token_ack_is_signed_expiring_and_one_time(world, anon_client):
     assert g.status_code == 200 and b'<form' in g.content
     ev.refresh_from_db()
     assert ev.acknowledged_at is None                                  # a link preview does not acknowledge
-    bad = anon_client.post(f'{B}/ack/{tok[:-1]}x/')
+    flipped = 'y' if tok[-1] == 'x' else 'x'          # always a DIFFERENT last character (a fixed 'x' matched 1 time in ~60)
+    bad = anon_client.post(f'{B}/ack/{tok[:-1]}{flipped}/')
     assert bad.status_code == 404
     other = tokens.make_token(wa.id, clock.now())[:26] + 'A' * 12
     assert anon_client.post(f'{B}/ack/{other}/').status_code == 404
