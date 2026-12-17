@@ -1,8 +1,8 @@
 """
 Fee receipt PDF (ReportLab platypus, same conventions as the other PDFs:
 school name from tenants.branding, logo from academics.SchoolSettings, accent
-colour from config.ThemeConfig). No QR code: the project has no receipt
-verification convention (only certificates have one).
+colour from config.ThemeConfig). Each receipt carries a QR code and a short code
+that open the public check page (see fees/verification.py).
 """
 import os
 from io import BytesIO
@@ -14,6 +14,8 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 DEFAULT_COLOR = '#1e3a8a'
+
+from .verification import qr_png, receipt_code, verify_url  # noqa: E402
 
 
 def _theme_color():
@@ -87,6 +89,8 @@ def _receipt_context(payment):
         'late_fee': late_fee,
         'balance': student_fee.amount_due,
         'remarks': payment.remarks,
+        'verify_url': verify_url(payment.receipt_number),
+        'verify_code': receipt_code(payment.receipt_number),
     }
 
 
@@ -100,6 +104,7 @@ def sample_context():
         'tax': Decimal('0.00'), 'amount': Decimal('4500.00'), 'discount': Decimal('500.00'),
         'method': 'UPI', 'transaction_id': 'UPI123456', 'late_fee': Decimal('0'),
         'balance': Decimal('0.00'), 'remarks': '',
+        'verify_url': verify_url('SAMPLE-0001'), 'verify_code': receipt_code('SAMPLE-0001'),   # layout only
     }
 
 
@@ -208,6 +213,17 @@ def render_receipt(ctx, organization, template=None):
     if template is not None and template.footer_text:
         story.append(Paragraph(safe_para(template.footer_text), sub))
     story.append(Paragraph('This is a computer generated receipt.', sub))
+    if ctx.get('verify_url'):
+        # Scan (or type the code) to check this receipt is genuine: shown by the school's own server.
+        try:
+            qr = Image(BytesIO(qr_png(ctx['verify_url'])), width=24 * mm, height=24 * mm)
+            check = Table([[qr, Paragraph(
+                'Scan to verify this receipt<br/>' f"Verification code: <b>{ctx['verify_code']}</b>", small)]],
+                colWidths=[28 * mm, 80 * mm])
+            check.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE')]))
+            story += [Spacer(1, 6 * mm), check]
+        except Exception:
+            pass
 
     buffer = BytesIO()
     SimpleDocTemplate(buffer, pagesize=A4, title=f"Receipt {ctx['receipt_number']}").build(story)

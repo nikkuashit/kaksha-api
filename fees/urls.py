@@ -17,6 +17,7 @@ from .views import (
     PaymentGatewayViewSet,
     FeeReminderViewSet,
 )
+from .views_verify import ReceiptVerifyView
 from .views_heads import FeeHeadViewSet, ReceiptTemplateView, ReceiptTemplatePreviewView
 from .webhooks import razorpay_webhook
 
@@ -32,6 +33,7 @@ router.register(r'fee-heads', FeeHeadViewSet, basename='fee-head')
 router.register(r'payment-gateway', PaymentGatewayViewSet, basename='payment-gateway')
 
 urlpatterns = [
+    path('receipts/verify/<str:number>/<str:code>/', ReceiptVerifyView.as_view(), name='receipt-verify'),
     path('receipt-template/preview/', ReceiptTemplatePreviewView.as_view(), name='receipt-template-preview'),
     path('receipt-template/', ReceiptTemplateView.as_view(), name='receipt-template'),
     path('', include(router.urls)),

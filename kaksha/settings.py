@@ -356,6 +356,7 @@ REST_FRAMEWORK = {
         "auth_login": config("THROTTLE_AUTH_LOGIN", default="10/min"),
         "auth_password": config("THROTTLE_AUTH_PASSWORD", default="5/min"),
         "signup": config("THROTTLE_SIGNUP", default="5/hour"),
+        "receipt_verify": config("THROTTLE_RECEIPT_VERIFY", default="60/hour"),
         "signup_code": config("THROTTLE_SIGNUP_CODE", default="30/hour"),
         "signup_code_confirm": config("THROTTLE_SIGNUP_CODE_CONFIRM", default="60/hour"),
         "payment": config("THROTTLE_PAYMENT", default="20/min"),
@@ -631,6 +632,8 @@ CERTIFICATE_VERIFICATION_URL = config(
     "CERTIFICATE_VERIFICATION_URL",
     default="http://localhost:5173/verify"
 )
+# Receipts: the QR code on a fee receipt opens <this>/<receipt number>/<code>. Defaults to <certificate url>/receipt.
+RECEIPT_VERIFICATION_URL = config("RECEIPT_VERIFICATION_URL", default="")
 
 
 # ==============================================================================
