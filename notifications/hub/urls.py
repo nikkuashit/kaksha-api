@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import views, views_templates
 
 urlpatterns = [
     path('settings/', views.SettingsView.as_view(), name='hub-settings'),
@@ -18,5 +18,8 @@ urlpatterns = [
     path('test-send/', views.TestSendView.as_view(), name='hub-test-send'),
     path('health/', views.HealthView.as_view(), name='hub-health'),
     path('deliveries/', views.DeliveriesView.as_view(), name='hub-deliveries'),
+    path('templates/', views_templates.TemplateListView.as_view(), name='hub-templates'),
+    path('templates/sync/', views_templates.TemplateSyncView.as_view(), name='hub-templates-sync'),
+    path('templates/<uuid:pk>/', views_templates.TemplateDetailView.as_view(), name='hub-template'),
     path('webhooks/<str:provider>/', views.WebhookView.as_view(), name='hub-webhook'),
 ]
