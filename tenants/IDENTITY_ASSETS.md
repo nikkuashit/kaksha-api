@@ -21,8 +21,8 @@ is at most one default per (organization, use). DELETE only deactivates (`is_act
 
 ## Endpoints (all under `/tenants/`)
 
-Writes: `school_admin` (a group owner acting in a school counts); logo, cover and theme colour may also be
-changed by `super_admin` (with a school selected). Signing authorities stay `school_admin` only. Authority reads: `school_admin` and
+Writes: `school_admin` (a group owner acting in a school counts) and `super_admin` (the platform owner manages
+everything; a school must be selected). Signature capture is audit-logged with the acting user and consent. Authority reads: `school_admin` and
 `super_admin` (group viewers too, but without signature URLs). Identity reads: any signed-in role of the
 school. Everything is tenant-scoped (`IsSameTenant` + queryset filter; other school's id => 404).
 Upload/draw/remove calls share throttle scope `identity_upload` (20/min, env `THROTTLE_IDENTITY_UPLOAD`).
@@ -52,7 +52,7 @@ Authority JSON:
 ```
 
 `signature_url` is a signed URL that expires (`PRIVATE_FILE_URL_TTL_SECONDS`, default 1 h) and is bound to the
-school; it is returned only to `school_admin` (never raw storage paths, never to super_admin or group viewers,
+school; it is returned only to `school_admin` (never raw storage paths, never to group viewers,
 which only see `has_signature`). Re-fetch rather than cache it.
 
 Errors are `400 {"detail": "<message>"}`: wrong type, too large, bomb, blank signature, missing consent, ...

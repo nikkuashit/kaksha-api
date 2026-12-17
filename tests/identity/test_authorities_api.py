@@ -168,11 +168,11 @@ def _setup_signed(org, make_client):
     return admin, a
 
 
-def test_signature_url_only_for_school_admin(org_a, make_client, make_group_user_for):
+def test_signature_url_for_admins_but_not_group_viewers(org_a, make_client, make_group_user_for):
     admin, a = _setup_signed(org_a, make_client)
     sup = make_client(org_a, 'super_admin', header_org=org_a)
     r = sup.get(f"{URL}{a['id']}/")
-    assert r.status_code == 200 and r.json()['has_signature'] is True and r.json()['signature_url'] is None
+    assert r.status_code == 200 and r.json()['has_signature'] is True and r.json()['signature_url']
     owner, viewer = make_group_user_for(org_a)
     assert owner.get(f"{URL}{a['id']}/").json()['signature_url']
     vr = viewer.get(f"{URL}{a['id']}/")
@@ -192,11 +192,17 @@ def test_other_roles_forbidden(org_a, make_client, role):
     assert sign(c, a['id'], upload('s.png', signature_png())).status_code == 403
 
 
-def test_super_admin_read_only(org_a, make_client):
+def test_super_admin_manages_signatories_in_the_selected_school(org_a, make_client):
     admin, a = _setup_signed(org_a, make_client)
-    sup = make_client(org_a, 'super_admin')
+    sup = make_client(org_a, 'super_admin', header_org=org_a)
     assert sup.get(URL).status_code == 200
-    assert sup.post(URL, {'name': 'x'}, format='json').status_code == 403
+    r = make(sup)
+    assert sup.patch(f"{URL}{r['id']}/", {'name': 'Renamed'}, format='json').status_code == 200
+    s = sign_json(sup, r['id'], data_url=data_url(signature_png()), consent=True)
+    assert s.status_code == 200 and s.json()['has_signature']
+    log = AuditLog.objects.filter(action='authority_signature_capture').latest('created_at')
+    assert log.changes['extra']['consent'] is True
+    assert sign_json(sup, r['id'], data_url=data_url(signature_png())).status_code == 400   # consent still required
 
 
 def test_anonymous_denied(org_a, anon_client):

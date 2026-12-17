@@ -26,10 +26,10 @@ _TRUE = (True, 1, '1', 'true', 'True', 'TRUE', 'on', 'yes')
 
 
 class AssetPermission(BasePermission):
-    """Reads: roles in view.read_roles (None = any signed-in role). Writes: roles in view.write_roles
-    (default school_admin only; a group owner acting in a school is a school_admin via get_role).
-    Signing authorities keep the default: a signature has legal weight, so platform staff never draw one."""
-    message = 'Only school administrators can change school identity.'
+    """Reads: roles in view.read_roles (None = any signed-in role). Writes: school_admin (a group owner acting in
+    a school is a school_admin via get_role) and the platform super_admin, who manages everything. Every signature
+    capture is audit-logged with the acting user and the consent flag."""
+    message = 'Only administrators can change school identity.'
 
     def has_permission(self, request, view):
         role = get_role(request.user)
@@ -38,10 +38,10 @@ class AssetPermission(BasePermission):
         if request.method in SAFE_METHODS:
             allowed = getattr(view, 'read_roles', None)
             if allowed is not None and role not in allowed:
-                self.message = 'Only school administrators can view signing authorities.'
+                self.message = 'Only administrators can view signing authorities.'
                 return False
             return True
-        return role in getattr(view, 'write_roles', (SCHOOL_ADMIN,))
+        return role in (SCHOOL_ADMIN, SUPER_ADMIN)
 
 
 class _ScopedThrottleMixin:
@@ -91,7 +91,6 @@ def _delete_old(field_name, storage):
 
 class IdentityView(_ScopedThrottleMixin, APIView):
     """GET/PUT/PATCH/DELETE /tenants/identity/ - school logo and cover image."""
-    write_roles = (SCHOOL_ADMIN, SUPER_ADMIN)      # branding only (logo, cover, theme colour), never signatures
     permission_classes = [IsAuthenticated, IsSameTenant, AssetPermission]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     FIELDS = ('logo', 'cover')

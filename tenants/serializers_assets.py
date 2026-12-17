@@ -1,7 +1,7 @@
 """Serializers for school identity assets (see tenants/IDENTITY_ASSETS.md)."""
 from rest_framework import serializers
 
-from accounts.permissions import SCHOOL_ADMIN, get_role, is_group_viewer
+from accounts.permissions import SCHOOL_ADMIN, SUPER_ADMIN, get_role, is_group_viewer
 from kaksha.private_files import sign_file_url
 
 from .models import SchoolAuthority
@@ -10,9 +10,9 @@ USES = SchoolAuthority.USE_CHOICES
 
 
 def can_see_signature(user):
-    """Signed signature URLs are for school admins only (a group owner acting in a school counts;
-    read-only group viewers and platform staff do not)."""
-    return get_role(user) == SCHOOL_ADMIN and not is_group_viewer(user)
+    """Signed signature URLs are for school admins and the platform super admin (a group owner acting in a
+    school counts; read-only group viewers do not)."""
+    return get_role(user) in (SCHOOL_ADMIN, SUPER_ADMIN) and not is_group_viewer(user)
 
 
 class SchoolAuthoritySerializer(serializers.ModelSerializer):
