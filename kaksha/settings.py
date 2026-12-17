@@ -440,7 +440,10 @@ EMAIL_HOST = config("EMAIL_HOST", default="")
 EMAIL_PORT = config("EMAIL_PORT", default=587, cast=int)
 EMAIL_HOST_USER = config("EMAIL_HOST_USER", default="")
 EMAIL_HOST_PASSWORD = config("EMAIL_HOST_PASSWORD", default="")
-EMAIL_USE_TLS = config("EMAIL_USE_TLS", default=True, cast=bool)
+# Port 587 uses STARTTLS (EMAIL_USE_TLS=True); port 465 is "implicit SSL" (EMAIL_USE_SSL=True and EMAIL_USE_TLS=False).
+# Django refuses to start sending if both are on, so choosing SSL switches TLS off unless TLS is set explicitly.
+EMAIL_USE_SSL = config("EMAIL_USE_SSL", default=False, cast=bool)
+EMAIL_USE_TLS = config("EMAIL_USE_TLS", default=not EMAIL_USE_SSL, cast=bool)
 EMAIL_TIMEOUT = config("EMAIL_TIMEOUT", default=10, cast=int)
 DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="noreply@kaksha.curiositydesk.com")
 SERVER_EMAIL = DEFAULT_FROM_EMAIL
