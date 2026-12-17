@@ -13,6 +13,7 @@ urlpatterns = [
     path('call-tasks/', views.CallTasksView.as_view(), name='hub-call-tasks'),
     path('call-tasks/<uuid:pk>/claim/', views.ClaimView.as_view(), name='hub-call-task-claim'),
     path('call-tasks/<uuid:pk>/complete/', views.CompleteView.as_view(), name='hub-call-task-complete'),
+    path('call-tasks/<uuid:pk>/reveal/', views.RevealView.as_view(), name='hub-call-task-reveal'),
     path('call-tasks/<uuid:pk>/reassign/', views.ReassignView.as_view(), name='hub-call-task-reassign'),
     path('me/preferences/', views.MyPreferencesView.as_view(), name='hub-my-preferences'),
     path('test-send/', views.TestSendView.as_view(), name='hub-test-send'),

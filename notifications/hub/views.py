@@ -24,7 +24,7 @@ from ..models_hub import (
     NotificationEvent, NotificationPolicy, SchoolHours, UsageLedger, usage_period,
 )
 from . import clock, engine, hours as hours_mod, policy as policy_mod, recipients as rec_mod, tokens
-from .adapters import get_provider_for_webhook, provider_name
+from .adapters import get_provider_for_webhook, mask_contact, provider_name
 from .catalog import CATALOG, DEFAULT_LADDERS, catalog_metadata, ladder_for
 from .render import LANGUAGES
 from . import templatemap
@@ -454,13 +454,21 @@ class PublicAckView(APIView):
 # ------------------------------------------------------------------ call tasks
 
 
-def _task_json(t, with_phone=True):
+def _masked_contacts(contacts):
+    return [{**c, 'phone': mask_contact(c.get('phone', ''))} for c in (contacts or []) if isinstance(c, dict)]
+
+
+def _task_json(t, with_phone=False):
+    """Numbers are masked unless ``with_phone``: the full number only leaves the server through the audited
+    ``reveal`` action, so it never sits in a page nobody asked to call from."""
+    phone = t.guardian_phone if with_phone else mask_contact(t.guardian_phone)
+    contacts = t.contacts if with_phone else _masked_contacts(t.contacts)
     return {
         'id': str(t.id), 'status': t.status, 'reason': t.reason, 'assigned_role': t.assigned_role,
         'assigned_to': t.assigned_to_id, 'student': str(t.student_id) if t.student_id else None,
         'student_name': t.student.first_name if t.student_id else None,
-        'guardian_name': t.guardian_name, 'guardian_phone': t.guardian_phone if with_phone else '',
-        'contacts': t.contacts if with_phone else [], 'due_at': t.due_at, 'notes': t.notes,
+        'guardian_name': t.guardian_name, 'guardian_phone': phone,
+        'contacts': contacts, 'phone_masked': not with_phone, 'due_at': t.due_at, 'notes': t.notes,
         'outcome': t.outcome, 'completed_at': t.completed_at, 'created_at': t.created_at,
         'event_type': t.event.event_type if t.event_id else None,
         'severity': t.event.severity if t.event_id else None}
@@ -534,7 +542,7 @@ class CallTaskActionView(HubView):
             return _err('Notes are required to complete a call task.', notes=['This field is required.'])
         outcome = request.data.get('outcome') or 'reached'
         if outcome not in dict(CallTask.OUTCOME_CHOICES):
-            return _err('outcome must be reached, unreachable or other.')
+            return _err('outcome must be one of: reached, no_answer, wrong_number, promised_to_pay, other.')
         now = clock.now()
         t.status, t.notes, t.outcome = 'done', notes[:2000], outcome
         t.completed_by, t.completed_at = request.user, now
@@ -544,9 +552,16 @@ class CallTaskActionView(HubView):
         self._audit(request, t, 'complete', outcome=outcome)
         if outcome == 'reached' and t.event_id:
             engine.acknowledge_event(t.event, 'call_task', by_user=request.user, now=now)
-        elif outcome == 'unreachable' and t.event_id:
+        elif outcome in CallTask.UNREACHED_OUTCOMES and t.event_id:
             engine.advance_task(t, now, any_status=True)
         return Response(_task_json(t))
+
+    def do_reveal(self, request, t):
+        """The full phone number(s) of an OPEN task, for the person who is about to call. Every reveal is audited."""
+        if t.status in ('done', 'cancelled'):
+            return _err('This task is already closed.', status.HTTP_409_CONFLICT)
+        self._audit(request, t, 'reveal', contacts=len(t.contacts or []) or (1 if t.guardian_phone else 0))
+        return Response({'id': str(t.id), 'guardian_phone': t.guardian_phone, 'contacts': t.contacts or []})
 
     def do_reassign(self, request, t):
         if get_role(request.user) not in (SCHOOL_ADMIN, SUPER_ADMIN):
@@ -576,6 +591,10 @@ class CompleteView(CallTaskActionView):
 
 class ReassignView(CallTaskActionView):
     task_action = 'reassign'
+
+
+class RevealView(CallTaskActionView):
+    task_action = 'reveal'
 
 
 # ------------------------------------------------------------------ guardian self-service

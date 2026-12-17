@@ -229,7 +229,12 @@ class NotificationDelivery(TenantScopedModel):
 
 class CallTask(TenantScopedModel):
     STATUS_CHOICES = [('open', 'Open'), ('in_progress', 'In progress'), ('done', 'Done'), ('cancelled', 'Cancelled')]
-    OUTCOME_CHOICES = [('reached', 'Reached the guardian'), ('unreachable', 'Could not reach'), ('other', 'Other')]
+    OUTCOME_CHOICES = [
+        ('reached', 'Reached the guardian'), ('no_answer', 'No answer'), ('wrong_number', 'Wrong number'),
+        ('promised_to_pay', 'Promised to pay'), ('other', 'Other'),
+        ('unreachable', 'Could not reach (older entries)'),      # before the five outcomes were stored separately
+    ]
+    UNREACHED_OUTCOMES = ('no_answer', 'wrong_number', 'unreachable')   # these move the task up its ladder
     ROLE_CHOICES = [('fee_desk', 'Fee desk'), ('class_teacher', 'Class teacher'), ('principal', 'Principal')]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -249,7 +254,7 @@ class CallTask(TenantScopedModel):
     status = models.CharField(max_length=12, choices=STATUS_CHOICES, default='open')
     due_at = models.DateTimeField(null=True, blank=True)
     notes = models.TextField(blank=True)
-    outcome = models.CharField(max_length=12, choices=OUTCOME_CHOICES, blank=True)
+    outcome = models.CharField(max_length=20, choices=OUTCOME_CHOICES, blank=True)
     completed_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
     completed_at = models.DateTimeField(null=True, blank=True)
     ladder_step = models.PositiveSmallIntegerField(default=0)
