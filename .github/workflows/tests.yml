@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# A newer push to the same branch makes the older run pointless: cancel it instead of queueing behind it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Django checks and pytest
@@ -37,7 +42,8 @@ jobs:
         run: python manage.py makemigrations --check --dry-run
 
       - name: Run tests
-        run: python -m pytest -q -rf --junitxml=pytest-report.xml
+        # -n auto: one worker per CPU (pytest-xdist); the suite is order-independent and passes in parallel.
+        run: python -m pytest -q -rf -n auto --junitxml=pytest-report.xml
 
       # Surface every failing test as an annotation (visible on the run page and through the API),
       # so a failure never needs the raw log to be understood.
