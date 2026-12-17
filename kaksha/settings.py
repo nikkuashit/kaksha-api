@@ -717,7 +717,9 @@ LOGGING = {
 # --- Sign-up verification (one-time codes to confirm email and mobile before a school account exists) ---------
 # Every send costs money (SMS) and can be abused, so every limit below is enforced from the database (tenants.SignupVerification)
 # and all of them are tunable from the environment.
-SIGNUP_REQUIRE_VERIFICATION = config("SIGNUP_REQUIRE_VERIFICATION", default=True, cast=bool)
+# OFF by default: codes can only reach real phones once the SMS provider is out of test mode and its OTP template is
+# approved. Switch it on in the server environment when that is true; until then sign-up works as before.
+SIGNUP_REQUIRE_VERIFICATION = config("SIGNUP_REQUIRE_VERIFICATION", default=False, cast=bool)
 SIGNUP_CODE_TTL_SECONDS = config("SIGNUP_CODE_TTL_SECONDS", default=600, cast=int)            # a code lives 10 minutes
 SIGNUP_CODE_MAX_ATTEMPTS = config("SIGNUP_CODE_MAX_ATTEMPTS", default=5, cast=int)            # wrong guesses per code
 SIGNUP_CODE_RESEND_SECONDS = config("SIGNUP_CODE_RESEND_SECONDS", default=60, cast=int)       # wait before another send

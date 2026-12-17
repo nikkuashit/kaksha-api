@@ -297,3 +297,16 @@ def test_test_mode_blocks_sms_to_other_numbers_through_the_real_provider(setting
     settings.NOTIFY_TEST_NUMBERS = ['9424144355']
     assert ask('phone', '9876543210').status_code == 503
     assert SignupVerification.objects.count() == 0
+
+
+def test_config_endpoint_tells_the_form_whether_codes_are_needed(settings):
+    cfg = APIClient().get('/tenants/signup/config/')
+    assert cfg.status_code == 200 and cfg.json()['verification_required'] is True and cfg.json()['code_length'] == 6
+    settings.SIGNUP_REQUIRE_VERIFICATION = False
+    assert APIClient().get('/tenants/signup/config/').json()['verification_required'] is False
+
+
+def test_verification_is_off_unless_the_environment_turns_it_on():
+    import inspect
+    import kaksha.settings as module
+    assert 'default=False' in inspect.getsource(module).split('SIGNUP_REQUIRE_VERIFICATION = config(')[1].split('\n')[0]

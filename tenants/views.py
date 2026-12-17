@@ -332,6 +332,19 @@ def _code_error_response(err):
     return response
 
 
+class SignupConfigView(APIView):
+    """GET /tenants/signup/config/ - public. Lets the sign-up form know whether it must ask for verification codes."""
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        from django.conf import settings as dj_settings
+        return Response({'verification_required': bool(getattr(dj_settings, 'SIGNUP_REQUIRE_VERIFICATION', False)),
+                         'code_length': 6,
+                         'code_expires_in': getattr(dj_settings, 'SIGNUP_CODE_TTL_SECONDS', 600),
+                         'resend_after': getattr(dj_settings, 'SIGNUP_CODE_RESEND_SECONDS', 60)})
+
+
 class SignupCodeRequestView(APIView):
     """POST /tenants/signup/code/ {channel: 'email'|'phone', target} - sends a one-time code. Public, so it is
     limited hard (see tenants/signup_verification.py): per address, per caller, and for the whole platform."""
