@@ -16,6 +16,13 @@ from rest_framework_simplejwt.tokens import RefreshToken
 User = get_user_model()
 
 
+def pytest_configure(config):
+    """Tests create thousands of users; Django's default password hasher is deliberately slow (about 0.3 s each),
+    which made up a large share of the suite's run time. A fast hasher is used for tests only."""
+    from django.conf import settings
+    settings.PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
+
+
 @pytest.fixture(autouse=True)
 def _clear_cache():
     """Throttle / ratelimit counters live in the cache: isolate every test."""
