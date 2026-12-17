@@ -243,6 +243,13 @@ class UserViewSet(viewsets.ModelViewSet):
                     setattr(user, f, str(request.data[f]).strip()[:150])
             user.save(update_fields=['first_name', 'last_name'])
             profile = getattr(user, 'profile', None)
+            if profile is None and user.is_superuser:
+                # A platform owner made with `createsuperuser` has no profile row, so there was nowhere to keep a
+                # phone number (the hub's "send me a test" and call tasks need one). Create it on first save.
+                profile = UserProfile(user=user, role='super_admin', organization=None)
+                profile._skip_student_signal = True
+                profile._skip_parent_signal = True
+                profile.save()
             if profile is not None:
                 changed = []
                 for f in ('phone', 'address', 'bio'):
@@ -274,7 +281,8 @@ class UserViewSet(viewsets.ModelViewSet):
                 'is_active': request.user.is_active,
                 'is_staff': request.user.is_staff,
                 'is_superuser': request.user.is_superuser,
-                'role': 'super_admin' if request.user.is_superuser else None
+                'role': 'super_admin' if request.user.is_superuser else None,
+                'phone': '', 'address': '', 'bio': '',
             })
 
     @action(detail=True, methods=['get'], permission_classes=[IsAuthenticated], url_path='login-history')
