@@ -3,9 +3,11 @@ from django.conf import settings
 from .base import ChannelAdapter, SendResult, StatusUpdate, mask_contact  # noqa: F401
 from .internal import InAppAdapter, PushAdapter
 from .aggregator import Msg91Provider  # noqa: F401
+from .twilio import TwilioProvider  # noqa: F401
 from .providers import PROVIDERS, ConsoleProvider, MockProvider, register_provider  # noqa: F401
 
 register_provider('msg91', Msg91Provider)
+register_provider('twilio', TwilioProvider)
 
 
 def provider_name():

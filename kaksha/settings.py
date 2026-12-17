@@ -581,10 +581,16 @@ NOTIFY_COST_WHATSAPP = config("NOTIFY_COST_WHATSAPP", default="0.35")
 NOTIFY_COST_SMS = config("NOTIFY_COST_SMS", default="0.20")
 NOTIFY_COST_VOICE_PER_MIN = config("NOTIFY_COST_VOICE_PER_MIN", default="1.00")
 
-# Twilio Configuration (if using Twilio)
-# TWILIO_ACCOUNT_SID = config("TWILIO_ACCOUNT_SID", default="")
-# TWILIO_AUTH_TOKEN = config("TWILIO_AUTH_TOKEN", default="")
-# TWILIO_PHONE_NUMBER = config("TWILIO_PHONE_NUMBER", default="")
+# --- Hub aggregator (Twilio: WhatsApp + SMS + voice). NOTIFY_PROVIDER=twilio selects it. Secrets from env only.
+TWILIO_ACCOUNT_SID = config("TWILIO_ACCOUNT_SID", default="")
+TWILIO_AUTH_TOKEN = config("TWILIO_AUTH_TOKEN", default="")          # also the webhook signature key
+TWILIO_SMS_FROM = config("TWILIO_SMS_FROM", default="")              # SMS sender number (or use the service below)
+TWILIO_MESSAGING_SERVICE_SID = config("TWILIO_MESSAGING_SERVICE_SID", default="")  # MG... (preferred for India SMS)
+TWILIO_WHATSAPP_FROM = config("TWILIO_WHATSAPP_FROM", default="")    # the one Kaksha WhatsApp sender, +E.164
+TWILIO_VOICE_FROM = config("TWILIO_VOICE_FROM", default="")          # verified / purchased caller id, +E.164
+TWILIO_WEBHOOK_BASE_URL = config("TWILIO_WEBHOOK_BASE_URL", default="")  # public API origin; falls back to NOTIFY_ACK_BASE_URL
+TWILIO_HTTP_TIMEOUT = config("TWILIO_HTTP_TIMEOUT", default=15, cast=int)
+TWILIO_HTTP_MAX_ATTEMPTS = config("TWILIO_HTTP_MAX_ATTEMPTS", default=2, cast=int)
 
 # MSG91 Configuration (if using MSG91)
 # MSG91_AUTH_KEY = config("MSG91_AUTH_KEY", default="")

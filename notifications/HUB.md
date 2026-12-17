@@ -211,3 +211,40 @@ dev only); `NOTIFY_COSTS` = optional per-channel rupee estimates; throttle scope
 * Inbound WhatsApp assistant (Wave 3); `ProviderAccount` / `MessageTemplateMap` tables from plan section 6.
 * Web screens (settings, policy matrix, usage, call-task queue, parent preferences).
 * Pricing engine reads `UsageLedger` (organization, period, channel, count, est_cost).
+
+## Twilio (`NOTIFY_PROVIDER=twilio`)
+
+One Twilio account carries WhatsApp, SMS and voice. Code: `adapters/twilio.py` (HTTP + safety rules) and
+`adapters/twilio_config.py` (pure shapes, TwiML, signature maths). Settings: `TWILIO_ACCOUNT_SID`,
+`TWILIO_AUTH_TOKEN`, `TWILIO_SMS_FROM` or `TWILIO_MESSAGING_SERVICE_SID`, `TWILIO_WHATSAPP_FROM`,
+`TWILIO_VOICE_FROM`, `TWILIO_WEBHOOK_BASE_URL` (falls back to `NOTIFY_ACK_BASE_URL`). Test mode and
+`NOTIFY_TEST_NUMBERS` work exactly as for MSG91; the health screen shows which settings each channel still needs.
+
+How templates map (Admin > Notification hub > templates, `MessageTemplateMap`):
+
+* **WhatsApp**: create each template as a Twilio *Content template* (type text, numbered variables `{{1}}..`),
+  submit it for WhatsApp approval, then paste its `HX...` Content SID into *provider template id* and mark approved.
+  Variables are sent in the order of `rendered.variables`.
+* **SMS (India)**: sent as plain text, so the rendered text must match the DLT-registered template. Register the
+  entity, header and templates on the DLT portal, link them to the Twilio account/Messaging Service, and store the
+  DLT template id in *provider template id* (the hub only sends SMS rows that have one).
+* **Voice**: text-to-speech with `<Gather>`; digit 1 acknowledges, 2 asks the school to call. Twilio posts the digit to
+  `/notifications/hub/webhooks/twilio/?kind=gather&lang=..` and the API answers with TwiML. Talk time comes from the
+  status callback (`CallDuration`) and is metered in whole minutes. Indian caller-ID rules apply: use a verified or
+  Twilio-supplied number and confirm with Twilio that it can be shown to Indian mobiles.
+
+Webhook: Twilio calls `https://<api-host>/notifications/hub/webhooks/twilio/` and signs the exact URL
+(`X-Twilio-Signature`, HMAC-SHA1 with the auth token). The API rejects everything unsigned, and also when the token or
+base URL is unset. The base URL must be the public https origin Twilio actually calls (mind proxies and trailing
+slashes), or every callback will fail with 403. Inbound WhatsApp/SMS `STOP` is recorded as an opt-out; set the
+WhatsApp sender's "incoming message" webhook to the same URL.
+
+### Twilio go-live checklist
+
+1. Trial/sandbox first: join the WhatsApp sandbox from the test phone, set `NOTIFY_PROVIDER=twilio`, keep
+   `NOTIFY_PROVIDER_TEST_MODE=True`, put the phone in `NOTIFY_TEST_NUMBERS`, press "send test" for each channel.
+2. Compare real responses and callbacks with `twilio_config.py`; adjust only that file (shapes were written from the
+   documentation and are verified only against recorded fixtures and Twilio's published signature example).
+3. Production sender: WhatsApp Business sender registered through Twilio (Meta Business verification, display name,
+   templates approved), DLT registration for SMS, caller id for voice. Texts: `docs/NOTIFICATION_TEMPLATES.md`.
+4. Turn test mode off only after all three channels pass, then enable the hub for the pilot school.

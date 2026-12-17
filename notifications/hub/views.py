@@ -654,19 +654,24 @@ class HealthView(HubView):
     def get(self, request):
         from django.conf import settings
         from ..models_hub import WorkerLock
-        from .adapters import aggregator
+        from .adapters import aggregator, twilio as twilio_adapter
         org = require_organization(request)
         now = clock.now()
         name = provider_name()
         out = {'enabled': engine.hub_enabled(org), 'provider': name}
-        if name == 'msg91':
+        if name in ('msg91', 'twilio'):
+            module = twilio_adapter if name == 'twilio' else aggregator
             out['provider_mode'] = 'sandbox' if aggregator.is_test_mode() else 'live'
             out['test_mode'] = aggregator.is_test_mode()
             out['test_numbers_configured'] = len(aggregator.whitelist())
-            out['channels_ready'] = {ch: {'ready': not aggregator.missing_config(ch),
-                                          'missing_settings': aggregator.missing_config(ch)}
+            out['channels_ready'] = {ch: {'ready': not module.missing_config(ch),
+                                          'missing_settings': module.missing_config(ch)}
                                      for ch in ('whatsapp', 'sms', 'voice')}
-            out['webhook_secret_configured'] = bool(getattr(settings, 'MSG91_WEBHOOK_SECRET', ''))
+            if name == 'twilio':     # the signature key is the auth token; the callback URL must be known
+                out['webhook_secret_configured'] = bool(getattr(settings, 'TWILIO_AUTH_TOKEN', '')
+                                                        and twilio_adapter.webhook_base())
+            else:
+                out['webhook_secret_configured'] = bool(getattr(settings, 'MSG91_WEBHOOK_SECRET', ''))
         else:
             out['provider_mode'] = name           # console | mock: nothing real is sent
             out['test_mode'] = False
@@ -752,4 +757,7 @@ class WebhookView(APIView):
             return _err('Bad signature.', status.HTTP_403_FORBIDDEN)
         updates = adapter.parse_status_webhook(request)
         applied = sum(1 for u in updates if engine.apply_status_update(u))
+        reply = getattr(adapter, 'webhook_reply', lambda r: None)(request)
+        if reply is not None:                       # e.g. Twilio <Gather> answer: the caller hears this TwiML
+            return HttpResponse(reply, content_type='text/xml')
         return Response({'received': len(updates), 'applied': applied})
