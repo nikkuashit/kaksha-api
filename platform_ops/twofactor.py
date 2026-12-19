@@ -120,19 +120,22 @@ def issue_token(user, factor):
     return signing.dumps({'u': user.pk, 'f': int(factor.confirmed_at.timestamp())}, salt=SALT)
 
 
-def verified(request):
-    """Did this request come with a valid step-up token for the signed-in person?"""
-    token = request.META.get(HEADER, '')
-    if not token:
+def verified_token(user, token):
+    """Is ``token`` a valid step-up token for this person?"""
+    if not token or user is None:
         return False
     try:
         data = signing.loads(token, salt=SALT, max_age=getattr(settings, 'PLATFORM_2FA_SESSION_SECONDS', 43200))
     except signing.BadSignature:
         return False
-    user = request.user
     factor = getattr(user, 'two_factor', None)
     return bool(factor is not None and factor.confirmed_at is not None and data.get('u') == user.pk
                 and data.get('f') == int(factor.confirmed_at.timestamp()))
+
+
+def verified(request):
+    """Did this request come with a valid step-up token for the signed-in person?"""
+    return verified_token(request.user, request.META.get(HEADER, ''))
 
 
 def locked(factor):

@@ -106,3 +106,26 @@ class TicketMessage(models.Model):
 
     class Meta:
         ordering = ['created_at', 'id']
+
+
+class LookInSession(models.Model):
+    """A company team member looking at one school, read-only, for a short time, with a written reason. While a
+    session is active that person's requests (naming this school) are served as a read-only school administrator:
+    writes are refused and medical and counselling records stay closed. The school can see that it is happening."""
+    member = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='look_in_sessions')
+    organization = models.ForeignKey('tenants.Organization', on_delete=models.CASCADE, related_name='look_in_sessions')
+    reason = models.CharField(max_length=500)
+    started_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    ended_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-started_at']
+        indexes = [models.Index(fields=['member', 'organization', 'expires_at'])]
+
+    def is_active(self, now=None):
+        from django.utils import timezone
+        return self.ended_at is None and self.expires_at > (now or timezone.now())
+
+    def __str__(self):
+        return f'{self.member.get_username()} in {self.organization.slug}'

@@ -329,7 +329,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "accounts.authentication.KakshaJWTAuthentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
@@ -743,6 +743,7 @@ SIGNUP_VERIFIED_TOKEN_SECONDS = config("SIGNUP_VERIFIED_TOKEN_SECONDS", default=
 
 # --- Company console two-factor sign-in (tests switch it off unless they test it) ---
 # OFF until the company console's sign-in screen for it ships; then the default becomes True.
+PLATFORM_LOOKIN_MINUTES = config("PLATFORM_LOOKIN_MINUTES", default=30, cast=int)      # how long one look-in lasts
 PLATFORM_REQUIRE_2FA = config("PLATFORM_REQUIRE_2FA", default=False, cast=bool)
 PLATFORM_2FA_SESSION_SECONDS = config("PLATFORM_2FA_SESSION_SECONDS", default=43200, cast=int)    # 12 hours
 

@@ -137,6 +137,20 @@ class TenantMiddleware:
         return get_member(user)
 
     @staticmethod
+    def _lookin_session(request, user, member, organization, path):
+        """The open look-in of this person in the school the request names, or None. A request to /platform/ or
+        /auth/ is never a look-in request, and two-factor (when required) and the first password change come first."""
+        if organization is None or path.startswith(('/platform/', '/auth/')) or member.must_change_password:
+            return None
+        from platform_ops import lookin, twofactor
+        session = lookin.active_session(user, organization)
+        if session is None:
+            return None
+        if twofactor.required() and not twofactor.verified_token(user, request.META.get(twofactor.HEADER, '')):
+            return None
+        return session
+
+    @staticmethod
     def _platform_gate(path, member):
         if not path.startswith(_PLATFORM_ALLOWED_PREFIXES):
             return _forbidden('This account is for the company console only.', 'platform_staff_only')
@@ -178,10 +192,18 @@ class TenantMiddleware:
             elif raw_role != SUPER_ADMIN and self._platform_member(user) is not None:
                 # Company-console staff belong to no school: they get the /platform/ area and their own account
                 # pages, and every school endpoint stays closed to them (the role checks return nothing for them).
-                blocked = self._platform_gate(path, self._platform_member(user))
-                if blocked is not None:
-                    return blocked
-                organization = None
+                # The ONE exception is an open look-in (platform_ops.lookin): read-only, for that school only.
+                member = self._platform_member(user)
+                session = self._lookin_session(request, user, member, organization, path)
+                if session is not None:
+                    request._lookin = session
+                    group_token = set_group_access(GroupAccess(
+                        user_id=user.pk, organization_id=organization.id, group_id=None, role='viewer'))
+                else:
+                    blocked = self._platform_gate(path, member)
+                    if blocked is not None:
+                        return blocked
+                    organization = None
             elif raw_role != SUPER_ADMIN:
                 profile = getattr(user, 'profile', None)
                 own_org = getattr(profile, 'organization', None) if profile else None

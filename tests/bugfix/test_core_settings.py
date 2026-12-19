@@ -99,7 +99,11 @@ def test_logout_revokes_refresh_token(anon_client, make_client, org_a):
 def test_default_permission_is_authenticated_and_plain_jwt():
     drf = settings.REST_FRAMEWORK
     assert drf['DEFAULT_PERMISSION_CLASSES'] == ('rest_framework.permissions.IsAuthenticated',)
-    assert drf['DEFAULT_AUTHENTICATION_CLASSES'] == ('rest_framework_simplejwt.authentication.JWTAuthentication',)
+    # Token (JWT) sign-in only, never cookie sessions. The class is SimpleJWT plus the in-memory look-in profile.
+    assert drf['DEFAULT_AUTHENTICATION_CLASSES'] == ('accounts.authentication.KakshaJWTAuthentication',)
+    from rest_framework_simplejwt.authentication import JWTAuthentication
+    from accounts.authentication import KakshaJWTAuthentication
+    assert issubclass(KakshaJWTAuthentication, JWTAuthentication)
 
 
 def test_anonymous_blocked_on_default_permission_views(anon_client):

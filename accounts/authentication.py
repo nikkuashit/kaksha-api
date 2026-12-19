@@ -29,3 +29,21 @@ def get_jwt_user(request):
         user = None
     request._jwt_user = user
     return user
+
+
+class KakshaJWTAuthentication(JWTAuthentication):
+    """SimpleJWT, plus: during a company look-in (see platform_ops.LookInSession, set by TenantMiddleware) the staff
+    member's user object carries an IN-MEMORY, read-only school-admin profile for the school being viewed, so the
+    existing screens and permission checks behave as for a school administrator. The profile is never stored:
+    saving or deleting it is refused."""
+
+    def authenticate(self, request):
+        result = super().authenticate(request)
+        if result is None:
+            return None
+        session = getattr(request, '_lookin', None)
+        user = result[0]
+        if session is not None and session.member_id == user.pk:
+            from platform_ops.lookin import attach_viewer_profile
+            attach_viewer_profile(user, session.organization)
+        return result
