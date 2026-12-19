@@ -113,3 +113,13 @@ def test_the_comparison_chart_gets_a_value_for_each_exam_type(org_a, make_client
     t1 = c.get(url(klass['section']), {'exam_type_id': str(klass['t1'].id)}).json()['statistics']
     t2 = c.get(url(klass['section']), {'exam_type_id': str(klass['t2'].id)}).json()['statistics']
     assert t1['average_percentage'] != t2['average_percentage'] and t1['highest_percentage'] == 85 and t2['lowest_percentage'] == 60
+
+
+def test_a_broken_grading_scale_leaves_grades_blank_instead_of_breaking_the_page(org_a, make_client, klass, monkeypatch):
+    class Broken:
+        def filter(self, *args, **kwargs):
+            raise RuntimeError('scale unreadable')
+
+    monkeypatch.setattr('academics.models.GradingSystem.all_objects', Broken())
+    r = make_client(org_a, 'school_admin').get(url(klass['section']), {'exam_type_id': str(klass['t1'].id)})
+    assert r.status_code == 200 and r.json()['top_performers'][0]['grade'] == ''

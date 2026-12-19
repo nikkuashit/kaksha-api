@@ -33,14 +33,21 @@ class GradeLookup:
 
     def __init__(self, organization_id):
         from academics.models import GradingScale, GradingSystem
-        self.systems = list(GradingSystem.all_objects.filter(
-            organization_id=organization_id, is_default=True, is_active=True).order_by('pk'))
-        scale = GradingScale.all_objects.filter(
-            organization_id=organization_id, is_default=True, is_active=True).order_by('pk').first()
-        self.ranges = list(scale.ranges.order_by('pk')) if scale is not None else []
-        self.has_scale = scale is not None
+        self.failed = False
+        try:
+            self.systems = list(GradingSystem.all_objects.filter(
+                organization_id=organization_id, is_default=True, is_active=True).order_by('pk'))
+            scale = GradingScale.all_objects.filter(
+                organization_id=organization_id, is_default=True, is_active=True).order_by('pk').first()
+            self.ranges = list(scale.ranges.order_by('pk')) if scale is not None else []
+            self.has_scale = scale is not None
+        except Exception:
+            # Like ExamResult.calculate_grade: a broken scale leaves the grade blank, it never breaks the dashboard.
+            self.failed, self.systems, self.ranges, self.has_scale = True, [], [], False
 
     def grade(self, percentage):
+        if self.failed:
+            return ''
         p = Decimal(str(percentage))
         for s in self.systems:
             if s.min_percentage <= p <= s.max_percentage:
