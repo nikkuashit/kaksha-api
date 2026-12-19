@@ -1328,6 +1328,12 @@ class StudentAdmissionSerializer(serializers.Serializer):
     # Other
     blood_group = serializers.CharField(max_length=10, required=False, allow_blank=True)
 
+    # Admission category (optional): RTE quota and social category. RTE is recorded on the welfare admission tag.
+    is_rte = serializers.BooleanField(required=False, default=False)
+    rte_reference_no = serializers.CharField(max_length=60, required=False, allow_blank=True, default='')
+    social_category = serializers.ChoiceField(
+        choices=['general', 'sc', 'st', 'obc', 'ews', 'other'], required=False, allow_blank=True, default='')
+
     # Parent information — accepts array or single object
     parents = ParentInputSerializer(many=True, required=False)
     parent_info = ParentInputSerializer(required=False)
@@ -1399,6 +1405,9 @@ class StudentAdmissionSerializer(serializers.Serializer):
         if not data.get('address_line1'):
             data['address_line1'] = ''
 
+        if data.get('is_rte') and not (data.get('rte_reference_no') or '').strip():
+            raise serializers.ValidationError({'rte_reference_no': 'The RTE reference number is required for an RTE admission.'})
+
         # Normalize parent data: parent_info (single) → parents (array)
         parents = data.get('parents')
         parent_info = data.get('parent_info')
@@ -1447,6 +1456,11 @@ class StudentAdmissionSerializer(serializers.Serializer):
         validated_data.pop('create_parent_account', None)
         validated_data.pop('address', None)
         validated_data.pop('pincode', None)
+        category = {
+            'rte': True if validated_data.pop('is_rte', False) else None,
+            'rte_reference_no': (validated_data.pop('rte_reference_no', '') or '').strip(),
+            'social_category': validated_data.pop('social_category', '') or '',
+        }
 
         organization = validated_data.get('organization') or _request_org(self)
 
@@ -1527,6 +1541,9 @@ class StudentAdmissionSerializer(serializers.Serializer):
             blood_group=validated_data.get('blood_group', ''),
             status='active',
         )
+
+        from .student_import import _apply_category
+        _apply_category(student, organization, {k: v for k, v in category.items() if v not in (None, '')})
 
         # Store generated credentials
         student._generated_username = student_username

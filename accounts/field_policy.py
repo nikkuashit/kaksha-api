@@ -37,6 +37,20 @@ POLICY = {
 }
 
 
+# Resources whose fields are protected by WHO MAY CALL THE ENDPOINT rather than by masking inside an answer. They are
+# listed here so the whole picture is in one place, and tests/bugfix/test_field_policy_matrix.py fails if one of them
+# opens up to another role.
+ENDPOINT_GATED = {
+    # Fee concessions (discounts, scholarships) and the amounts they take off: the school office for finance only.
+    'fees.concession': {'/fees/discounts/': (ADMIN_ROLES[0], ACCOUNTANT), '/welfare/scholarships/': (ADMIN_ROLES[0],),
+                        '/welfare/awards/': (ADMIN_ROLES[0],)},
+    # Statutory profile (social category, religion, disability, BPL, ID last 4): the school administrator only.
+    'statutory': {'/compliance/student-profiles/<student>/': (ADMIN_ROLES[0],)},
+    # RTE / admission category tag: office staff, and a teacher for the students of their own sections (read only).
+    'welfare.category': {'/welfare/student-categories/': (ADMIN_ROLES[0], CLERK, SCHOOL_STAFF)},
+}
+
+
 def access(user, resource):
     """'full', 'masked' or 'hidden' for this user and resource."""
     rule = POLICY[resource]

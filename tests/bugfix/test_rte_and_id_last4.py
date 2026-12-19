@@ -235,3 +235,36 @@ def test_the_report_builder_never_offers_an_id_number(org_a, make_client):
     cat = make_client(org_a, 'school_admin').get('/report-tools/custom-lists/catalog/').json()
     text = str(cat).lower()
     assert 'aadhaar' not in text and 'last4' not in text
+
+
+# ------------------------------------------------------------------ admission form
+
+
+def _admit(client, section, **kw):
+    from tests.bugfix.test_id_card_auto_issue import admit
+    return admit(client, section, **kw)
+
+
+def test_admission_records_rte_reference_and_category(org_a, make_client):
+    from tests.bugfix.acad_people_helpers import make_section
+    admin = make_client(org_a, 'school_admin')
+    r = _admit(admin, make_section(org_a), is_rte=True, rte_reference_no='RTE-55', social_category='sc')
+    assert r.status_code == 201, r.content
+    tag = StudentCategory.all_objects.get(student_id=r.data['id'])
+    assert tag.is_rte and tag.category == 'rte' and tag.rte_reference_no == 'RTE-55'
+    assert StudentStatutoryProfile.all_objects.get(student_id=r.data['id']).social_category == 'sc'
+
+
+def test_admission_rte_needs_a_reference_number(org_a, make_client):
+    from tests.bugfix.acad_people_helpers import make_section
+    r = _admit(make_client(org_a, 'school_admin'), make_section(org_a), is_rte=True)
+    assert r.status_code == 400 and 'rte_reference_no' in str(r.json())
+    assert not StudentCategory.all_objects.exists()
+
+
+def test_a_plain_admission_adds_no_category_rows_and_a_bad_category_is_refused(org_a, make_client):
+    from tests.bugfix.acad_people_helpers import make_section
+    admin = make_client(org_a, 'school_admin')
+    assert _admit(admin, make_section(org_a)).status_code == 201
+    assert not StudentCategory.all_objects.exists() and not StudentStatutoryProfile.all_objects.exists()
+    assert _admit(admin, make_section(org_a), social_category='royal').status_code == 400

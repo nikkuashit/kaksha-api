@@ -117,3 +117,30 @@ def test_reveal_is_throttled(org_a, make_client, world, monkeypatch):
     codes = [teacher.post(f'/academics/parents/{guardian.id}/reveal-contact/').status_code for _ in range(3)]
     assert codes == [200, 200, 429]
     cache.clear()
+
+
+# ------------------------------------------------------------------ endpoint-gated resources (fees, statutory, categories)
+
+
+def _reaches(client, url):
+    return client.get(url).status_code not in (401, 403)
+
+
+def test_fee_concessions_statutory_data_and_categories_are_gated_to_exactly_these_roles(org_a, make_client, world):
+    from accounts.field_policy import ENDPOINT_GATED
+    student, _ = world
+    for resource, endpoints in ENDPOINT_GATED.items():
+        for url, allowed in endpoints.items():
+            url = url.replace('<student>', str(student.id))
+            for role in ALL_ROLES:
+                got = _reaches(make_client(org_a, role), url)
+                assert got is (role in allowed), f'{resource} {url} as {role}: reached={got}'
+
+
+def test_a_teacher_sees_only_the_categories_of_their_own_sections(org_a, make_client, world):
+    from welfare.models import StudentCategory
+    student, _ = world
+    StudentCategory.all_objects.create(organization=org_a, student=student, category='rte', is_rte=True, rte_reference_no='R-1')
+    teacher = make_client(org_a, 'school_staff')                      # teaches no section in this school
+    assert teacher.get('/welfare/student-categories/').json()['results'] == []
+    assert len(make_client(org_a, 'school_admin').get('/welfare/student-categories/').json()['results']) == 1
