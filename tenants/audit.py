@@ -289,6 +289,19 @@ def _is_demo(organization):
 # --------------------------------------------------------------------------- #
 # The public function
 # --------------------------------------------------------------------------- #
+def _platform_tag(http_request):
+    """{'platform_user', 'platform_role'} when the request's user is the owner or a company team member."""
+    try:
+        user = getattr(http_request, "user", None)
+        if user is None or not getattr(user, "is_authenticated", False):
+            return None
+        from platform_ops.capabilities import platform_role
+        role = platform_role(user)
+        return {"platform_user": user.get_username(), "platform_role": role} if role else None
+    except Exception:
+        return None
+
+
 def record_audit(request_or_user, organization, action, obj, before=None, after=None, extra=None):
     """Write one audit row. Returns the AuditLog or None (suspended, demo org, or failure)."""
     try:
@@ -320,6 +333,12 @@ def record_audit(request_or_user, organization, action, obj, before=None, after=
                 "group_role": access.role if access is not None else "",
                 "group_id": str(access.group_id) if access is not None else "",
             }
+
+        # Anything done by the platform owner or company staff is tagged with WHO, so the company console can list
+        # every platform-level action (team, settings, templates, pricing, two-factor) from one place.
+        tag = _platform_tag(http_request)
+        if tag:
+            extra = {**tag, **(extra or {})}
 
         b, a = before, after
         if b is not None and a is not None:

@@ -8,6 +8,7 @@ from django.core.validators import validate_email
 from django.db import transaction
 from django.db.models import Q
 from rest_framework import status
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -245,3 +246,43 @@ class TeamResetTwoFactorView(_MemberAction):
         _audit(request, 'update', ('platform_ops.PlatformMember', str(member.pk), member.user.get_username()),
                action_detail='2fa_reset', had_two_factor=bool(deleted))
         return Response({**_member_json(member), 'two_factor_reset': bool(deleted)})
+
+
+class AuditPagination(PageNumberPagination):
+    page_size = 25
+    page_size_query_param = 'page_size'
+    max_page_size = 100
+
+
+class AuditView(APIView):
+    """GET /platform/audit/?person=&action=&search=&date_from=&date_to= : every platform-level action, newest first.
+    Owner only. A row appears here when it carries ``platform_user`` (the owner or a company team member did it)."""
+    permission_classes = [IsAuthenticated, HasCapability('audit.read')]
+
+    def get(self, request):
+        from tenants.models import AuditLog
+        qs = AuditLog.objects.filter(changes__extra__has_key='platform_user').select_related('organization')
+        q = request.query_params
+        if q.get('person'):
+            qs = qs.filter(changes__extra__platform_user=q['person'])
+        if q.get('action'):
+            qs = qs.filter(action=q['action'])
+        if q.get('search'):
+            qs = qs.filter(Q(object_repr__icontains=q['search']) | Q(model_name__icontains=q['search']))
+        if q.get('date_from'):
+            qs = qs.filter(created_at__date__gte=q['date_from'])
+        if q.get('date_to'):
+            qs = qs.filter(created_at__date__lte=q['date_to'])
+        page = AuditPagination()
+        rows = page.paginate_queryset(qs.order_by('-created_at'), request, view=self)
+        data = []
+        for r in rows:
+            extra = (r.changes or {}).get('extra') or {}
+            data.append({
+                'id': str(r.id), 'created_at': r.created_at, 'person': extra.get('platform_user', ''),
+                'role': extra.get('platform_role', ''), 'action': r.action, 'detail': extra.get('action_detail', ''),
+                'object_type': r.model_name, 'object_repr': r.object_repr,
+                'school': r.organization.name if r.organization_id else '', 'ip_address': r.ip_address,
+                'before': (r.changes or {}).get('before') or {}, 'after': (r.changes or {}).get('after') or {},
+            })
+        return page.get_paginated_response(data)
