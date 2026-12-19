@@ -359,6 +359,7 @@ REST_FRAMEWORK = {
         "receipt_verify": config("THROTTLE_RECEIPT_VERIFY", default="60/hour"),
         "support_ticket": config("THROTTLE_SUPPORT_TICKET", default="60/hour"),
         "lead_form": config("THROTTLE_LEAD_FORM", default="8/hour"),
+        "reveal_contact": config("THROTTLE_REVEAL_CONTACT", default="30/hour"),
         "platform_2fa": config("THROTTLE_PLATFORM_2FA", default="40/hour"),
         "signup_code": config("THROTTLE_SIGNUP_CODE", default="30/hour"),
         "signup_code_confirm": config("THROTTLE_SIGNUP_CODE_CONFIRM", default="60/hour"),

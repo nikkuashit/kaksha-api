@@ -485,6 +485,7 @@ class StudentViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, viewsets.
 class ParentViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, viewsets.ModelViewSet):
     """ViewSet for Parent management. DELETE is a soft delete; POST <id>/restore/ undoes it (admin)."""
     soft_delete_label = 'parent'
+    throttle_scope = None            # the reveal action sets its own scope
     queryset = Parent.objects.all()
     serializer_class = ParentSerializer
     # Note: permission_classes removed from class level to enable action-specific permissions
@@ -534,16 +535,38 @@ class ParentViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, viewsets.M
         if is_active is not None:
             queryset = queryset.filter(is_active=is_active.lower() == 'true')
         if search:
-            queryset = queryset.filter(
-                Q(first_name__icontains=search) |
-                Q(last_name__icontains=search) |
-                Q(email__icontains=search) |
-                Q(phone__icontains=search)
-            )
+            from accounts import field_policy
+            match = Q(first_name__icontains=search) | Q(last_name__icontains=search)
+            if field_policy.access(self.request.user, 'parent.contact') == field_policy.FULL:
+                match |= Q(email__icontains=search) | Q(phone__icontains=search)
+            # a role that only sees masked numbers must not be able to find a number by searching for it
+            queryset = queryset.filter(match)
         if student_id:
             queryset = queryset.filter(students__id=student_id)
 
         return queryset.order_by('first_name', 'last_name')
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        """Phone numbers and e-mail follow accounts.field_policy (teachers see them masked)."""
+        from accounts import field_policy
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if (getattr(response, 'data', None) is not None and 200 <= response.status_code < 300
+                and getattr(self, 'action', None) not in ('my_children', 'reveal_contact')):
+            field_policy.apply(response.data, request.user, 'parent.contact')
+        return response
+
+    @action(detail=True, methods=['post'], url_path='reveal-contact', throttle_scope='reveal_contact')
+    def reveal_contact(self, request, pk=None):
+        """Show ONE guardian's real phone numbers and e-mail to a role that normally sees them masked. Audited with the
+        ids only (never the numbers) and throttled."""
+        from accounts import field_policy
+        from tenants.audit import record_audit
+        parent = self.get_object()
+        if not field_policy.may_reveal(request.user, 'parent.contact') and field_policy.access(
+                request.user, 'parent.contact') != field_policy.FULL:
+            return Response({'detail': 'You may not view contact details.'}, status=status.HTTP_403_FORBIDDEN)
+        record_audit(request, parent.organization, 'reveal_contact', parent, extra={'parent_id': str(parent.pk)})
+        return Response({'phone': parent.phone, 'alternate_phone': parent.alternate_phone, 'email': parent.email})
 
     @action(detail=False, methods=['get'], permission_classes=[IsAuthenticated])
     def my_children(self, request):

@@ -95,7 +95,10 @@ class StudentGuardiansView(_ReadPermission, APIView):
         links = _links(student)
         if request.query_params.get('include_ended') not in ('1', 'true', 'True'):
             links = links.filter(relationship_active_q())
-        data = GuardianLinkSerializer(links, many=True).data
+        from accounts import field_policy
+        data = [dict(row) for row in GuardianLinkSerializer(links, many=True).data]
+        field_policy.apply(data, request.user, 'parent.contact')
+        field_policy.apply(data, request.user, 'guardian.custody')
         return Response({'student': str(student.pk), 'count': len(data), 'results': data})
 
 
