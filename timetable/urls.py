@@ -4,6 +4,7 @@ URL configuration for Timetable App
 
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
+from .views_matrix import MatrixView
 from .views import (
     PeriodViewSet,
     TimetableTemplateViewSet,
@@ -18,5 +19,6 @@ router.register(r'entries', TimetableEntryViewSet, basename='timetable-entry')
 router.register(r'substitutions', SubstitutionEntryViewSet, basename='substitution')
 
 urlpatterns = [
+    path('matrix/', MatrixView.as_view(), name='timetable-matrix'),
     path('', include(router.urls)),
 ]

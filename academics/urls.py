@@ -129,6 +129,7 @@ from .views_attendance_modes import (
     AbsenteesView, ChronicAbsenceView,
 )
 
+from .views_locate import StudentLocateView
 from .views_guardians import (
     StudentGuardiansView, GuardianDetailView, GuardianReorderView, GuardianEndView,
     GuardianRestoreView, GuardianRestrictionView, PickupSummaryView, StudentAlertsView,
@@ -139,6 +140,7 @@ _S = 'students/<uuid:student_id>/'
 
 urlpatterns = [
     # Guardian safety and student alerts (before the router so they are matched first)
+    path(_S + 'locate/', StudentLocateView.as_view(), name='student-locate'),
     path(_S + 'guardians/', StudentGuardiansView.as_view(), name='student-guardians'),
     path(_S + 'guardians/reorder/', GuardianReorderView.as_view(), name='student-guardians-reorder'),
     path(_S + 'guardians/<uuid:guardian_id>/', GuardianDetailView.as_view(), name='student-guardian-detail'),
