@@ -131,3 +131,59 @@ def test_exam_types_needs_a_section_and_stays_inside_the_school(org_a, org_b, ma
     for role in ('parent', 'student'):
         assert make_client(org_a, role).get(TYPES, {'section_id': str(school['section'].id)}).status_code == 403, role
     assert make_client(org_a, 'school_staff').get(TYPES, {'section_id': str(school['section'].id)}).status_code == 200
+
+
+# ------------------------------------------------------------------ one report card per student per academic year
+
+def test_the_yearly_card_grows_as_exams_are_added_and_stays_one_card(org_a, make_client, school):
+    from tests.identity.pdfutil import content
+    admin = make_client(org_a, 'school_admin')
+    student = school['students'][0]
+    unit, half = school['etype'], make_exam_type(org_a)
+    term = school['year'].name                                    # the card is for the academic year, not for one exam
+
+    def generate(types):
+        return admin.post(GEN, body(school, term=term, exam_type_ids=[str(t.id) for t in types]), format='json').json()['report_cards'][0]
+
+    first = generate([unit])
+    card = ReportCard.objects.get(pk=first['id'])
+    assert card.exam_types.count() == 1 and float(card.max_marks) == 100.0
+
+    exam2 = make_exam(org_a, section=school['section'], subject=make_subject(org_a), exam_type=half, year=school['year'])
+    make_mark(exam2, student, 60)
+    second = generate([unit, half])
+    assert second['id'] == first['id'] and ReportCard.objects.filter(student=student, academic_year=school['year']).count() == 1
+    card.refresh_from_db()
+    assert card.exam_types.count() == 2 and float(card.max_marks) == 200.0 and float(card.total_marks) == 100.0
+
+    pdf = admin.get(f"/reports/report-cards/{first['id']}/download/")
+    assert pdf.status_code == 200 and pdf.content.startswith(b'%PDF')
+
+
+def test_every_exam_type_of_the_year_is_a_column_in_the_pdf(org_a, make_client, school):
+    from reports.pdf_generator import ReportCardPDFGenerator
+    from tests.identity.pdfutil import content
+    types = [school['etype'], make_exam_type(org_a), make_exam_type(org_a), make_exam_type(org_a)]
+    for t in types[1:]:
+        make_mark(make_exam(org_a, section=school['section'], subject=make_subject(org_a), exam_type=t, year=school['year']),
+                  school['students'][0], 50)
+    admin = make_client(org_a, 'school_admin')
+    card_id = admin.post(GEN, body(school, term=school['year'].name, exam_type_ids=[str(t.id) for t in types]), format='json').json()['report_cards'][0]['id']
+    card = ReportCard.objects.get(pk=card_id)
+    pdf = ReportCardPDFGenerator(card, card.template, 'generic', 'en').generate().read()
+    text = content(pdf).decode('latin-1')
+    for t in types:
+        assert t.name in text, t.name                                   # one marks column per exam type
+    assert card.exam_types.count() == 4
+
+
+def test_the_overall_subject_grade_uses_the_schools_scale_not_the_first_grade(org_a, make_client, school):
+    from academics.models import GradingSystem
+    from reports.pdf_generator import ReportCardPDFGenerator
+    from tests.identity.pdfutil import content
+    GradingSystem.all_objects.create(organization=org_a, name='Mine', grade_name='ZETA', min_percentage=0, max_percentage=100,
+                                     is_default=True, is_active=True)
+    admin = make_client(org_a, 'school_admin')
+    card_id = admin.post(GEN, body(school), format='json').json()['report_cards'][0]['id']
+    card = ReportCard.objects.get(pk=card_id)
+    assert b'ZETA' in content(ReportCardPDFGenerator(card, card.template, 'generic', 'en').generate().read())

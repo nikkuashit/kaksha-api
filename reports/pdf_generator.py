@@ -327,11 +327,18 @@ class ReportCardPDFGenerator:
         show_grades = self.template.show_grades
         show_percentages = self.template.show_percentages
 
+        # A report card covers the whole academic year: one marks column per exam type. With more than two exam
+        # types the per-exam % and grade columns are left out (Total % and Overall grade stay) so the table fits.
+        exam_types = list(exam_types)
+        compact = len(exam_types) > 2
+        per_type_pct = show_percentages and not compact
+        per_type_grade = show_grades and not compact
+
         for exam_type in exam_types:
             header.append(f"{exam_type.name}\nMarks")
-            if show_percentages:
+            if per_type_pct:
                 header.append("%")
-            if show_grades:
+            if per_type_grade:
                 header.append("Grade")
 
         if show_percentages:
@@ -340,6 +347,9 @@ class ReportCardPDFGenerator:
             header.append("Overall\nGrade")
         if self.template.show_ranks:
             header.append("Rank")
+
+        from academics.analytics import GradeLookup
+        grade_lookup = GradeLookup(self.student.organization_id)
 
         # Build table data
         table_data = [header]
@@ -372,23 +382,23 @@ class ReportCardPDFGenerator:
                             total_obtained += mark.marks_obtained or Decimal('0.00')
                             total_max += exam.max_marks
 
-                            if show_percentages:
+                            if per_type_pct:
                                 row.append(f"{mark.percentage:.1f}" if mark.percentage else "-")
-                            if show_grades:
+                            if per_type_grade:
                                 row.append(mark.grade or "-")
                                 if mark.grade:
                                     grades_list.append(mark.grade)
                     except StudentMark.DoesNotExist:
                         row.append("-")
-                        if show_percentages:
+                        if per_type_pct:
                             row.append("-")
-                        if show_grades:
+                        if per_type_grade:
                             row.append("-")
                 else:
                     row.append("-")
-                    if show_percentages:
+                    if per_type_pct:
                         row.append("-")
-                    if show_grades:
+                    if per_type_grade:
                         row.append("-")
 
             # Add total percentage
@@ -399,10 +409,10 @@ class ReportCardPDFGenerator:
                 else:
                     row.append("-")
 
-            # Add overall grade (average or mode of grades)
+            # Overall grade of the subject across the exam types, from the school's own grading scale
             if show_grades:
-                if grades_list:
-                    row.append(grades_list[0])  # Simplified: use first grade
+                if total_max > 0:
+                    row.append(grade_lookup.grade(total_obtained / total_max * 100) or "-")
                 else:
                     row.append("-")
 
