@@ -1468,6 +1468,45 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
             return ReportCardDetailSerializer
         return ReportCardSerializer
 
+    @action(detail=False, methods=['get'], url_path='exam-types')
+    def exam_types(self, request):
+        """
+        GET /reports/report-cards/exam-types/?section_id=<id>[&academic_year_id=<id>]
+
+        The exam types a report card for this section can be built from: every active exam type that has at least one
+        exam applying to the section (its own exams, its class's exams and school-wide exams: the same rule the report
+        card itself uses), with how many exams that is and how many are published. Published is shown, not required:
+        the office may prepare report cards before the results go out.
+        """
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from academics.models import ExamType
+        from .exam_scope import exams_for_section
+        section_id = request.query_params.get('section_id')
+        if not section_id:
+            return Response({'error': 'section_id is required'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            section = scoped(request, Section).select_related('grade', 'academic_year').get(id=section_id)
+        except (Section.DoesNotExist, ValueError, DjangoValidationError):
+            return Response({'error': 'Section not found'}, status=status.HTTP_404_NOT_FOUND)
+        year_id = request.query_params.get('academic_year_id')
+        if year_id:
+            try:
+                academic_year = scoped(request, AcademicYear).get(id=year_id)
+            except (AcademicYear.DoesNotExist, ValueError, DjangoValidationError):
+                return Response({'error': 'Academic year not found'}, status=status.HTTP_404_NOT_FOUND)
+        else:
+            academic_year = section.academic_year
+        types = scoped(request, ExamType).filter(is_active=True)
+        exams = exams_for_section(academic_year, types, section).filter(is_active=True)
+        counts = {}
+        for exam in exams.values('exam_type_id', 'is_published'):
+            row = counts.setdefault(exam['exam_type_id'], [0, 0])
+            row[0] += 1
+            row[1] += 1 if exam['is_published'] else 0
+        out = [{'id': str(t.id), 'name': t.name, 'code': t.code, 'exams': counts[t.id][0], 'published': counts[t.id][1]}
+               for t in types.order_by('display_order', 'name') if t.id in counts]
+        return Response({'section': str(section.id), 'academic_year': str(academic_year.id), 'results': out})
+
     @action(detail=False, methods=['post'], url_path='generate')
     def generate_report_card(self, request):
         """

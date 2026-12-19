@@ -87,3 +87,47 @@ def test_a_card_whose_template_was_deleted_still_downloads(org_a, make_client, s
     r = admin.get(f'/reports/report-cards/{card_id}/download/')
     assert r.status_code == 200 and r.content.startswith(b'%PDF')
     assert ReportCardTemplate.all_objects.filter(organization=org_a, is_default=True).count() == 1
+
+
+# ------------------------------------------------------------------ the exam type list on the Report Cards screen
+
+TYPES = '/reports/report-cards/exam-types/'
+
+
+def test_exam_types_lists_what_applies_to_the_section_even_when_nothing_is_published(org_a, make_client, school):
+    r = make_client(org_a, 'school_admin').get(TYPES, {'section_id': str(school['section'].id), 'academic_year_id': str(school['year'].id)})
+    assert r.status_code == 200
+    rows = r.json()['results']
+    assert [(x['id'], x['exams'], x['published']) for x in rows] == [(str(school['etype'].id), 1, 0)]
+
+
+def test_a_class_wide_exam_shows_up_for_each_section_of_the_class(org_a, make_client, school):
+    other_type = make_exam_type(org_a)
+    make_exam(org_a, section=None, grade=school['section'].grade, subject=make_subject(org_a), exam_type=other_type, year=school['year'])
+    rows = make_client(org_a, 'school_admin').get(TYPES, {'section_id': str(school['section'].id)}).json()['results']
+    assert {x['id'] for x in rows} == {str(school['etype'].id), str(other_type.id)}
+    sibling = make_section(org_a, school['section'].grade, name='B')
+    rows_b = make_client(org_a, 'school_admin').get(TYPES, {'section_id': str(sibling.id)}).json()['results']
+    assert [x['id'] for x in rows_b] == [str(other_type.id)]         # only the class-wide one applies to B
+
+
+def test_counts_published_exams_and_leaves_out_inactive_types_and_other_classes(org_a, make_client, school):
+    from academics.models import Exam, ExamType
+    Exam.objects.filter(exam_type=school['etype']).update(is_published=True)
+    dead = make_exam_type(org_a)
+    ExamType.all_objects.filter(pk=dead.pk).update(is_active=False)
+    make_exam(org_a, section=school['section'], subject=make_subject(org_a), exam_type=dead, year=school['year'])
+    elsewhere = make_section(org_a, make_grade(org_a, school['year'], number=9))
+    make_exam(org_a, section=elsewhere, subject=make_subject(org_a), exam_type=make_exam_type(org_a), year=school['year'])
+    rows = make_client(org_a, 'school_admin').get(TYPES, {'section_id': str(school['section'].id)}).json()['results']
+    assert [(x['id'], x['published']) for x in rows] == [(str(school['etype'].id), 1)]
+
+
+def test_exam_types_needs_a_section_and_stays_inside_the_school(org_a, org_b, make_client, school):
+    admin = make_client(org_a, 'school_admin')
+    assert admin.get(TYPES).status_code == 400
+    assert admin.get(TYPES, {'section_id': 'nope'}).status_code == 404
+    assert make_client(org_b, 'school_admin').get(TYPES, {'section_id': str(school['section'].id)}).status_code == 404
+    for role in ('parent', 'student'):
+        assert make_client(org_a, role).get(TYPES, {'section_id': str(school['section'].id)}).status_code == 403, role
+    assert make_client(org_a, 'school_staff').get(TYPES, {'section_id': str(school['section'].id)}).status_code == 200
