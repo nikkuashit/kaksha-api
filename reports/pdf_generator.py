@@ -68,6 +68,16 @@ def resolve_board_language(report_card, board=None, language=None):
 class ReportCardPDFGenerator:
     """Generate report card PDFs using reportlab."""
 
+    @staticmethod
+    def _school_default(report_card):
+        """This school's default template (made on the spot if it has none), never another school's."""
+        org = report_card.student.organization
+        template = ReportCardTemplate.all_objects.filter(organization=org, is_default=True, is_active=True).first()
+        if template is None:
+            template = ReportCardTemplate.all_objects.create(
+                organization=org, name='Standard Report Card', is_default=True, is_active=True)
+        return template
+
     def __init__(self, report_card, template=None, board=None, language=None):
         """
         Initialize PDF generator.
@@ -81,12 +91,7 @@ class ReportCardPDFGenerator:
         """
         self.report_card = report_card
         self.board, self.language = resolve_board_language(report_card, board, language)
-        self.template = template or report_card.template or ReportCardTemplate.objects.filter(
-            is_default=True, is_active=True
-        ).first()
-
-        if not self.template:
-            raise ValueError("No template provided and no default template found")
+        self.template = template or report_card.template or self._school_default(report_card)
 
         self.student = report_card.student
         self.academic_year = report_card.academic_year

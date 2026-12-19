@@ -75,6 +75,19 @@ _ORG_LOOKUP = {
 }
 
 
+def default_template(request):
+    """The school's default, active report card template. A school that has none (every new school: only the demo seed
+    script ever made one) gets a standard one the first time it is needed, so generating never fails for want of it.
+    A template the school chose is never replaced."""
+    from tenants.mixins import require_organization
+    org = require_organization(request)
+    template = ReportCardTemplate.all_objects.filter(organization=org, is_default=True, is_active=True).first()
+    if template is None:
+        template = ReportCardTemplate.all_objects.create(
+            organization=org, name='Standard Report Card', is_default=True, is_active=True)
+    return template
+
+
 def scoped(request, model):
     """All rows of `model` that belong to the request's school (fails closed)."""
     return scope_by_organization(model.objects.all(), request, _ORG_LOOKUP[model.__name__])
@@ -1478,13 +1491,7 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
         if template_id:
             template = get_object_or_404(scoped(request, ReportCardTemplate), id=template_id)
         else:
-            template = scoped(request, ReportCardTemplate).filter(is_default=True, is_active=True).first()
-
-        if not template:
-            return Response(
-                {'error': 'No template specified and no default template found'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            template = default_template(request)
 
         # Get exam types
         from academics.models import ExamType
@@ -1569,13 +1576,7 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
         if template_id:
             template = get_object_or_404(scoped(request, ReportCardTemplate), id=template_id)
         else:
-            template = scoped(request, ReportCardTemplate).filter(is_default=True, is_active=True).first()
-
-        if not template:
-            return Response(
-                {'error': 'No template specified and no default template found'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            template = default_template(request)
 
         students = scoped(request, Student).filter(
             current_section=section, status='active'
