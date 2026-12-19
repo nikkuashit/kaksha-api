@@ -79,6 +79,18 @@ def test_a_new_lead_can_be_emailed_to_the_team(settings):
     assert len(mail.outbox) == 1
 
 
+def test_a_plain_browser_form_post_is_answered_with_a_redirect_back_to_the_page(settings):
+    settings.FRONTEND_URL = 'https://kaksha.test'
+    post = lambda data: APIClient().post(FORM, data, REMOTE_ADDR='7.7.7.7')            # form-encoded, like a browser   # noqa: E731
+    ok = post({'school_name': 'Plain School', 'phone': '9876500077', 'contact_name': 'Ravi', 'city': 'Korba', 'website': ''})
+    assert ok.status_code == 303 and ok['Location'] == 'https://kaksha.test/#call-thanks'
+    assert Lead.objects.get().school_name == 'Plain School' and Lead.objects.get().phone == '+919876500077'
+    bad = post({'school_name': 'No Phone', 'phone': '12'})
+    assert bad.status_code == 303 and bad['Location'] == 'https://kaksha.test/#call-error' and Lead.objects.count() == 1
+    robot = post({'school_name': 'Robot', 'phone': '9876500078', 'website': 'http://spam'})
+    assert robot.status_code == 303 and robot['Location'].endswith('#call-thanks') and Lead.objects.count() == 1
+
+
 # ------------------------------------------------------------------ the team's pipeline
 
 

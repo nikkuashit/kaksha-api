@@ -117,14 +117,17 @@ class PublicLeadView(APIView):
 
     def post(self, request):
         data = request.data if hasattr(request.data, 'get') else {}
-        thanks = Response({'received': True})
+        # A plain HTML form post (the landing page has no JavaScript) is answered with a redirect back to the page,
+        # where a CSS-only message shows; an API client posting JSON gets JSON.
+        is_form = (request.content_type or '').startswith(('application/x-www-form-urlencoded', 'multipart/form-data'))
+        thanks = self._redirect('#call-thanks') if is_form else Response({'received': True})
         if str(data.get('website') or '').strip():            # the honeypot: people leave it empty
             return thanks
         values, errors = _clean_lead({**dict(data.items()), 'source': 'website'})
         if not values.get('phone'):
             errors.setdefault('phone', ['Please give a mobile number so we can call you.'])
         if errors:
-            return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+            return self._redirect('#call-error') if is_form else Response(errors, status=status.HTTP_400_BAD_REQUEST)
         if Lead.objects.filter(phone=values['phone'], created_at__gte=timezone.now() - timedelta(days=1)).exists():
             return thanks
         lead = Lead.objects.create(**values)
@@ -135,6 +138,12 @@ class PublicLeadView(APIView):
             send_mail(f'New Kaksha lead: {lead.school_name}', f'{lead.contact_name} {lead.phone} {lead.city}\n{note}',
                       getattr(settings, 'DEFAULT_FROM_EMAIL', None), [to], fail_silently=True)
         return thanks
+
+    @staticmethod
+    def _redirect(anchor):
+        from django.http import HttpResponseRedirect
+        base = (getattr(settings, 'FRONTEND_URL', '') or '').split(',')[0].strip().rstrip('/') or ''
+        return HttpResponseRedirect(f'{base}/{anchor}', status=303)
 
 
 # ------------------------------------------------------------------ the team's leads
