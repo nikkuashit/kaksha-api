@@ -64,6 +64,9 @@ say "Applying migrations"
 # The database holds student and parent data: owner-only access.
 [ -f db.sqlite3 ] && chmod 600 db.sqlite3
 
+say "Syncing results of published exams (safe to repeat; a failure never blocks the deploy)"
+"$PY" manage.py sync_exam_results || echo "WARNING: sync_exam_results failed; run it by hand later."
+
 say "Collecting static files"
 "$PY" manage.py collectstatic --noinput
 
