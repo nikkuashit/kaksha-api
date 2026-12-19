@@ -24,7 +24,7 @@ def signup_readiness():
         sms_detail = 'Test mode is on: SMS goes only to the whitelisted test numbers. Set NOTIFY_PROVIDER_TEST_MODE=False.'
     else:
         if provider == 'twilio':
-            from notifications.hub.adapters import twilio as adapter
+            from notifications.hub.adapters import twilio_adapter as adapter
         else:
             from notifications.hub.adapters import aggregator as adapter
         missing = adapter.missing_config('sms')

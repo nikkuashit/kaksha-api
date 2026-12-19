@@ -689,7 +689,7 @@ class HealthView(HubView):
     def get(self, request):
         from django.conf import settings
         from ..models_hub import WorkerLock
-        from .adapters import aggregator, twilio as twilio_adapter
+        from .adapters import aggregator, twilio_adapter
         org = require_organization(request)
         now = clock.now()
         name = provider_name()

@@ -214,8 +214,8 @@ dev only); `NOTIFY_COSTS` = optional per-channel rupee estimates; throttle scope
 
 ## Twilio (`NOTIFY_PROVIDER=twilio`)
 
-One Twilio account carries WhatsApp, SMS and voice. Code: `adapters/twilio.py` (HTTP + safety rules) and
-`adapters/twilio_config.py` (pure shapes, TwiML, signature maths). Settings: `TWILIO_ACCOUNT_SID`,
+One Twilio account carries WhatsApp, SMS and voice. Code: `adapters/twilio_adapter.py` (sends through the official `twilio` package, plus our safety rules) and
+`adapters/twilio_config.py` (SDK arguments, error codes, TwiML through the package's builders, webhook parsing). Settings: `TWILIO_ACCOUNT_SID`,
 `TWILIO_AUTH_TOKEN`, `TWILIO_SMS_FROM` or `TWILIO_MESSAGING_SERVICE_SID`, `TWILIO_WHATSAPP_FROM`,
 `TWILIO_VOICE_FROM`, `TWILIO_WEBHOOK_BASE_URL` (falls back to `NOTIFY_ACK_BASE_URL`). Test mode and
 `NOTIFY_TEST_NUMBERS` work exactly as for MSG91; the health screen shows which settings each channel still needs.
