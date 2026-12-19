@@ -4,7 +4,8 @@ India-specific compliance models.
 * StudentStatutoryProfile - UDISE+-style fields that the core Student model does
   not carry (social category, religion, mother tongue, disability, BPL, RTE,
   previous school). Kept in a 1:1 side table so the Student model is untouched.
-  Aadhaar is deliberately NOT stored.
+  The FULL Aadhaar number is deliberately NOT stored: only its last 4 digits, and only with a recorded consent
+  (see ``aadhaar_last4`` / ``id_consent``). RTE status lives in welfare.StudentCategory (``is_rte`` here is legacy).
 * CoScholasticGrade - CBSE-style co-scholastic grades (A-E) per term.
 * CertificateSeries / IssuedCertificate - the TC / CC numbering register.
 """
@@ -18,6 +19,7 @@ from tenants.models import TenantScopedModel
 
 
 class StudentStatutoryProfile(TenantScopedModel):
+    CONSENT_SOURCES = [('admission_form', 'Admission form'), ('paper', 'Signed paper form'), ('other', 'Other')]
     SOCIAL_CATEGORY_CHOICES = [
         ('general', 'General'), ('sc', 'SC'), ('st', 'ST'), ('obc', 'OBC'),
         ('ews', 'EWS'), ('other', 'Other'),
@@ -40,6 +42,12 @@ class StudentStatutoryProfile(TenantScopedModel):
     is_bpl = models.BooleanField(default=False, help_text='Below poverty line family')
     is_rte = models.BooleanField(default=False, help_text='Admitted under RTE 25% quota')
     previous_school = models.CharField(max_length=255, blank=True)
+    # ID number, last 4 digits ONLY, kept only while a consent is on record (DPDP: a child's data needs a parent's consent).
+    aadhaar_last4 = models.CharField(max_length=4, blank=True, help_text='Last 4 digits only; the full number is never stored')
+    id_consent = models.BooleanField(default=False)
+    id_consent_on = models.DateField(null=True, blank=True)
+    id_consent_source = models.CharField(max_length=20, blank=True, choices=CONSENT_SOURCES)
+    id_consent_withdrawn_on = models.DateField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

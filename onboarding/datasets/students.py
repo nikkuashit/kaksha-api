@@ -26,6 +26,7 @@ LABELS = {
     'guardian_name': 'Guardian name', 'parent_phone': 'Parent phone', 'parent_email': 'Parent email',
     'address': 'Address', 'blood_group': 'Blood group', 'admission_date': 'Admission date',
     'messaging_consent': 'Consent for WhatsApp/SMS (Yes/No)',
+    'rte': 'RTE admission (Yes/No)', 'rte_reference_no': 'RTE reference number', 'social_category': 'Social category',
 }
 _LABEL_RE = re.compile(r'\b(' + '|'.join(re.escape(k) for k in LABELS) + r')\b')
 _NUMBER_COLUMNS = ('admission_number', 'roll_number', 'parent_phone')
@@ -97,6 +98,9 @@ class StudentsDataset(Dataset):
         _col('admission_date', example='2024-04-01', help='Optional, defaults to today.'),
         _col('messaging_consent', max_length=10, example='',
              help='Optional. Yes if the parent agreed to WhatsApp/SMS notices, No if not. Blank leaves it unchanged.'),
+        _col('rte', max_length=10, example='', help='Optional. Yes if admitted under the RTE 25% quota, No if not. Blank leaves it unchanged.'),
+        _col('rte_reference_no', max_length=60, example='', help='Optional. The RTE allotment number, needed for the UDISE export when RTE is Yes.'),
+        _col('social_category', max_length=20, example='', help='Optional: general, sc, st, obc, ews or other.'),
     )
 
     # ------------------------------------------------------------------ lookups

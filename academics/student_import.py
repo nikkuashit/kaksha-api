@@ -44,7 +44,7 @@ MAX_COMPRESSION_RATIO = 200
 REQUIRED_COLUMNS = ['first_name', 'last_name', 'admission_number', 'date_of_birth', 'gender', 'grade', 'section']
 OPTIONAL_COLUMNS = [
     'roll_number', 'father_name', 'mother_name', 'guardian_name', 'parent_phone', 'parent_email',
-    'address', 'blood_group', 'admission_date', 'messaging_consent',
+    'address', 'blood_group', 'admission_date', 'messaging_consent', 'rte', 'rte_reference_no', 'social_category',
 ]
 ALL_COLUMNS = REQUIRED_COLUMNS + OPTIONAL_COLUMNS
 
@@ -54,7 +54,7 @@ EXAMPLE_ROW = {
     'roll_number': '12', 'father_name': 'Rakesh Sharma', 'mother_name': 'Sunita Sharma',
     'guardian_name': '', 'parent_phone': '9876543210', 'parent_email': 'rakesh@example.com',
     'address': '12 Station Road, Korba', 'blood_group': 'B+', 'admission_date': '2024-04-01',
-    'messaging_consent': '',
+    'messaging_consent': '', 'rte': '', 'rte_reference_no': '', 'social_category': '',
 }
 # Rows carrying this admission number are the untouched template example and are ignored.
 EXAMPLE_ADMISSION_NUMBER = 'sample-001'
@@ -76,12 +76,15 @@ ALIASES = {
     'date_of_admission': 'admission_date', 'admission_dt': 'admission_date',
     'consent': 'messaging_consent', 'whatsapp_sms_consent': 'messaging_consent',
     'consent_for_whatsapp_sms': 'messaging_consent',
+    'rte_admission': 'rte', 'rte_quota': 'rte', 'rte_ref': 'rte_reference_no', 'rte_reference': 'rte_reference_no',
+    'rte_no': 'rte_reference_no', 'category': 'social_category', 'caste_category': 'social_category',
 }
 
 FIELD_MAX = {
     'first_name': 100, 'last_name': 100, 'admission_number': 50, 'roll_number': 20,
     'address': 255, 'grade': 100, 'section': 10, 'parent_phone': 40, 'parent_email': 254,
     'father_name': 200, 'mother_name': 200, 'guardian_name': 200, 'messaging_consent': 10,
+    'rte': 10, 'rte_reference_no': 60, 'social_category': 20,
 }
 
 GENDERS = {
@@ -512,6 +515,9 @@ def validate_rows(organization, rows, update_existing=False, section_lookup=None
             else:
                 r.warn('blood_group', 'Unrecognised blood group - it will be left blank')
 
+        # ---- RTE quota and social category (both optional; blank leaves the school's existing record unchanged)
+        _validate_category(r, raw, p)
+
         # ---- parent
         _validate_parent(r, raw, parents, pending_by_phone, pending_by_email, new_parent_keys, existing_parent_ids)
 
@@ -764,6 +770,8 @@ def _write_row(organization, acting_profile, r, parents, consent_source='import'
             is_current=True, enrolled_by=acting_profile,
         )
 
+    _apply_category(student, organization, p)
+
     parent_obj, parent_created, parent_cred = None, False, None
     pinfo = p.get('parent')
     if pinfo:
@@ -802,6 +810,53 @@ def _write_row(organization, acting_profile, r, parents, consent_source='import'
         }
         credentials.update(parent_cred or {'parent_account': 'none'})
     return {'student': student, 'parent_obj': parent_obj, 'parent_created': parent_created, 'credentials': credentials}
+
+
+SOCIAL_CATEGORIES = {'general': 'general', 'gen': 'general', 'sc': 'sc', 'st': 'st', 'obc': 'obc', 'ews': 'ews', 'other': 'other'}
+
+
+def _validate_category(r, raw, p):
+    """RTE yes/no, RTE reference and social category from the sheet into ``p``. Problems are warnings, never errors."""
+    rte_text = raw.get('rte', '').strip()
+    if rte_text:
+        try:
+            from notifications.hub.consent import parse_yes_no
+            p['rte'] = parse_yes_no(rte_text)
+        except ValueError:
+            r.warn('rte', 'RTE must be Yes or No - ignored')
+    ref = raw.get('rte_reference_no', '').strip()
+    if ref:
+        p['rte_reference_no'] = ref[:60]
+    if p.get('rte') and not (ref or (r.existing is not None and getattr(r.existing, 'admission_category_tag', None)
+                                      and r.existing.admission_category_tag.rte_reference_no)):
+        r.warn('rte_reference_no', 'RTE is Yes but no reference number is given - add it before the UDISE export')
+    cat = raw.get('social_category', '').strip().lower()
+    if cat:
+        if cat in SOCIAL_CATEGORIES:
+            p['social_category'] = SOCIAL_CATEGORIES[cat]
+        else:
+            r.warn('social_category', 'Unrecognised category - it will be left unchanged')
+
+
+def _apply_category(student, organization, p):
+    """Write the RTE tag (welfare, the one source of RTE) and the social category (compliance profile)."""
+    if p.get('rte') is not None or p.get('rte_reference_no'):
+        from welfare.models import StudentCategory
+        tag, _ = StudentCategory.all_objects.get_or_create(student=student, defaults={'organization': organization})
+        if p.get('rte') is True:
+            tag.category, tag.is_rte = 'rte', True
+        elif p.get('rte') is False and tag.is_rte:
+            tag.is_rte = False
+            if tag.category == 'rte':
+                tag.category = 'general'
+        if p.get('rte_reference_no'):
+            tag.rte_reference_no = p['rte_reference_no']
+        tag.save()
+    if p.get('social_category'):
+        from compliance.models import StudentStatutoryProfile
+        prof, _ = StudentStatutoryProfile.all_objects.get_or_create(student=student, defaults={'organization': organization})
+        prof.social_category = p['social_category']
+        prof.save(update_fields=['social_category', 'updated_at'])
 
 
 def _update_student(student, r, section, acting_profile, admission_date):
@@ -894,6 +949,9 @@ def build_template(file_type):
         'parent_email': 'Optional', 'address': 'Optional', 'blood_group': 'Optional, e.g. B+',
         'admission_date': 'Optional, defaults to today',
         'messaging_consent': 'Optional. Yes if the parent agreed to WhatsApp/SMS notices, No if not. Blank leaves it unchanged.',
+        'rte': 'Optional. Yes if admitted under the RTE 25% quota, No if not. Blank leaves it unchanged.',
+        'rte_reference_no': 'Optional. The RTE allotment number (needed for the UDISE export when RTE is Yes).',
+        'social_category': 'Optional: general, sc, st, obc, ews or other.',
     }
     for col in ALL_COLUMNS:
         info.append([col, 'yes' if col in REQUIRED_COLUMNS else 'no', notes[col]])

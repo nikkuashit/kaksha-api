@@ -6,6 +6,7 @@ import pytest
 
 from academics.models import Parent, StudentParent
 from compliance.models import StudentStatutoryProfile
+from welfare.models import StudentCategory
 from tests.bugfix.money_helpers import make_grade, make_section, make_student, make_year
 
 pytestmark = pytest.mark.django_db
@@ -19,6 +20,7 @@ def kids(org_a):
     StudentStatutoryProfile.all_objects.create(
         organization=org_a, student=full, social_category='obc', religion='Hindu', mother_tongue='Hindi',
         is_rte=True, previous_school='Old School')
+    StudentCategory.all_objects.create(organization=org_a, student=full, category='rte', is_rte=True, rte_reference_no='R-1')
     father = Parent.objects.create(organization=org_a, first_name='Ram', last_name='Test', relation='father',
                                    email='r@x.com', phone='1', address_line1='x', city='c', state='s',
                                    postal_code='1')

@@ -4,7 +4,7 @@ UDISE+-style student enrolment export and its pre-export validation.
 IMPORTANT: this is a *UDISE+-style* layout built from data already in Kaksha.
 It is NOT an official UDISE+ upload file/template; schools must still key or
 import the data through the official portal. Aadhaar is intentionally not
-collected or exported.
+collected or exported: only the last 4 digits may be kept on the profile, and they are never exported.
 """
 import csv
 import io
@@ -32,6 +32,7 @@ COLUMNS = [
     ('disability', 'Disability (CWSN)'),
     ('is_bpl', 'BPL (Y/N)'),
     ('is_rte', 'RTE Admission (Y/N)'),
+    ('rte_reference_no', 'RTE Reference No'),
     ('father_name', "Father's Name"),
     ('mother_name', "Mother's Name"),
     ('guardian_name', "Guardian's Name"),
@@ -55,13 +56,24 @@ MANDATORY = {
     'guardian': "Guardian's name (father, mother or guardian)",
     'address': 'Address',
     'pincode': 'PIN code',
+    'rte_reference_no': 'RTE reference number (the student is marked as an RTE admission)',
 }
 
 
 def _welfare_rte(student):
-    """The welfare admission-category tag is the second source of RTE status."""
+    """True only when the welfare admission-category tag says RTE."""
     tag = getattr(student, 'admission_category_tag', None)
     return bool(tag and tag.is_rte)
+
+
+def rte_status(student):
+    """(is_rte, reference). The welfare tag is the source of truth; the legacy profile flag counts only when the student
+    has no tag at all."""
+    tag = getattr(student, 'admission_category_tag', None)
+    if tag is not None:
+        return bool(tag.is_rte), (tag.rte_reference_no or '')
+    prof = getattr(student, 'statutory_profile', None)
+    return bool(prof and prof.is_rte), ''
 
 
 def students_for(organization, section=None, grade=None):
@@ -105,7 +117,8 @@ def build_record(student, guardians=None):
         'mother_tongue': prof.mother_tongue if prof else '',
         'disability': prof.get_disability_display() if prof else 'None',
         'is_bpl': 'Y' if prof and prof.is_bpl else 'N',
-        'is_rte': 'Y' if (prof and prof.is_rte) or _welfare_rte(student) else 'N',
+        'is_rte': 'Y' if rte_status(student)[0] else 'N',
+        'rte_reference_no': rte_status(student)[1],
         'father_name': g.get('father', ''),
         'mother_name': g.get('mother', ''),
         'guardian_name': g.get('guardian', ''),
@@ -118,7 +131,10 @@ def build_record(student, guardians=None):
 def missing_fields(record):
     missing = []
     for key in MANDATORY:
-        if key == 'guardian':
+        if key == 'rte_reference_no':
+            if record.get('is_rte') == 'Y' and not record.get('rte_reference_no'):
+                missing.append(key)
+        elif key == 'guardian':
             if not (record['father_name'] or record['mother_name'] or record['guardian_name']):
                 missing.append(key)
         elif key == 'address':

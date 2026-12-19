@@ -263,7 +263,10 @@ class StudentViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, viewsets.
         status_filter = self.request.query_params.get('status', None)
         gender = self.request.query_params.get('gender', None)
         search = self.request.query_params.get('search', None)
+        rte = self.request.query_params.get('rte', '')
 
+        if rte.lower() in ('1', 'true', 'yes') and get_role(self.request.user) in ('school_admin', 'super_admin', 'clerk'):
+            queryset = queryset.filter(admission_category_tag__is_rte=True)
         if current_section:
             queryset = queryset.filter(current_section_id=current_section)
         if academic_year:

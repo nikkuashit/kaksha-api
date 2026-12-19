@@ -48,7 +48,7 @@ def _date(d):
 
 def _students_qs(org):
     from academics.models import Student
-    return Student.objects.filter(organization=org).select_related('current_section__grade').order_by(
+    return Student.objects.filter(organization=org).select_related('current_section__grade', 'admission_category_tag').order_by(
         'current_section__grade__number', 'current_section__name', 'roll_number', 'first_name')
 
 
@@ -69,6 +69,7 @@ STUDENT_COLUMNS = {
     'city': Col('City', lambda s: s.city),
     'state': Col('State', lambda s: s.state),
     'postal_code': Col('Postal code', lambda s: s.postal_code),
+    'rte': Col('RTE admission', lambda s: 'Yes' if getattr(getattr(s, 'admission_category_tag', None), 'is_rte', False) else 'No'),
 }
 STUDENT_FILTERS = {
     'status': Flt('Status', 'choice', 'status', ['active', 'inactive', 'graduated', 'transferred', 'dropped']),
@@ -77,6 +78,7 @@ STUDENT_FILTERS = {
     'grade': Flt('Class', 'uuid', 'current_section__grade_id'),
     'admission_from': Flt('Admitted from', 'date', 'admission_date__gte'),
     'admission_to': Flt('Admitted to', 'date', 'admission_date__lte'),
+    'rte': Flt('RTE admissions only', 'bool', 'admission_category_tag__is_rte'),
     'search': Flt('Name or admission no contains', 'text', None),
 }
 
