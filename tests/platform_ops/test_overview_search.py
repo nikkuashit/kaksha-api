@@ -26,10 +26,10 @@ def school(name, slug, status=None, trial_in=None, city='Korba'):
 def test_every_role_gets_only_the_blocks_it_may_see(owner):
     school('Sunrise', 'sunrise', 'active')
     owner_body = bearer(owner).get(OV).json()
-    assert set(owner_body) == {'schools', 'usage'}
+    assert set(owner_body) == {'schools', 'usage', 'tickets'}
     shape = {role: set(bearer(make_member(role, f'{role}-ov')).get(OV).json()) for role in ROLES}
     assert shape['accounts'] == {'schools', 'usage'} and shape['analyst'] == {'schools', 'usage'}
-    assert shape['sales'] == {'schools'} and shape['support'] == {'schools'}
+    assert shape['sales'] == {'schools'} and shape['support'] == {'schools', 'tickets'}
 
 
 def test_school_numbers_count_states_new_schools_and_ending_trials(owner):
