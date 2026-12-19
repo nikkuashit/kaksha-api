@@ -2749,3 +2749,4 @@ class LeaderboardParticipation(models.Model):
 # Bulk student import audit record (kept in its own module).
 from .models_student_import import StudentImportJob  # noqa: E402,F401
 from .models_safety import StudentAlert  # noqa: E402,F401
+from .models_bulk_edit import BulkEditJob  # noqa: E402,F401
