@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views, views_2fa, views_accounts, views_lookin, views_overview, views_sales, views_schools, views_tickets
+from . import views, views_2fa, views_accounts, views_campaigns, views_dashboard, views_help, views_lookin, views_overview, views_sales, views_schools, views_tickets
 
 urlpatterns = [
     path('me/', views.MeView.as_view(), name='platform-me'),
@@ -9,6 +9,14 @@ urlpatterns = [
     path('2fa/enable/', views_2fa.EnableView.as_view(), name='platform-2fa-enable'),
     path('2fa/verify/', views_2fa.VerifyView.as_view(), name='platform-2fa-verify'),
     path('overview/', views_overview.OverviewView.as_view(), name='platform-overview'),
+    path('dashboard/', views_dashboard.DashboardView.as_view(), name='platform-dashboard'),
+    path('campaigns/', views_campaigns.CampaignsView.as_view(), name='platform-campaigns'),
+    path('campaigns/<int:pk>/', views_campaigns.CampaignView.as_view(), name='platform-campaign'),
+    path('campaigns/<int:pk>/preview/', views_campaigns.CampaignPreviewView.as_view(), name='platform-campaign-preview'),
+    path('campaigns/<int:pk>/send/', views_campaigns.CampaignSendView.as_view(), name='platform-campaign-send'),
+    path('unsubscribe/<str:token>/', views_campaigns.UnsubscribeView.as_view(), name='platform-unsubscribe'),
+    path('articles/', views_help.ArticlesView.as_view(), name='platform-articles'),
+    path('articles/<int:pk>/', views_help.ArticleView.as_view(), name='platform-article'),
     path('search/', views_overview.SearchView.as_view(), name='platform-search'),
     path('schools/', views_schools.SchoolListView.as_view(), name='platform-schools'),
     path('schools/<uuid:pk>/', views_schools.SchoolDetailView.as_view(), name='platform-school'),

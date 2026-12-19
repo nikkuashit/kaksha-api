@@ -175,3 +175,58 @@ class LeadActivity(models.Model):
 
     class Meta:
         ordering = ['created_at', 'id']
+
+
+class Campaign(models.Model):
+    """An email announcement from the company to school administrators. A draft can be edited and previewed; a sent
+    one is frozen, with how many people it went to."""
+    AUDIENCES = [('all', 'Every school'), ('trial', 'Schools on trial'), ('active', 'Paying schools'),
+                 ('ended', 'Cancelled or expired schools')]
+    STATUS_CHOICES = [('draft', 'Draft'), ('sent', 'Sent')]
+
+    name = models.CharField(max_length=150)
+    subject = models.CharField(max_length=200)
+    body = models.TextField()
+    audience = models.CharField(max_length=8, choices=AUDIENCES, default='all')
+    status = models.CharField(max_length=6, choices=STATUS_CHOICES, default='draft')
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    sent_count = models.PositiveIntegerField(default=0)
+    failed_count = models.PositiveIntegerField(default=0)
+    skipped_count = models.PositiveIntegerField(default=0)       # people who had opted out
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.name} ({self.status})'
+
+
+class CampaignOptOut(models.Model):
+    """An address that asked not to get campaign email (it still gets account and billing mail)."""
+    email = models.EmailField(unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        self.email = (self.email or '').strip().lower()
+        super().save(*args, **kwargs)
+
+
+class Article(models.Model):
+    """A help article shown inside the school app. Plain text with blank-line paragraphs; written by support/sales."""
+    title = models.CharField(max_length=200)
+    slug = models.SlugField(max_length=120, unique=True)
+    category = models.CharField(max_length=60, blank=True)
+    body = models.TextField()
+    published = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=100)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['category', 'sort_order', 'title']
+
+    def __str__(self):
+        return self.title
