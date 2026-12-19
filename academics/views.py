@@ -1697,6 +1697,8 @@ class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         exam = self.get_object()
         exam.is_published = True
         exam.save()
+        from .results_sync import sync_exam_results
+        sync_exam_results(exam)          # the per-student results parents and students read
 
         notifications_sent = 0
         notify = request.data.get('notify_parents')
@@ -1802,7 +1804,15 @@ class ExamViewSet(TenantScopedViewSetMixin, viewsets.ModelViewSet):
         if exam_type_id and not scope_by_organization(
                 ExamType.objects.filter(id=exam_type_id), request).exists():
             return Response({'error': 'Exam type not found'}, status=status.HTTP_404_NOT_FOUND)
+        to_sync = list(exams.select_related('exam_type', 'academic_year', 'section', 'grade'))
         count = exams.update(is_published=True)
+        from .results_sync import sync_exam_results
+        done = set()
+        for exam in to_sync:                 # one pass per exam type and section is enough
+            key = (exam.exam_type_id, exam.academic_year_id, exam.section_id or exam.grade_id)
+            if key not in done:
+                done.add(key)
+                sync_exam_results(exam)
 
         # Get list of published exams
         published_exams = list(exams.values('id', 'name', 'exam_type__name', 'subject__name'))
