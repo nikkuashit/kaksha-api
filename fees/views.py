@@ -627,7 +627,9 @@ class FeePaymentViewSet(OwnStudentScopeMixin, viewsets.ModelViewSet):
         from django.http import HttpResponse
         from .pdf_generator import generate_receipt_pdf
         payment = self.get_object()
-        response = HttpResponse(generate_receipt_pdf(payment), content_type='application/pdf')
+        from kaksha import pdf_watermark
+        response = HttpResponse(pdf_watermark.apply(generate_receipt_pdf(payment), pdf_watermark.requested(request)),
+                                content_type='application/pdf')
         filename = ''.join(c for c in payment.receipt_number if c.isalnum() or c in '-_') or str(payment.pk)
         response['Content-Disposition'] = f'attachment; filename="receipt_{filename}.pdf"'
         return response

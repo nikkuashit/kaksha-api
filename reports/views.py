@@ -1605,9 +1605,11 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
+        from kaksha import pdf_watermark
         from .pdf_generator import generate_combined_pdf
-        pdf_content = generate_combined_pdf(
-            report_cards, template, request.data.get('board'), request.data.get('language'))
+        pdf_content = pdf_watermark.apply(generate_combined_pdf(
+            report_cards, template, request.data.get('board'), request.data.get('language')),
+            pdf_watermark.requested(request))
 
         filename = f"report_cards_{section.full_name}_{term}.pdf".replace(' ', '_').replace('/', '_')
         response = HttpResponse(pdf_content, content_type='application/pdf')
@@ -1633,7 +1635,9 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
             filename = f"report_card_{report_card.student.admission_number}_{report_card.term}.pdf".replace(
                 ' ', '_'
             ).replace('/', '_')
-            response = HttpResponse(rendered.read(), content_type='application/pdf')
+            from kaksha import pdf_watermark
+            response = HttpResponse(pdf_watermark.apply(rendered.read(), pdf_watermark.requested(request)),
+                                    content_type='application/pdf')
             response['Content-Disposition'] = f'attachment; filename="{filename}"'
             return response
 
@@ -1662,7 +1666,9 @@ class ReportCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, view
         filename = f"report_card_{report_card.student.admission_number}_{report_card.term}.pdf".replace(
             ' ', '_'
         ).replace('/', '_')
-        response = HttpResponse(pdf_bytes, content_type='application/pdf')
+        from kaksha import pdf_watermark
+        response = HttpResponse(pdf_watermark.apply(pdf_bytes, pdf_watermark.requested(request)),
+                                content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response
 

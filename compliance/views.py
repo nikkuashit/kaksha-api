@@ -199,6 +199,9 @@ class CertificateRegisterViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMi
     @action(detail=True, methods=['get'])
     def pdf(self, request, pk=None):
         cert = self.get_object()
+        from kaksha import pdf_watermark
+        if pdf_watermark.requested(request):
+            return Response({'detail': 'An issued certificate cannot be marked as a draft.'}, status=status.HTTP_400_BAD_REQUEST)
         record_audit(request, cert.organization, f'{cert.cert_type}_download', cert)
         resp = HttpResponse(certs.render_pdf(request, cert), content_type='application/pdf')
         resp['Content-Disposition'] = f'attachment; filename="{cert.number}.pdf"'

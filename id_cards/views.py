@@ -8,6 +8,8 @@ since cards carry student PII/photos.
 import uuid
 
 from django.http import HttpResponse
+
+from kaksha import pdf_watermark
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
@@ -38,7 +40,8 @@ class StudentIDCardView(FeatureGatedViewSetMixin, APIView):
         pdf_buffer = generator.generate_single(student)
 
         filename = f"id_card_{student.admission_number}.pdf"
-        response = HttpResponse(pdf_buffer.getvalue(), content_type='application/pdf')
+        response = HttpResponse(pdf_watermark.apply(pdf_buffer.getvalue(), pdf_watermark.requested(request)),
+                                content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response
 
@@ -78,7 +81,8 @@ class BulkIDCardView(FeatureGatedViewSetMixin, APIView):
         pdf_buffer = generator.generate_bulk(students)
 
         filename = f"id_cards_{section.full_name}.pdf".replace(' ', '_').replace('/', '_')
-        response = HttpResponse(pdf_buffer.getvalue(), content_type='application/pdf')
+        response = HttpResponse(pdf_watermark.apply(pdf_buffer.getvalue(), pdf_watermark.requested(request)),
+                                content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response
 
@@ -192,7 +196,8 @@ class IDCardViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin,
         if request.data.get('mark_printed'):
             for c in cards:
                 services.mark_printed(c, request.user)
-        response = HttpResponse(buffer.getvalue(), content_type='application/pdf')
+        response = HttpResponse(pdf_watermark.apply(buffer.getvalue(), pdf_watermark.requested(request)),
+                                content_type='application/pdf')
         response['Content-Disposition'] = 'attachment; filename="id_cards.pdf"'
         return response
 

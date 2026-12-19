@@ -5,6 +5,7 @@ from xml.sax.saxutils import escape
 
 from django.utils import timezone
 
+from kaksha import pdf_watermark
 from kaksha.csv_safe import safe_cell, safe_sheet_title
 
 FORMATS = ('pdf', 'excel', 'csv')
@@ -91,13 +92,7 @@ def render_pdf(title, headers, rows, watermark=None):
         if not watermark.get('enabled'):
             return
         w, h = landscape(A4)
-        canvas.saveState()
-        canvas.setFillColor(colors.Color(0.5, 0.5, 0.5, alpha=0.18))
-        canvas.setFont('Helvetica-Bold', 48)
-        canvas.translate(w / 2, h / 2)
-        canvas.rotate(30)
-        canvas.drawCentredString(0, 0, watermark.get('text', ''))
-        canvas.restoreState()
+        pdf_watermark.draw(canvas, w, h, watermark.get('text', ''), size=48)
         canvas.saveState()
         canvas.setFont('Helvetica', 7)
         canvas.setFillColor(colors.grey)

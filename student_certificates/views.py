@@ -403,7 +403,9 @@ class CertificateViewSet(TenantScopedViewSetMixin, FeatureGatedViewSetMixin, vie
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
-        response = HttpResponse(pdf_bytes, content_type='application/pdf')
+        from kaksha import pdf_watermark
+        response = HttpResponse(pdf_watermark.apply(pdf_bytes, pdf_watermark.requested(request)),
+                                content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{certificate.certificate_number}.pdf"'
         return response
 
