@@ -12,7 +12,7 @@ from django_ratelimit.decorators import ratelimit
 from accounts.serializers import JWTUserDetailsSerializer
 from .models import Organization, School, Subscription, SubscriptionPlan
 from accounts.permissions import get_group_access_for, get_raw_role, is_super_admin, IsSuperAdmin
-from .features import FEATURE_KEYS, organization_has_feature
+from .features import FEATURE_KEYS, apply_feature_overrides, organization_has_feature
 from . import pricing_engine
 from .demo import get_or_create_demo_environment, DEMO_ROLES, DEFAULT_ROLE
 from .serializers import (
@@ -176,22 +176,9 @@ class OrganizationViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'No subscription found for this organization.'}, status=404)
         if request.method == 'PATCH':
             incoming = request.data.get('features')
-            if not isinstance(incoming, dict) or not incoming:
-                return Response({'features': ['Send an object of feature flags.']}, status=400)
-            unknown = [k for k in incoming if k not in FEATURE_KEYS]
-            if unknown:
-                return Response({'features': [f'Unknown feature(s): {", ".join(sorted(map(str, unknown)))}']}, status=400)
-            bad = [k for k, v in incoming.items() if v is not None and not isinstance(v, bool)]
-            if bad:
-                return Response({'features': [f'Use true, false or null for: {", ".join(sorted(bad))}']}, status=400)
-            overrides = dict(sub.feature_overrides or {})
-            for key, value in incoming.items():
-                if value is None:
-                    overrides.pop(key, None)
-                else:
-                    overrides[key] = value
-            sub.feature_overrides = overrides
-            sub.save(update_fields=['feature_overrides', 'updated_at'])
+            problem = apply_feature_overrides(sub, incoming)
+            if problem:
+                return Response({'features': [problem]}, status=400)
             from .audit import record_audit
             record_audit(request, organization, 'update', sub,
                          extra={'changed_features': sorted(incoming)})

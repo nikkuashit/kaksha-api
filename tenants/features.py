@@ -103,3 +103,25 @@ def organization_has_feature(organization, feature_key: str) -> bool:
     if feature_key in NOTIFICATION_SUBKEYS and not _raw_flag(subscription, 'notifications'):
         return False
     return _raw_flag(subscription, feature_key)
+
+
+def apply_feature_overrides(subscription, incoming):
+    """Set or (None) clear per-school switches on ``subscription``. Returns an error message, or None when saved.
+    One rule set for both the school console and the company console."""
+    if not isinstance(incoming, dict) or not incoming:
+        return 'Send an object of feature flags.'
+    unknown = [k for k in incoming if k not in FEATURE_KEYS]
+    if unknown:
+        return f'Unknown feature(s): {", ".join(sorted(map(str, unknown)))}'
+    bad = [k for k, v in incoming.items() if v is not None and not isinstance(v, bool)]
+    if bad:
+        return f'Use true, false or null for: {", ".join(sorted(bad))}'
+    overrides = dict(subscription.feature_overrides or {})
+    for key, value in incoming.items():
+        if value is None:
+            overrides.pop(key, None)
+        else:
+            overrides[key] = value
+    subscription.feature_overrides = overrides
+    subscription.save(update_fields=['feature_overrides', 'updated_at'])
+    return None
