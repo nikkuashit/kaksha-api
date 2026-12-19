@@ -754,3 +754,14 @@ FRONTEND_URL = config("FRONTEND_URL", default="")
 
 # E-mail address told about every new website lead (optional; empty = nobody is e-mailed, the lead is still saved).
 LEAD_NOTIFY_EMAIL = config("LEAD_NOTIFY_EMAIL", default="")
+
+
+# --- Company details printed on invoices (the seller). Set these in the server environment. ---
+COMPANY_NAME = config("COMPANY_NAME", default="Curiosity Desk")
+COMPANY_ADDRESS = config("COMPANY_ADDRESS", default="")
+COMPANY_GSTIN = config("COMPANY_GSTIN", default="")
+COMPANY_PAN = config("COMPANY_PAN", default="")
+COMPANY_STATE = config("COMPANY_STATE", default="")          # decides CGST+SGST (same state as the school) or IGST
+COMPANY_EMAIL = config("COMPANY_EMAIL", default="")
+INVOICE_SAC = config("INVOICE_SAC", default="998439")        # service accounting code; confirm with your accountant
+INVOICE_DUE_DAYS = config("INVOICE_DUE_DAYS", default=15, cast=int)

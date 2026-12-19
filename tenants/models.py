@@ -498,6 +498,11 @@ class Invoice(TimeStampedModel):
     due_date = models.DateField()
     paid_date = models.DateField(null=True, blank=True)
 
+    # What was billed, frozen when the invoice was made (later price changes never alter an issued invoice).
+    period = models.CharField(max_length=7, blank=True, help_text="'YYYY-MM' the invoice covers")
+    lines = models.JSONField(default=list, blank=True)
+    gst_rate = models.DecimalField(max_digits=5, decimal_places=4, default=0)
+
     payment_method = models.CharField(max_length=50, blank=True)
     transaction_id = models.CharField(max_length=100, blank=True)
 

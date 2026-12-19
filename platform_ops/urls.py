@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views, views_2fa, views_lookin, views_overview, views_sales, views_schools, views_tickets
+from . import views, views_2fa, views_accounts, views_lookin, views_overview, views_sales, views_schools, views_tickets
 
 urlpatterns = [
     path('me/', views.MeView.as_view(), name='platform-me'),
@@ -30,6 +30,14 @@ urlpatterns = [
     path('funnel/', views_sales.FunnelView.as_view(), name='platform-funnel'),
     path('trials/', views_sales.TrialsView.as_view(), name='platform-trials'),
     path('trials/<uuid:pk>/extend/', views_sales.TrialExtendView.as_view(), name='platform-trial-extend'),
+    path('subscriptions/', views_accounts.SubscriptionsView.as_view(), name='platform-subscriptions'),
+    path('invoices/', views_accounts.InvoicesView.as_view(), name='platform-invoices'),
+    path('invoices/<uuid:pk>/', views_accounts.InvoiceDetailView.as_view(), name='platform-invoice'),
+    path('invoices/<uuid:pk>/pdf/', views_accounts.InvoicePdfView.as_view(), name='platform-invoice-pdf'),
+    path('invoices/<uuid:pk>/send/', views_accounts.InvoiceSendView.as_view(), name='platform-invoice-send'),
+    path('reports/revenue/', views_accounts.RevenueView.as_view(), name='platform-revenue'),
+    path('usage-cost/', views_accounts.UsageCostView.as_view(), name='platform-usage-cost'),
+    path('billing/', views_accounts.BillingView.as_view(), name='platform-billing'),
     path('audit/', views.AuditView.as_view(), name='platform-audit'),
     path('settings/', views.SettingsView.as_view(), name='platform-settings'),
     path('team/', views.TeamView.as_view(), name='platform-team'),
