@@ -129,3 +129,49 @@ class LookInSession(models.Model):
 
     def __str__(self):
         return f'{self.member.get_username()} in {self.organization.slug}'
+
+
+class Lead(models.Model):
+    """A school that might become a customer: from the landing page form, or added by the sales team."""
+    STATUS_CHOICES = [('new', 'New'), ('contacted', 'Contacted'), ('demo_booked', 'Demo booked'), ('trial', 'On trial'),
+                      ('won', 'Won'), ('lost', 'Lost')]
+    OPEN = ('new', 'contacted', 'demo_booked', 'trial')
+    SOURCE_CHOICES = [('website', 'Website'), ('referral', 'Referral'), ('event', 'Event'), ('call', 'Phone call'),
+                      ('other', 'Other')]
+
+    school_name = models.CharField(max_length=200)
+    contact_name = models.CharField(max_length=200, blank=True)
+    phone = models.CharField(max_length=20, blank=True)
+    email = models.EmailField(blank=True)
+    city = models.CharField(max_length=100, blank=True)
+    students_estimate = models.PositiveIntegerField(null=True, blank=True)
+    source = models.CharField(max_length=10, choices=SOURCE_CHOICES, default='other')
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default='new')
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    follow_up_on = models.DateField(null=True, blank=True)
+    lost_reason = models.CharField(max_length=300, blank=True)
+    organization = models.ForeignKey('tenants.Organization', null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name='leads')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    last_contacted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['status', 'follow_up_on']), models.Index(fields=['phone', 'created_at'])]
+
+    def __str__(self):
+        return f'{self.school_name} ({self.status})'
+
+
+class LeadActivity(models.Model):
+    KIND_CHOICES = [('note', 'Note'), ('call', 'Call'), ('email', 'Email'), ('status', 'Status change'), ('web', 'Web form')]
+    lead = models.ForeignKey(Lead, on_delete=models.CASCADE, related_name='activities')
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    author_name = models.CharField(max_length=200, blank=True)
+    kind = models.CharField(max_length=6, choices=KIND_CHOICES, default='note')
+    body = models.TextField(max_length=3000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
