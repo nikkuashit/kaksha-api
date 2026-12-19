@@ -428,27 +428,20 @@ class AnalyticsViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
                 'statistics': {}
             })
 
-        # Get exam results for analytics
-        results_query = ExamResult.objects.filter(
-            section=section,
-            academic_year=academic_year,
-            is_published=True
-        )
-
-        if exam_type_id:
-            results_query = results_query.filter(exam_type_id=exam_type_id)
-
-        results = results_query.select_related('student', 'exam_type')
+        # Results are computed live from the submitted marks (see academics/analytics.py): the dashboard is for staff,
+        # so it does not wait for anyone to calculate and publish ExamResult rows.
+        from . import analytics
+        results = analytics.section_results(section, academic_year, exam_type_id)
 
         # Calculate statistics
-        if results.exists():
-            avg_percentage = results.aggregate(avg=Avg('percentage'))['avg'] or 0
-            highest = results.aggregate(max=Max('percentage'))['max'] or 0
-            lowest = results.aggregate(min=Min('percentage'))['min'] or 0
+        if results:
+            percentages = [r.percentage for r in results]
+            avg_percentage = sum(percentages) / len(percentages)
+            highest = max(percentages)
+            lowest = min(percentages)
 
             # Pass rate (assuming 40% is passing)
-            passed = results.filter(percentage__gte=40).count()
-            pass_rate = (passed / results.count() * 100) if results.count() > 0 else 0
+            pass_rate = sum(1 for p in percentages if p >= 40) / len(percentages) * 100
 
             # Grade distribution
             grade_distribution = {}
@@ -457,12 +450,12 @@ class AnalyticsViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
                 grade_distribution[grade] = grade_distribution.get(grade, 0) + 1
 
             # Top performers
-            top_performers = results.order_by('-percentage')[:10]
+            top_performers = sorted(results, key=lambda r: -r.percentage)[:10]
             top_performers_data = [{
                 'student_id': str(r.student.id),
                 'student_name': r.student.full_name,
                 'roll_number': r.student.roll_number,
-                'percentage': float(r.percentage),
+                'percentage': round(r.percentage, 2),
                 'grade': r.grade,
                 'rank': r.rank
             } for r in top_performers]
@@ -479,7 +472,6 @@ class AnalyticsViewSet(TenantScopedViewSetMixin, viewsets.ViewSet):
         exams = Exam.objects.filter(
             _grade_level_or_section(section),
             academic_year=academic_year,
-            is_published=True
         ).select_related('subject', 'exam_type')
 
         if exam_type_id:
