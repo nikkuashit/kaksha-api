@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views, views_2fa, views_overview, views_schools
+from . import views, views_2fa, views_overview, views_schools, views_tickets
 
 urlpatterns = [
     path('me/', views.MeView.as_view(), name='platform-me'),
@@ -15,6 +15,10 @@ urlpatterns = [
     path('schools/<uuid:pk>/features/', views_schools.SchoolFeaturesView.as_view(), name='platform-school-features'),
     path('schools/<uuid:pk>/reset-admin-password/', views_schools.SchoolAdminPasswordView.as_view(),
          name='platform-school-reset-admin'),
+    path('tickets/', views_tickets.TicketListView.as_view(), name='platform-tickets'),
+    path('tickets/assignees/', views_tickets.TeamForAssignView.as_view(), name='platform-ticket-assignees'),
+    path('tickets/<int:pk>/', views_tickets.TicketDetailView.as_view(), name='platform-ticket'),
+    path('tickets/<int:pk>/messages/', views_tickets.TicketMessageView.as_view(), name='platform-ticket-message'),
     path('audit/', views.AuditView.as_view(), name='platform-audit'),
     path('settings/', views.SettingsView.as_view(), name='platform-settings'),
     path('team/', views.TeamView.as_view(), name='platform-team'),

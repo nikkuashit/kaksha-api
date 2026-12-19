@@ -357,6 +357,7 @@ REST_FRAMEWORK = {
         "auth_password": config("THROTTLE_AUTH_PASSWORD", default="5/min"),
         "signup": config("THROTTLE_SIGNUP", default="5/hour"),
         "receipt_verify": config("THROTTLE_RECEIPT_VERIFY", default="60/hour"),
+        "support_ticket": config("THROTTLE_SUPPORT_TICKET", default="60/hour"),
         "platform_2fa": config("THROTTLE_PLATFORM_2FA", default="40/hour"),
         "signup_code": config("THROTTLE_SIGNUP_CODE", default="30/hour"),
         "signup_code_confirm": config("THROTTLE_SIGNUP_CODE_CONFIRM", default="60/hour"),
@@ -744,3 +745,7 @@ SIGNUP_VERIFIED_TOKEN_SECONDS = config("SIGNUP_VERIFIED_TOKEN_SECONDS", default=
 # OFF until the company console's sign-in screen for it ships; then the default becomes True.
 PLATFORM_REQUIRE_2FA = config("PLATFORM_REQUIRE_2FA", default=False, cast=bool)
 PLATFORM_2FA_SESSION_SECONDS = config("PLATFORM_2FA_SESSION_SECONDS", default=43200, cast=int)    # 12 hours
+
+
+# Base address of the web app (also used in links inside e-mails, for example "open the conversation").
+FRONTEND_URL = config("FRONTEND_URL", default="")

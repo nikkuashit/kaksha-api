@@ -47,6 +47,16 @@ def usage_numbers():
     return {'period': usage_period(), 'by_channel': by_channel, 'total_cost': f'{total:.2f}'}
 
 
+def ticket_numbers():
+    from .models import Ticket
+    from .tickets import is_overdue
+    active = list(Ticket.objects.filter(status__in=Ticket.ACTIVE))
+    now = timezone.now()
+    return {'open': sum(1 for t in active if t.status == 'open'), 'waiting_for_school': sum(1 for t in active if t.status == 'pending'),
+            'unassigned': sum(1 for t in active if t.assignee_id is None), 'overdue': sum(1 for t in active if is_overdue(t, now)),
+            'urgent': sum(1 for t in active if t.priority in ('urgent', 'high'))}
+
+
 class OverviewView(APIView):
     """GET /platform/overview/: each block appears only if the person's role may see it."""
     permission_classes = [IsAuthenticated, HasCapability('me.read')]
@@ -57,6 +67,8 @@ class OverviewView(APIView):
             out['schools'] = school_numbers()
         if can(request.user, 'usage.read'):
             out['usage'] = usage_numbers()
+        if can(request.user, 'tickets.read'):
+            out['tickets'] = ticket_numbers()
         return Response(out)
 
 

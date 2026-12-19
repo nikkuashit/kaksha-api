@@ -56,3 +56,53 @@ class TwoFactor(models.Model):
 
     def __str__(self):
         return f'2FA of {self.user.get_username()} ({"on" if self.confirmed_at else "not confirmed"})'
+
+
+class Ticket(models.Model):
+    """A support request from a school's administrator. The school sees its own tickets and the staff replies;
+    internal notes are visible only to the company team."""
+    STATUS_CHOICES = [('open', 'Open'), ('pending', 'Waiting for the school'), ('solved', 'Solved'), ('closed', 'Closed')]
+    PRIORITY_CHOICES = [('low', 'Low'), ('normal', 'Normal'), ('high', 'High'), ('urgent', 'Urgent')]
+    CATEGORY_CHOICES = [('question', 'Question'), ('bug', 'Something is wrong'), ('billing', 'Billing'), ('other', 'Other')]
+    ACTIVE = ('open', 'pending')
+    # Hours within which the first answer is due, by priority.
+    FIRST_RESPONSE_HOURS = {'urgent': 4, 'high': 8, 'normal': 24, 'low': 72}
+
+    organization = models.ForeignKey('tenants.Organization', on_delete=models.CASCADE, related_name='support_tickets')
+    requester = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    requester_name = models.CharField(max_length=200, blank=True)
+    requester_email = models.EmailField(blank=True)
+    subject = models.CharField(max_length=200)
+    category = models.CharField(max_length=10, choices=CATEGORY_CHOICES, default='question')
+    priority = models.CharField(max_length=8, choices=PRIORITY_CHOICES, default='normal')
+    status = models.CharField(max_length=8, choices=STATUS_CHOICES, default='open')
+    assignee = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    first_response_at = models.DateTimeField(null=True, blank=True)
+    due_at = models.DateTimeField(null=True, blank=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-updated_at']
+        indexes = [models.Index(fields=['status', 'priority']), models.Index(fields=['organization', 'status'])]
+
+    @property
+    def number(self):
+        return f'T-{self.pk:05d}'
+
+    def __str__(self):
+        return f'{self.number} {self.subject}'
+
+
+class TicketMessage(models.Model):
+    KIND_CHOICES = [('school', 'From the school'), ('staff', 'Reply from Kaksha'), ('note', 'Internal note')]
+    ticket = models.ForeignKey(Ticket, on_delete=models.CASCADE, related_name='messages')
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    author_name = models.CharField(max_length=200, blank=True)
+    kind = models.CharField(max_length=6, choices=KIND_CHOICES)
+    body = models.TextField(max_length=5000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
