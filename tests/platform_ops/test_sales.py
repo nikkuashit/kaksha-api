@@ -239,3 +239,15 @@ def test_an_expired_trial_comes_back_when_extended(sales):
     bearer(sales).post(f'/platform/trials/{org.id}/extend/', {'days': 10}, format='json')
     sub = Subscription.objects.get(organization=org)
     assert sub.status == 'trial' and sub.trial_end_date == timezone.localdate() + timedelta(days=10)
+
+
+def test_a_hindi_visitor_goes_back_to_the_hindi_page_and_nowhere_else(settings):
+    settings.FRONTEND_URL = 'https://kaksha.test'
+    post = lambda data: APIClient().post(FORM, data, REMOTE_ADDR='8.8.8.8')    # noqa: E731
+    ok = post({'school_name': 'हिंदी स्कूल', 'phone': '9876500099', 'return': '/hi/'})
+    assert ok.status_code == 303 and ok['Location'] == 'https://kaksha.test/hi/#call-thanks'
+    bad = post({'school_name': 'X', 'phone': '12', 'return': '/hi/'})
+    assert bad['Location'] == 'https://kaksha.test/hi/#call-error'
+    for evil in ('https://evil.example/', '//evil.example', '/admin/', '/hi/../x'):
+        r = post({'school_name': 'Evil', 'phone': '9876500098', 'return': evil})
+        assert r['Location'] == 'https://kaksha.test/#call-thanks', evil     # always the English page

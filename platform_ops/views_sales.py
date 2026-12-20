@@ -146,14 +146,15 @@ class PublicLeadView(APIView):
         # A plain HTML form post (the landing page has no JavaScript) is answered with a redirect back to the page,
         # where a CSS-only message shows; an API client posting JSON gets JSON.
         is_form = (request.content_type or '').startswith(('application/x-www-form-urlencoded', 'multipart/form-data'))
-        thanks = self._redirect('#call-thanks') if is_form else Response({'received': True})
+        back = self._back(data)
+        thanks = self._redirect('#call-thanks', back) if is_form else Response({'received': True})
         if str(data.get('website') or '').strip():            # the honeypot: people leave it empty
             return thanks
         values, errors = _clean_lead({**dict(data.items()), 'source': 'website'})
         if not values.get('phone'):
             errors.setdefault('phone', ['Please give a mobile number so we can call you.'])
         if errors:
-            return self._redirect('#call-error') if is_form else Response(errors, status=status.HTTP_400_BAD_REQUEST)
+            return self._redirect('#call-error', back) if is_form else Response(errors, status=status.HTTP_400_BAD_REQUEST)
         if Lead.objects.filter(phone=values['phone'], created_at__gte=timezone.now() - timedelta(days=1)).exists():
             return thanks
         lead = Lead.objects.create(**values)
@@ -170,14 +171,26 @@ class PublicLeadView(APIView):
         content_type = (getattr(request, 'content_type', '') or '') if request is not None else ''
         if isinstance(exc, (Throttled, ParseError, UnsupportedMediaType)) and content_type.startswith(
                 ('application/x-www-form-urlencoded', 'multipart/form-data')):
-            return self._redirect('#call-error')
+            return self._redirect('#call-error', self._back(getattr(request, 'data', None)))
         return super().handle_exception(exc)
 
+    # Pages the form may send the visitor back to (the English page and its translations). Anything else means '/':
+    # the value comes from a public form, so it must never be a free-form redirect target.
+    RETURN_PATHS = ('/', '/hi/')
+
+    @classmethod
+    def _back(cls, data):
+        try:
+            value = str(data.get('return') or '/').strip()
+        except AttributeError:
+            return '/'
+        return value if value in cls.RETURN_PATHS else '/'
+
     @staticmethod
-    def _redirect(anchor):
+    def _redirect(anchor, back='/'):
         from django.http import HttpResponseRedirect
         base = (getattr(settings, 'FRONTEND_URL', '') or '').split(',')[0].strip().rstrip('/') or ''
-        return HttpResponseRedirect(f'{base}/{anchor}', status=303)
+        return HttpResponseRedirect(f'{base}{back}{anchor}', status=303)
 
 
 # ------------------------------------------------------------------ the team's leads
