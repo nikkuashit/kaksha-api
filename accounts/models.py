@@ -108,3 +108,43 @@ class UserProfile(models.Model):
     @property
     def full_name(self):
         return self.user.get_full_name() or self.user.username
+
+
+class SavedView(models.Model):
+    """A named set of list filters (a student or staff list) that one person keeps for themselves, per school."""
+    SCREENS = [('students', 'Students'), ('employees', 'Staff')]
+    MAX_PER_SCREEN = 20
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='saved_views')
+    organization = models.ForeignKey('tenants.Organization', on_delete=models.CASCADE, related_name='+')
+    screen = models.CharField(max_length=12, choices=SCREENS)
+    name = models.CharField(max_length=60)
+    params = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['name']
+        constraints = [models.UniqueConstraint(fields=['user', 'organization', 'screen', 'name'], name='uniq_saved_view_name')]
+
+    def __str__(self):
+        return f'{self.screen}: {self.name}'
+
+
+class UserFavorite(models.Model):
+    """A menu item a person pinned to the top of their sidebar. ``item_id`` is the web menu's own id; the web decides
+    what it means and only ever shows pins the person's role may open."""
+    MAX_PER_USER = 12
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='favorites')
+    organization = models.ForeignKey('tenants.Organization', on_delete=models.CASCADE, related_name='+')
+    item_id = models.CharField(max_length=80)
+    position = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['position', 'item_id']
+        constraints = [models.UniqueConstraint(fields=['user', 'organization', 'item_id'], name='uniq_favorite_item')]
+
+    def __str__(self):
+        return self.item_id
