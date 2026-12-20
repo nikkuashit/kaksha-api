@@ -286,3 +286,25 @@ class AuditView(APIView):
                 'before': (r.changes or {}).get('before') or {}, 'after': (r.changes or {}).get('after') or {},
             })
         return page.get_paginated_response(data)
+
+
+class TestEmailView(APIView):
+    """POST /platform/settings/test-email/ {to?}: run the email checks and send a real test message to the owner
+    (or to `to`). Owner only, a few times an hour. Shows each stage; never the password."""
+    permission_classes = [IsAuthenticated, HasCapability('settings.manage')]
+    throttle_scope = 'email_test'
+
+    def post(self, request):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from django.core.validators import validate_email
+        from . import email_check
+        data = request.data if hasattr(request.data, 'get') else {}
+        to = str(data.get('to') or request.user.email or '').strip()
+        try:
+            validate_email(to)
+        except DjangoValidationError:
+            return Response({'detail': 'Give a valid email address to send the test to.'}, status=status.HTTP_400_BAD_REQUEST)
+        result = email_check.run_checks(to)
+        _audit(request, 'update', ('platform_ops.PlatformSetting', 'email-test', 'email test'), to=to, ok=result['ok'],
+               failed_stage=next((s['stage'] for s in result['stages'] if not s['ok']), ''))
+        return Response({**result, 'to': to})

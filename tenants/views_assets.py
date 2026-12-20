@@ -19,6 +19,7 @@ from kaksha.private_files import sign_file_url
 
 from .audit import record_audit
 from .models import OrganizationBranding, SchoolAuthority
+from .mixins import require_organization
 from .permissions import IsSameTenant
 from .serializers_assets import SchoolAuthoritySerializer
 
@@ -349,11 +350,11 @@ class LocaleSettingsView(APIView):
 
     def get(self, request):
         from .locale import locale_options, locale_payload
-        return Response({**locale_payload(request.organization), 'options': locale_options()})
+        return Response({**locale_payload(require_organization(request)), 'options': locale_options()})
 
     def patch(self, request):
         from .locale import LocaleSerializer, locale_payload
-        organization = request.organization
+        organization = require_organization(request)
         before = locale_payload(organization)
         serializer = LocaleSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)

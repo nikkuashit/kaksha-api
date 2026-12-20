@@ -1,4 +1,5 @@
 """Support ticket rules shared by the school side and the company side."""
+import logging
 from datetime import timedelta
 
 from django.conf import settings
@@ -10,6 +11,8 @@ from .models import Ticket, TicketMessage
 BODY_MAX = 5000
 SUBJECT_MAX = 200
 MAX_ACTIVE_PER_SCHOOL = 25
+
+logger = logging.getLogger(__name__)
 
 
 def due_at_for(priority, created_at):
@@ -46,7 +49,8 @@ def email_school_reply(ticket, body):
     link = f'\n\nOpen the conversation: {base}/admin/support' if base else ''
     try:
         send_mail(f'Kaksha support: reply to {ticket.number}', f'{body}{link}', getattr(settings, 'DEFAULT_FROM_EMAIL', None),
-                  [ticket.requester_email], fail_silently=True)
+                  [ticket.requester_email], fail_silently=False)
         return True
     except Exception:
+        logger.exception('Support reply for %s saved but the email to %s failed', ticket.number, ticket.requester_email)
         return False

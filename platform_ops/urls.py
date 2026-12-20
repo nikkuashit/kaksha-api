@@ -48,6 +48,7 @@ urlpatterns = [
     path('billing/', views_accounts.BillingView.as_view(), name='platform-billing'),
     path('audit/', views.AuditView.as_view(), name='platform-audit'),
     path('settings/', views.SettingsView.as_view(), name='platform-settings'),
+    path('settings/test-email/', views.TestEmailView.as_view(), name='platform-test-email'),
     path('team/', views.TeamView.as_view(), name='platform-team'),
     path('team/<uuid:pk>/', views.TeamDetailView.as_view(), name='platform-team-member'),
     path('team/<uuid:pk>/reset-2fa/', views.TeamResetTwoFactorView.as_view(), name='platform-team-reset-2fa'),

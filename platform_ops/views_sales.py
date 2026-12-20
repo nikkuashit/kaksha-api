@@ -1,4 +1,5 @@
 """Company console > Sales: leads, the pipeline, trials and where new schools get stuck."""
+import logging
 from datetime import date, timedelta
 
 from django.contrib.auth import get_user_model
@@ -6,7 +7,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import send_mail
 from django.core.validators import validate_email
 from django.conf import settings
-from django.db.models import Count, Q
+from django.db.models import Count, Exists, OuterRef, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
@@ -20,6 +21,7 @@ from .capabilities import platform_role
 from .models import Lead, LeadActivity
 from .permissions import HasCapability
 
+logger = logging.getLogger(__name__)
 User = get_user_model()
 STUCK_AFTER_DAYS = 7
 EXTEND_MAX_DAYS = 30
@@ -41,6 +43,7 @@ def _lead_row(lead, today=None):
         'follow_up_on': lead.follow_up_on, 'follow_up_due': bool(lead.follow_up_on and lead.follow_up_on <= today and lead.status in Lead.OPEN),
         'lost_reason': lead.lost_reason, 'school_id': str(lead.organization_id) if lead.organization_id else None,
         'created_at': lead.created_at, 'last_contacted_at': lead.last_contacted_at,
+        'alert': getattr(lead, 'alert', None),
     }
 
 
@@ -50,6 +53,29 @@ def _activity(a):
 
 def _detail(lead):
     return {**_lead_row(lead), 'activities': [_activity(a) for a in lead.activities.all()]}
+
+
+ALERT_SENT, ALERT_FAILED, ALERT_OFF = 'Alert email sent', 'Alert email FAILED', 'No alert email'
+
+
+def _alert_team(lead, note=''):
+    """Email the team about a new website lead, and RECORD what happened on the lead so a missing alert is visible
+    in the console (an alert that fails must never be silent)."""
+    to = getattr(settings, 'LEAD_NOTIFY_EMAIL', '')
+    if not to:
+        logger.warning('Lead %s saved but LEAD_NOTIFY_EMAIL is not set, so nobody was emailed.', lead.pk)
+        _log(lead, 'email', f'{ALERT_OFF}: LEAD_NOTIFY_EMAIL is not set on the server.')
+        return False
+    try:
+        send_mail(f'New Kaksha lead: {lead.school_name}',
+                  f'{lead.school_name}\n{lead.contact_name}\n{lead.phone}\n{lead.city}\n\n{note}',
+                  getattr(settings, 'DEFAULT_FROM_EMAIL', None), [to], fail_silently=False)
+    except Exception as exc:  # noqa: BLE001 - the visitor still gets "thanks"; the lead is already stored
+        logger.exception('Lead %s saved but the alert email to %s failed', lead.pk, to)
+        _log(lead, 'email', f'{ALERT_FAILED}: {type(exc).__name__}. Run "python manage.py send_test_email" on the server.')
+        return False
+    _log(lead, 'email', f'{ALERT_SENT} to {to}.')
+    return True
 
 
 def _log(lead, kind, body, user=None):
@@ -133,11 +159,19 @@ class PublicLeadView(APIView):
         lead = Lead.objects.create(**values)
         note = str(data.get('message') or '').strip()[:1000]
         _log(lead, 'web', note or 'Asked for a call from the website.')
-        to = getattr(settings, 'LEAD_NOTIFY_EMAIL', '')
-        if to:
-            send_mail(f'New Kaksha lead: {lead.school_name}', f'{lead.contact_name} {lead.phone} {lead.city}\n{note}',
-                      getattr(settings, 'DEFAULT_FROM_EMAIL', None), [to], fail_silently=True)
+        _alert_team(lead, note)
         return thanks
+
+    def handle_exception(self, exc):
+        # A plain form post must never end on a page of raw JSON (rate limit, bad body): send the visitor back
+        # to the page, where the CSS-only message tells them to try again or phone us.
+        from rest_framework.exceptions import Throttled, ParseError, UnsupportedMediaType
+        request = getattr(self, 'request', None)
+        content_type = (getattr(request, 'content_type', '') or '') if request is not None else ''
+        if isinstance(exc, (Throttled, ParseError, UnsupportedMediaType)) and content_type.startswith(
+                ('application/x-www-form-urlencoded', 'multipart/form-data')):
+            return self._redirect('#call-error')
+        return super().handle_exception(exc)
 
     @staticmethod
     def _redirect(anchor):
@@ -158,7 +192,10 @@ class LeadListView(APIView):
 
     def get(self, request):
         q = request.query_params
-        qs = Lead.objects.select_related('owner')
+        qs = Lead.objects.select_related('owner').annotate(
+            alert_sent=Exists(LeadActivity.objects.filter(lead=OuterRef('pk'), kind='email', body__startswith=ALERT_SENT)),
+            alert_failed=Exists(LeadActivity.objects.filter(lead=OuterRef('pk'), kind='email', body__startswith=ALERT_FAILED)),
+            alert_off=Exists(LeadActivity.objects.filter(lead=OuterRef('pk'), kind='email', body__startswith=ALERT_OFF)))
         st = q.get('status')
         if st == 'open':
             qs = qs.filter(status__in=Lead.OPEN)
@@ -178,6 +215,10 @@ class LeadListView(APIView):
         page = Page()
         rows = page.paginate_queryset(qs.order_by('-created_at'), request, view=self)
         today = timezone.localdate()
+        for l in rows:
+            # 'sent' | 'failed' | 'off' for website leads (what happened to the team alert); None for the rest.
+            l.alert = (None if l.source != 'website' else 'sent' if l.alert_sent else 'failed' if l.alert_failed
+                       else 'off' if l.alert_off else None)
         return page.get_paginated_response([_lead_row(l, today) for l in rows])
 
     def post(self, request):

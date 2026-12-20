@@ -171,3 +171,14 @@ def test_signup_without_a_country_stays_indian_and_a_bad_country_is_refused(sett
     from tenants.models import Organization
     assert Organization.objects.get(slug='plain-school').currency == 'INR'
     assert _signup('ZZ', 'bad-school').status_code == 400
+
+
+def test_without_a_school_the_locale_endpoint_refuses_instead_of_crashing(owner_client=None):
+    from django.contrib.auth.models import User
+    from rest_framework.test import APIClient
+    from rest_framework_simplejwt.tokens import RefreshToken
+    boss = User.objects.create_superuser('boss-loc', 'boss@loc.test', 'Boss@12345')
+    c = APIClient()
+    c.credentials(HTTP_AUTHORIZATION=f'Bearer {RefreshToken.for_user(boss).access_token}')
+    assert c.get(LOCALE).status_code == 400
+    assert c.patch(LOCALE, {'currency': 'AED'}, format='json').status_code == 400

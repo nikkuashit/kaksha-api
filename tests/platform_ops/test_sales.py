@@ -40,7 +40,9 @@ def test_the_landing_page_form_saves_a_lead_and_tells_nobody_anything_private():
     lead = Lead.objects.get()
     assert lead.school_name == 'Sunrise Public School' and lead.phone == '+919876543210' and lead.source == 'website'
     assert lead.status == 'new' and lead.students_estimate == 450
-    assert lead.activities.get().kind == 'web' and 'after 4 pm' in lead.activities.get().body
+    web = lead.activities.get(kind='web')
+    assert 'after 4 pm' in web.body
+    assert lead.activities.filter(kind='email').count() == 1       # what happened to the team alert is recorded too
 
 
 def test_the_form_needs_a_school_and_a_real_mobile_number():
@@ -155,7 +157,7 @@ def test_a_call_counts_as_contact_and_a_note_does_not(sales):
     assert lead.status == 'new' and lead.last_contacted_at is None
     r = c.post(f'{LEADS}{lid}/activities/', {'kind': 'call', 'body': 'Spoke to the principal; wants a demo.'}, format='json')
     assert r.status_code == 201 and r.json()['status'] == 'contacted' and r.json()['last_contacted_at']
-    assert [a['kind'] for a in r.json()['activities']] == ['web', 'note', 'call']
+    assert [a['kind'] for a in r.json()['activities']] == ['web', 'email', 'note', 'call']
     for bad in ('', ' ', 'x' * 3001):
         assert c.post(f'{LEADS}{lid}/activities/', {'body': bad}, format='json').status_code == 400
 

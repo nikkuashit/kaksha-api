@@ -233,6 +233,44 @@ Check what it would do first: `python manage.py send_fee_reminders --dry-run` (a
 
 `reset_demo` wipes and reseeds the demo school (slug `demo-academy`) only; no other school is touched, and the four demo logins keep their accounts so an open session survives. It takes a few seconds. The demo school never sends real SMS, e-mail, WhatsApp or push, and online payments are disabled for it. The login endpoint is rate limited to 30 per minute and 300 per hour per IP (django-ratelimit, in-process cache; behind a proxy every visitor shares the proxy's IP unless `RATELIMIT_IP_META_KEY` is set).
 
+## Test that email really works
+
+Settings being present is not the same as mail being delivered. Test it after setting the `EMAIL_*` values in `.env`
+(and restart the app):
+
+1. **On the server** (cPanel Terminal, with the app's virtualenv active):
+
+   ```
+   python manage.py send_test_email you@gmail.com        # tests every step, then sends a real message
+   python manage.py send_test_email --check-only          # connection and login only, sends nothing
+   ```
+
+   It prints the settings it is using (never the password) and then one line per step: `config`, `dns`, `connect`,
+   `tls`, `login`, `send`. The first `FAIL` says what to fix:
+
+   | Step fails | Usually means |
+   |---|---|
+   | `config` | A value is missing in `.env`, or the backend is not SMTP |
+   | `dns` | `EMAIL_HOST` is spelled wrong |
+   | `connect` | The port is blocked or wrong (use 587 with `EMAIL_USE_TLS=True`, or 465 with `EMAIL_USE_SSL=True`) |
+   | `tls` | The port and the TLS/SSL switch do not match, or the certificate does not match `EMAIL_HOST` |
+   | `login` | Wrong `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` (use the full mailbox address) |
+   | `send` | `DEFAULT_FROM_EMAIL` is not allowed for this login: make it a real mailbox on the same domain |
+
+2. **In the browser:** company console > Settings > "Send a test email" runs the same steps and shows the result.
+3. **Check the received message** (Gmail: open it, "Show original"): SPF, DKIM and DMARC should all say `PASS`.
+   If it landed in spam, fix the records below.
+
+Deliverability checklist (cPanel, not verifiable from code):
+
+- `DEFAULT_FROM_EMAIL` is a real mailbox on the domain you send from.
+- **SPF:** the domain's DNS has a TXT record that includes the server's IP (cPanel adds it; see *Email Deliverability*).
+- **DKIM:** enabled for the domain in cPanel > Email Deliverability, and the DNS record is published.
+- **DMARC:** a `_dmarc` TXT record exists (start with `p=none`, tighten later).
+- The server IP has reverse DNS (PTR) that matches its mail host name, and is not on a blocklist.
+- Shared hosting limits mail per hour per domain; large campaigns should be spread out.
+- Website "Request a call" alerts go to `LEAD_NOTIFY_EMAIL`; every lead also records whether that alert was sent.
+
 ## 6. Media files (student photos, certificates)
 
 Uploads are stored in `~/kaksha-api/media/` and survive deploys. **Media is served only through `/files/`**: the API puts signed links like `https://api.../files/<token>/photo.jpg` in its responses. A link works for one file, for one school, and expires after one hour (`PRIVATE_FILE_URL_TTL_SECONDS`, default 3600). The link itself is the credential (browsers cannot send a login header from an `<img>` tag), so treat a freshly issued link like a short-lived password for that file. If a logged-in user of another school opens it, they get 403. Only the school logo and banner (`schools/logos/`, `schools/banners/`, plus `branding/`, `public/`; see `PUBLIC_MEDIA_PATH_PREFIXES`) stay public, via `/media/`. Every other path under `/media/` returns 404. `/files/` is limited to 300 requests/min per IP (`PRIVATE_FILE_RATE`).
