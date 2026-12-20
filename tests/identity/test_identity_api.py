@@ -193,7 +193,7 @@ def test_public_branding_has_logo_and_cover_not_signatures(org_a, make_client, a
     assert r.status_code == 200
     org = r.json()['organization']
     assert org['logo_url'].startswith('http://testserver/media/') and org['cover_url'].startswith('http://testserver/media/')
-    assert set(org) == {'slug', 'name', 'location', 'logo_url', 'cover_url', 'theme_color', 'theme_foreground'}
+    assert set(org) == {'slug', 'name', 'location', 'logo_url', 'cover_url', 'theme_color', 'theme_foreground', 'locale'}
     assert 'signature' not in r.content.decode().lower() and '/files/' not in r.content.decode()
 
 

@@ -265,6 +265,7 @@ class BrandingView(APIView):
     def get(self, request):
         from .branding import PRODUCT_NAME, get_school_name, get_school_location
 
+        from .locale import locale_payload
         from .views_assets import public_identity
 
         organization = getattr(request, 'organization', None)
@@ -281,6 +282,8 @@ class BrandingView(APIView):
                 # Brand colour so the login page can be themed before sign-in (null = default).
                 'theme_color': identity['theme_color'],
                 'theme_foreground': identity['theme_foreground'],
+                # Country, time zone, language, currency, weekend: so every screen formats for THIS school.
+                'locale': locale_payload(organization),
             },
         })
 

@@ -340,3 +340,24 @@ class AuthoritySignatureView(_AuthorityBase, APIView):
                             'source': 'upload' if upload is not None else 'drawn',
                             'bytes': len(img.content), 'consent': True})
         return Response(self.serialize(request, obj), status=status.HTTP_200_OK)
+
+
+class LocaleSettingsView(APIView):
+    """GET/PATCH /tenants/locale/: the school's country, time zone, language, currency and weekend.
+    Everyone signed in may read it; only school admins change it. Changes are audit-logged."""
+    permission_classes = [IsAuthenticated, AssetPermission]
+
+    def get(self, request):
+        from .locale import locale_payload
+        return Response(locale_payload(request.organization))
+
+    def patch(self, request):
+        from .locale import LocaleSerializer, locale_payload
+        organization = request.organization
+        before = locale_payload(organization)
+        serializer = LocaleSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save(organization)
+        after = locale_payload(organization)
+        record_audit(request, organization, 'school_locale_update', organization, before=before, after=after)
+        return Response(after)

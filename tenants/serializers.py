@@ -4,8 +4,11 @@ from django.contrib.auth.password_validation import validate_password
 from django.db import IntegrityError, transaction
 from rest_framework import serializers
 
+from kaksha import country_packs
+
 from .models import Organization, School, SubscriptionPlan, Subscription
 from .provisioning import create_trial_subscription
+
 
 
 class SchoolSerializer(serializers.ModelSerializer):
@@ -164,6 +167,18 @@ class SignupSerializer(serializers.Serializer):
     # How the school takes attendance: once a day (default) or period by period. Changeable later.
     attendance_mode = serializers.ChoiceField(choices=['daily', 'period'], required=False, default='daily')
 
+    # Country of the school (ISO code, e.g. 'AE'); sets time zone, currency, language and weekend. Default India.
+    country_code = serializers.CharField(max_length=2, required=False, allow_blank=True)
+
+    def validate_country_code(self, value):
+        if not value:
+            return ''
+        from kaksha import country_packs
+        code = country_packs.normalize_country(value)
+        if not code:
+            raise serializers.ValidationError('Unsupported country.')
+        return code
+
     def validate_username(self, value):
         if User.objects.filter(username=value).exists():
             raise serializers.ValidationError('This username is already taken.')
@@ -227,6 +242,11 @@ class SignupSerializer(serializers.Serializer):
                 slug=validated_data['slug'],
                 email=validated_data['email'],
             )
+            if validated_data.get('country_code'):
+                from .locale import apply_country_defaults
+                apply_country_defaults(organization, validated_data['country_code'])
+                organization.country = country_packs.PACKS[organization.country_code]['name']
+                organization.save()
             School.objects.create(
                 organization=organization,
                 name=validated_data['school_name'],

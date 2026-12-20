@@ -78,6 +78,8 @@ class TestBrandingEndpoint:
             'slug': 'springfield', 'name': 'Springfield High', 'location': 'Korba',
             'logo_url': None, 'cover_url': None,   # additive identity fields (tenants/IDENTITY_ASSETS.md)
             'theme_color': None, 'theme_foreground': '#ffffff',
+            'locale': {'country_code': 'IN', 'timezone': 'Asia/Kolkata', 'language': 'en', 'direction': 'ltr',
+                       'currency': 'INR', 'weekend_days': [6]},   # school locale (tenants/locale.py)
         }
 
     def test_no_tenant_returns_null_organization(self, settings):

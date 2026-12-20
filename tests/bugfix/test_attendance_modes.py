@@ -869,8 +869,10 @@ def test_migration_keeps_existing_rows_as_daily_records():
     from django.db import connection
     from django.db.migrations.executor import MigrationExecutor
     executor = MigrationExecutor(connection)
-    executor.migrate([('academics', '0027_guardian_safety_alerts_soft_delete')])
-    old = executor.loader.project_state([('academics', '0027_guardian_safety_alerts_soft_delete')]).apps
+    # tenants goes back too: later tenants columns (school locale) have no database default, so an old-state row needs the old table.
+    targets = [('academics', '0027_guardian_safety_alerts_soft_delete'), ('tenants', '0011_invoice_snapshot')]
+    executor.migrate(targets)
+    old = executor.loader.project_state(targets).apps
     try:
         Org = old.get_model('tenants', 'Organization')
         org = Org.objects.create(name='Old School', slug='old-school', email='o@x.com')

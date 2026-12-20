@@ -133,6 +133,10 @@ class SchoolGroup(TimeStampedModel):
         return self.name
 
 
+def default_weekend_days():
+    return [6]  # Sunday only: what every school had before this was configurable
+
+
 class Organization(TimeStampedModel):
     """Root tenant entity representing a school organization"""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -153,6 +157,14 @@ class Organization(TimeStampedModel):
     state = models.CharField(max_length=100, blank=True)
     country = models.CharField(max_length=100, default='India')
     postal_code = models.CharField(max_length=20, blank=True)
+
+    # Locale: what dates, money, weekends and messages look like for this school (see kaksha/country_packs.py for the
+    # per-country defaults). Served to every client through /tenants/branding/ so nothing needs to hard-code a country.
+    country_code = models.CharField(max_length=2, default='IN', help_text='ISO 3166-1 alpha-2')
+    timezone = models.CharField(max_length=64, default='Asia/Kolkata', help_text='IANA time zone')
+    default_language = models.CharField(max_length=10, default='en', help_text='Default UI/message language')
+    currency = models.CharField(max_length=3, default='INR', help_text='ISO 4217')
+    weekend_days = models.JSONField(default=default_weekend_days, blank=True, help_text='Python weekdays (Mon=0..Sun=6) with no school')
 
     # Status
     is_active = models.BooleanField(default=True)
