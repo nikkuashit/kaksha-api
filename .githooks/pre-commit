@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# kaksha-api pre-commit. Skip in an emergency with: SKIP_HOOKS=1 git commit ...
+[ -n "$SKIP_HOOKS" ] && exit 0
+set -e
+cd "$(git rev-parse --show-toplevel)"
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$staged" ] && exit 0
+PY=python3; [ -x .venv/bin/python ] && PY=.venv/bin/python
+
+if echo "$staged" | grep -qE '(^|/)\.env($|\.[a-z]+$)|\.sqlite3|\.pem$|\.key$|firebase.*\.json$|service-?account.*\.json$' \
+   && echo "$staged" | grep -vE '\.example$' | grep -qE '(^|/)\.env($|\.[a-z]+$)|\.sqlite3|\.pem$|\.key$|firebase.*\.json$|service-?account.*\.json$'; then
+  echo "pre-commit: refusing to commit an env, database, key or service-account file:"
+  echo "$staged" | grep -vE '\.example$' | grep -E '(^|/)\.env($|\.[a-z]+$)|\.sqlite3|\.pem$|\.key$|firebase.*\.json$|service-?account.*\.json$'; exit 1
+fi
+bash .githooks/secret-scan.sh
+
+py=$(echo "$staged" | grep -E '\.py$' || true)
+if [ -n "$py" ]; then
+  echo "pre-commit: syntax check..."
+  echo "$py" | tr '\n' '\0' | xargs -0 "$PY" -m py_compile
+fi
+
+if echo "$staged" | grep -qE '(^|/)(models[^/]*\.py|migrations/.*\.py)$'; then
+  echo "pre-commit: models changed, checking migrations are complete..."
+  if ! out=$("$PY" manage.py makemigrations --check --dry-run 2>&1); then
+    echo "$out" | tail -15
+    echo "pre-commit: model changes without a migration. Run: python manage.py makemigrations"; exit 1
+  fi
+fi
+
+# Tests: the staged test files, plus tests that import a changed app (capped, CI runs the rest).
+if [ -n "$py" ]; then
+  tests=$(echo "$py" | grep -E '^tests/.*test_[^/]*\.py$' || true)
+  for app in $(echo "$py" | grep -vE '^(tests|deploy|tmp)/' | grep '/' | cut -d/ -f1 | sort -u); do
+    [ -d "$app" ] || continue
+    tests="$tests"$'\n'"$(grep -rlE "(from|import) $app([. ]|$)" tests 2>/dev/null | grep -E 'test_[^/]*\.py$' || true)"
+  done
+  tests=$(echo "$tests" | grep -v '^$' | sort -u || true)
+  n=$(echo "$tests" | grep -c . || true)
+  if [ "$n" -gt 0 ] && [ "$n" -le 15 ]; then
+    echo "pre-commit: running $n related test file(s)..."
+    # shellcheck disable=SC2086
+    "$PY" -m pytest -q -x -p no:cacheprovider --no-header --tb=short $tests
+  elif [ "$n" -gt 15 ]; then
+    echo "pre-commit: $n related test files - too many for a hook, skipping (CI runs them). Run pytest locally for the app you changed."
+  fi
+fi
