@@ -270,7 +270,12 @@ class StudentViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, viewsets.
         if current_section:
             queryset = queryset.filter(current_section_id=current_section)
         if academic_year:
-            queryset = queryset.filter(academic_year_id=academic_year)
+            from .year_scope import year_is_past
+            if year_is_past(self.request, academic_year):
+                # A past year's class list is its ENROLLMENT history: Student.academic_year only points at the latest year
+                queryset = queryset.filter(enrollments__academic_year_id=academic_year).distinct()
+            else:
+                queryset = queryset.filter(academic_year_id=academic_year)
         if status_filter:
             queryset = queryset.filter(status=status_filter)
         if gender:
@@ -285,6 +290,33 @@ class StudentViewSet(SoftDeleteActionsMixin, TenantScopedViewSetMixin, viewsets.
             )
 
         return queryset.order_by('first_name', 'last_name')
+
+    def list(self, request, *args, **kwargs):
+        """Under a past academic year each student is shown in the section, with the roll number, of THAT year."""
+        response = super().list(request, *args, **kwargs)
+        year = getattr(request, 'academic_year', None) or self._named_past_year(request)
+        rows = response.data.get('results') if isinstance(response.data, dict) else None
+        if year is not None and rows:
+            from .models import StudentEnrollment
+            enrolled = {str(e.student_id): e for e in StudentEnrollment.objects.filter(
+                student_id__in=[r['id'] for r in rows], academic_year=year).select_related('section__grade')}
+            for row in rows:
+                e = enrolled.get(str(row['id']))
+                if e is not None:
+                    row['current_section'] = str(e.section_id) if e.section_id else None
+                    row['section_name'] = e.section.full_name if e.section_id else ''
+                    row['roll_number'] = e.roll_number
+            response.data['academic_year_view'] = {'id': str(year.pk), 'name': year.name}
+        return response
+
+    @staticmethod
+    def _named_past_year(request):
+        from .models import AcademicYear
+        from .year_scope import year_is_past
+        year_id = request.query_params.get('academic_year')
+        if year_id and year_is_past(request, year_id):
+            return AcademicYear.all_objects.filter(pk=year_id).first()
+        return None
 
     def create(self, request, *args, **kwargs):
         """Create a new student with auto-generated credentials"""

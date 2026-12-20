@@ -275,6 +275,12 @@ def get_current_academic_year(organization=None):
     end_year = start_year + 1
     year_name = f"{start_year}-{end_year}"
 
+    # The year the school flagged as current wins; the date rule below is only the fallback for a school that has none
+    if organization is not None:
+        flagged = AcademicYear.all_objects.filter(organization=organization, is_current=True).order_by('-start_date').first()
+        if flagged is not None:
+            return flagged
+
     # Try to get existing academic year
     if organization is not None:
         years = AcademicYear.all_objects.filter(organization=organization)

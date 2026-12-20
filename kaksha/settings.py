@@ -121,6 +121,7 @@ MIDDLEWARE = [
     "whitenoise.middleware.WhiteNoiseMiddleware",  # Must be right after SecurityMiddleware
     "corsheaders.middleware.CorsMiddleware",  # CORS middleware - must be before CommonMiddleware
     "tenants.middleware.TenantMiddleware",  # Resolves request.organization before auth/views run
+    "academics.year_scope.YearScopeMiddleware",  # X-Academic-Year: a past year is read-only (needs request.organization)
     "tenants.audit.AuditContextMiddleware",  # remembers the request for audit signals (O(1))
     "tenants.middleware.BlockDemoWritesMiddleware",  # Blocks writes for is_demo accounts, unconditionally
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -514,6 +515,7 @@ CORS_ALLOW_HEADERS = [
     "user-agent",
     "x-requested-with",
     "x-org-slug",  # tenant resolution header - see tenants/middleware.py
+    "x-academic-year",  # the year being viewed - see academics/year_scope.py
 ]
 
 
