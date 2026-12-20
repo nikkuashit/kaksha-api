@@ -348,8 +348,8 @@ class LocaleSettingsView(APIView):
     permission_classes = [IsAuthenticated, AssetPermission]
 
     def get(self, request):
-        from .locale import locale_payload
-        return Response(locale_payload(request.organization))
+        from .locale import locale_options, locale_payload
+        return Response({**locale_payload(request.organization), 'options': locale_options()})
 
     def patch(self, request):
         from .locale import LocaleSerializer, locale_payload

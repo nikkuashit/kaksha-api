@@ -66,7 +66,11 @@ def test_timetable_clock_now_follows_the_school_time_zone(org_a):
 
 def test_admin_reads_and_changes_the_locale(org_a, make_client):
     c = make_client(org_a, 'school_admin')
-    assert c.get(LOCALE).json()['currency'] == 'INR'
+    got = c.get(LOCALE).json()
+    assert got['currency'] == 'INR'
+    opts = got['options']
+    assert {c['code'] for c in opts['countries']} == set(country_packs.PACKS) and 'AED' in opts['currencies']
+    assert opts['languages'] == ['en', 'hi'] and next(c for c in opts['countries'] if c['code'] == 'AE')['weekend_days'] == [5, 6]
     r = c.patch(LOCALE, {'country_code': 'ae', 'apply_country_defaults': True}, format='json')
     assert r.status_code == 200
     assert r.json() == {'country_code': 'AE', 'timezone': 'Asia/Dubai', 'language': 'en', 'direction': 'ltr',

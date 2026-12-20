@@ -80,3 +80,12 @@ class LocaleSerializer(serializers.Serializer):
             setattr(organization, field, value)
         organization.save(update_fields=[*FIELDS, 'updated_at'])
         return organization
+
+
+def locale_options():
+    """What a school admin can choose from, straight from the country packs and the language registry (no copy on clients)."""
+    return {
+        'countries': [{'code': code, **country_packs.defaults_for(code)} for code in country_packs.PACKS],
+        'currencies': sorted(country_packs.CURRENCIES),
+        'languages': list(languages.SUPPORTED),
+    }
