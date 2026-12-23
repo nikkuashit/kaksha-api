@@ -241,6 +241,10 @@ WhatsApp sender's "incoming message" webhook to the same URL.
 
 ### Twilio go-live checklist
 
+Quick check from the server (no sign-in needed): `python manage.py send_test_notification --check-only` lists which channels are
+ready (names of missing settings only), then `python manage.py send_test_notification voice +91XXXXXXXXXX` (or `whatsapp`, `sms`) sends
+one test through the same code as the app. Test mode still applies: the number must be in `NOTIFY_TEST_NUMBERS`.
+
 1. Trial/sandbox first: join the WhatsApp sandbox from the test phone, set `NOTIFY_PROVIDER=twilio`, keep
    `NOTIFY_PROVIDER_TEST_MODE=True`, put the phone in `NOTIFY_TEST_NUMBERS`, press "send test" for each channel.
 2. Compare real responses and callbacks with `twilio_config.py`; adjust only that file (shapes were written from the
