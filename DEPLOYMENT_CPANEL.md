@@ -211,6 +211,19 @@ Phones get a push whenever an announcement or circular is published, exam result
 
 Without these variables push is skipped and nothing else changes. Failed or expired device tokens are switched off automatically. A push failure never fails the request that triggered it; look for `notifications.push` lines in the Passenger log.
 
+## Notifications worker (needed for WhatsApp, SMS and voice alerts; cron every minute)
+
+Alerts to parents are queued, then sent, held and escalated by a small worker. Without it nothing is sent except direct tests
+(`send_test_notification`, "Send me a test"). In cPanel > Cron Jobs add one line that runs every minute (adjust the user name,
+the app folder and the Python version to what Setup Python App shows):
+
+```
+* * * * * cd $HOME/kaksha-api && $HOME/virtualenv/kaksha-api/3.11/bin/python manage.py process_notifications --once >> $HOME/notify-worker.log 2>&1
+```
+
+Overlapping runs are harmless (a database lock). Check it works: `tail $HOME/notify-worker.log` after a minute, and the hub's Health
+shows a recent worker heartbeat. Keep `NOTIFY_PROVIDER_TEST_MODE=True` until a test send and its callback have worked.
+
 ## Fee reminders (optional, needs a daily cron job)
 
 Reminders are off for every school until an admin turns them on (Fees > Reminders). They then go out once a day from a scheduled command, and an admin can also press "Send reminders now". A fee/stage is never sent twice, so running the command more often is harmless.
